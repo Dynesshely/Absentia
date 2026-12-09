@@ -52,6 +52,12 @@ public sealed class TrayHost : IDisposable
 
     private void ShowMenu()
     {
+        // 托盘点击不会激活应用，WPF 的 popup 就拿不到鼠标捕获，
+        // 表现为「点别处菜单不消失」。先把隐藏的宿主窗口设成前台再弹。
+        var previous = NativeMethods.GetForegroundWindow();
+        if (_source is not null)
+            NativeMethods.SetForegroundWindow(_source.Handle);
+
         var menu = new ContextMenu
         {
             Placement = PlacementMode.MousePoint,
@@ -65,6 +71,12 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(CreateItem("从暂停恢复", () => ResumeRequested?.Invoke()));
         menu.Items.Add(new Separator());
         menu.Items.Add(CreateItem("退出 Absentia", () => ExitRequested?.Invoke()));
+
+        menu.Closed += (_, _) =>
+        {
+            if (previous != IntPtr.Zero)
+                NativeMethods.SetForegroundWindow(previous);
+        };
 
         menu.IsOpen = true;
     }

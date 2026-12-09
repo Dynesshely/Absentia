@@ -18,7 +18,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ContextMenu">
                         <Border Background="#F21A1E24" BorderBrush="{StaticResource Line}"
-                                BorderThickness="1" CornerRadius="10" Padding="6">
+                                BorderThickness="1" CornerRadius="10" Padding="0,5">
                             <StackPanel IsItemsHost="True"/>
                         </Border>
                     </ControlTemplate>
@@ -28,6 +28,7 @@
 
         <Style TargetType="MenuItem">
             <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+            <Setter Property="Margin" Value="6,0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="MenuItem">
@@ -45,10 +46,11 @@
         </Style>
 
         <Style TargetType="Separator">
+            <Setter Property="Margin" Value="0,4"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Separator">
-                        <Border Height="1" Background="{StaticResource Line}" Margin="10,5"/>
+                        <Border Height="1" Background="{StaticResource Line}" HorizontalAlignment="Stretch"/>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
