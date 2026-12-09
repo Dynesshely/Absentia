@@ -100,6 +100,7 @@ public sealed class AppHost : IDisposable
     }
 
     private bool _lastHasFace;
+    private DateTime _lastHeartbeatLogUtc = DateTime.UtcNow;
 
     private void OnObservation(PresenceObservation obs)
     {
@@ -111,6 +112,12 @@ public sealed class AppHost : IDisposable
             Log.Info(obs.HasFace
                 ? $"检测到人脸（{obs.FaceCount} 张，相似度 {obs.Similarity:F3}，主人={obs.IsOwner}）"
                 : "画面中无人脸");
+        }
+
+        if ((now - _lastHeartbeatLogUtc).TotalSeconds >= 30)
+        {
+            _lastHeartbeatLogUtc = now;
+            Log.Info($"心跳：状态={_state.State} 有脸={obs.HasFace} 主人={obs.IsOwner} 相似度={obs.Similarity:F3}");
         }
 
         var idle = InputIdleSeconds();
@@ -276,10 +283,33 @@ public sealed class AppHost : IDisposable
     {
         _dispatcher.BeginInvoke(() =>
         {
-            var win = new EnrollWizard(_settings, _templateStore, () => ReloadTemplate());
+            // 向导要用摄像头，先停掉常驻抓帧，关闭后再重启（否则 MSMF 句柄会互相干扰）
+            _capture?.Stop();
+
+            var win = new EnrollWizard(_settings, _templateStore, ReloadTemplate);
+            win.Closed += (_, _) =>
+            {
+                ReloadTemplate();
+                RestartCapture();
+            };
             win.Show();
             win.Activate();
         });
+    }
+
+    private void RestartCapture()
+    {
+        try
+        {
+            _capture?.Dispose();
+        }
+        catch
+        {
+        }
+
+        _capture = null;
+        StartCapture();
+        _toast.Show("摄像头已重启", "录入完成后已恢复在场检测。");
     }
 
     private void ReloadTemplate()

@@ -21,6 +21,7 @@ public sealed class CaptureInference : IDisposable
     private int _cameraIndex;
     private int _intervalMs = 500;
     private OpenCvSharp.Size _detectSize = new(640, 360);
+    private int _readFailures;
 
     public bool IsAvailable { get; private set; }
     public string? LastError { get; private set; }
@@ -145,9 +146,30 @@ public sealed class CaptureInference : IDisposable
             {
                 if (!_cap!.Read(frame) || frame.Empty())
                 {
+                    _readFailures++;
+                    if (_readFailures == 1)
+                        Log.Warn("摄像头读帧失败，先按「画面中无人脸」上报");
+
+                    ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
+
+                    if (_readFailures >= 10)
+                    {
+                        Log.Warn("连续读帧失败 10 次，尝试重连摄像头");
+                        _readFailures = 0;
+                        _cap.Dispose();
+                        _cap = null;
+                        if (!OpenCamera())
+                        {
+                            IsAvailable = false;
+                            Thread.Sleep(3000);
+                        }
+                    }
+
                     Thread.Sleep(_intervalMs);
                     continue;
                 }
+
+                _readFailures = 0;
 
                 Cv2.Resize(frame, resized, _detectSize);
                 _detector!.Detect(resized, faces);

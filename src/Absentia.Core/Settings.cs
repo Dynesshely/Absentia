@@ -16,7 +16,7 @@ public sealed class DetectionSettings
 public sealed class IdentitySettings
 {
     public bool Enabled { get; set; } = true;
-    public double Threshold { get; set; } = 0.42;
+    public double Threshold { get; set; } = 0.363;
 }
 
 public enum InputMode

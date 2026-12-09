@@ -69,7 +69,11 @@ public sealed class PresenceStateMachine
 
         if (obs.HasAnyFace)
         {
-            _lastAnyFaceUtc = now;
+            // 只有「主人」的脸才算在场证据；陌生人的脸不刷新离开计时（Q3 身份判定）
+            if (obs.IsOwner)
+            {
+                _lastAnyFaceUtc = now;
+            }
 
             if (obs.IsOwner)
             {
