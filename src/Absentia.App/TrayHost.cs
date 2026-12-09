@@ -2,8 +2,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Media;
 using Absentia.Core;
 using Absentia.Interop;
+using Point = System.Windows.Point;
 
 namespace Absentia.App;
 
@@ -12,6 +14,7 @@ public sealed class TrayHost : IDisposable
 {
     private HwndSource? _source;
     private readonly TrayIcon _icon = new();
+    private POINT _lastClickPos;
 
     public event Action? OpenSettingsRequested;
     public event Action? PauseRequested;
@@ -43,6 +46,9 @@ public sealed class TrayHost : IDisposable
     {
         if (msg == NativeMethods.WM_TRAYICON)
         {
+            // 记下点击那一刻的光标位置：菜单随后异步打开，若那时再取光标，
+            // 用户已经把鼠标移走，菜单就会跑偏。
+            NativeMethods.GetCursorPos(out _lastClickPos);
             _icon.HandleMessage(lParam);
             handled = true;
         }
@@ -50,32 +56,45 @@ public sealed class TrayHost : IDisposable
         return IntPtr.Zero;
     }
 
+    private Point ToDip(POINT physical)
+    {
+        var dpi = _source is null ? 96u : NativeMethods.GetDpiForWindow(_source.Handle);
+        if (dpi == 0)
+            dpi = 96;
+
+        var scale = 96.0 / dpi;
+        return new Point(physical.X * scale, physical.Y * scale);
+    }
+
     private void ShowMenu()
     {
-        // 托盘点击不会激活应用，WPF 的 popup 就拿不到鼠标捕获，
-        // 表现为「点别处菜单不消失」。先把隐藏的宿主窗口设成前台再弹。
         var previous = NativeMethods.GetForegroundWindow();
         if (_source is not null)
             NativeMethods.SetForegroundWindow(_source.Handle);
 
+        var anchor = ToDip(_lastClickPos);
+
         var menu = new ContextMenu
         {
-            Placement = PlacementMode.MousePoint,
+            // 用点击时的绝对坐标，而不是打开瞬间的鼠标位置
+            Placement = PlacementMode.AbsolutePoint,
+            HorizontalOffset = anchor.X,
+            VerticalOffset = anchor.Y,
             StaysOpen = false,
         };
 
         menu.Items.Add(CreateItem("打开设置", () => OpenSettingsRequested?.Invoke()));
         menu.Items.Add(CreateItem("重新录入人脸", () => EnrollRequested?.Invoke()));
-        menu.Items.Add(new Separator());
+        menu.Items.Add(CreateDivider());
         menu.Items.Add(CreateItem("暂停 30 分钟", () => PauseRequested?.Invoke()));
         menu.Items.Add(CreateItem("从暂停恢复", () => ResumeRequested?.Invoke()));
-        menu.Items.Add(new Separator());
+        menu.Items.Add(CreateDivider());
         menu.Items.Add(CreateItem("退出 Absentia", () => ExitRequested?.Invoke()));
 
         menu.Opened += (_, _) =>
         {
             menu.UpdateLayout();
-            Log.Info($"菜单宽度={menu.ActualWidth:F0}");
+            Log.Info($"菜单宽度={menu.ActualWidth:F0} 锚点=({anchor.X:F0},{anchor.Y:F0})");
             foreach (var o in menu.Items)
             {
                 if (o is FrameworkElement fe)
@@ -92,9 +111,27 @@ public sealed class TrayHost : IDisposable
         menu.IsOpen = true;
     }
 
+    /// <summary>
+    /// 分隔线直接用 Border 而不是 Separator：
+    /// Separator 在 ContextMenu 里没有套用应用级隐式样式（实测 Margin 仍是系统默认 0,2,0,2）。
+    /// </summary>
+    private static Border CreateDivider() => new()
+    {
+        Height = 1,
+        Background = new SolidColorBrush(Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF)),
+        Margin = new Thickness(0, 4, 0, 4),
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        SnapsToDevicePixels = true,
+    };
+
     private static MenuItem CreateItem(string header, Action action)
     {
-        var item = new MenuItem { Header = header };
+        var item = new MenuItem
+        {
+            Header = header,
+            Margin = new Thickness(6, 0, 6, 0),
+        };
+
         item.Click += (_, _) => action();
         return item;
     }
