@@ -18,8 +18,9 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ContextMenu">
                         <Border Background="#F21A1E24" BorderBrush="{StaticResource Line}"
-                                BorderThickness="1" CornerRadius="10" Padding="0,5">
-                            <StackPanel IsItemsHost="True"/>
+                                BorderThickness="1" CornerRadius="10" Padding="0,5"
+                                ClipToBounds="True">
+                            <StackPanel IsItemsHost="True" HorizontalAlignment="Stretch"/>
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
@@ -46,7 +47,9 @@
         </Style>
 
         <Style TargetType="Separator">
-            <Setter Property="Margin" Value="0,4"/>
+            <!-- 负 margin 抵消菜单项的水平内缩，超出部分由菜单边框 ClipToBounds 裁掉 -->
+            <Setter Property="Margin" Value="-8,4"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Separator">

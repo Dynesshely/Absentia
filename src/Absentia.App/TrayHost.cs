@@ -72,6 +72,17 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(new Separator());
         menu.Items.Add(CreateItem("退出 Absentia", () => ExitRequested?.Invoke()));
 
+        menu.Opened += (_, _) =>
+        {
+            menu.UpdateLayout();
+            Log.Info($"菜单宽度={menu.ActualWidth:F0}");
+            foreach (var o in menu.Items)
+            {
+                if (o is FrameworkElement fe)
+                    Log.Info($"  {fe.GetType().Name} W={fe.ActualWidth:F0} Margin={fe.Margin}");
+            }
+        };
+
         menu.Closed += (_, _) =>
         {
             if (previous != IntPtr.Zero)
