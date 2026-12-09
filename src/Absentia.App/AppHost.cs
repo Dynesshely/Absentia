@@ -1,0 +1,350 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Threading;
+using Absentia.Core;
+using Absentia.Interop;
+using Microsoft.Win32;
+
+namespace Absentia.App;
+
+/// <summary>把配置、抓帧、状态机、遮罩、输入拦截、托盘串起来的宿主。</summary>
+public sealed class AppHost : IDisposable
+{
+    private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
+    private readonly OverlayManager _overlay = new();
+    private readonly ToastHost _toast = new();
+    private readonly InputBlocker _blocker = new();
+
+    private Settings _settings = new();
+    private SettingsStore _settingsStore = null!;
+    private TemplateStore _templateStore = null!;
+    private PresenceStateMachine _state = null!;
+    private CaptureInference? _capture;
+    private TrayHost? _tray;
+    private DispatcherTimer? _heartbeatTimer;
+    private System.Threading.Timer? _watchdog;
+    private DateTime _heartbeatUtc = DateTime.UtcNow;
+    private bool _disposed;
+
+    public static AppHost? Current { get; private set; }
+    public Settings Settings => _settings;
+    public PresenceState State => _state.State;
+
+    public void Start()
+    {
+        Current = this;
+
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Absentia");
+        Log.Init(Path.Combine(dataDir, "logs"));
+        Log.Info("Absentia 启动");
+
+        _settingsStore = new SettingsStore(dataDir);
+        _templateStore = new TemplateStore(dataDir);
+        _settings = _settingsStore.Load();
+
+        _state = new PresenceStateMachine(_settings);
+        _state.StateChanged += OnStateChanged;
+        _state.FaceFailLimitReached += OnFaceFailLimitReached;
+        _state.Start(DateTime.UtcNow);
+
+        StartTray();
+        StartCapture();
+        StartWatchdog();
+        SubscribeSessionEvents();
+
+        if (_settings.SafeMode)
+            _toast.Show("Absentia 安全模式", "当前只记录状态，不启用遮罩与输入拦截。");
+
+        // 首次运行：身份判定开启但没有模板
+        if (_settings.Identity.Enabled && _templateStore.Load() is null)
+        {
+            _toast.Show("尚未录入人脸", "打开托盘菜单 → 重新录入人脸，否则身份判定不会生效。");
+        }
+    }
+
+    private void StartTray()
+    {
+        _tray = new TrayHost();
+        _tray.OpenSettingsRequested += OpenSettings;
+        _tray.PauseRequested += Pause;
+        _tray.ResumeRequested += Resume;
+        _tray.EnrollRequested += OpenEnroll;
+        _tray.ExitRequested += Exit;
+        _tray.Start();
+    }
+
+    private void StartCapture()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var yunet = Path.Combine(baseDir, "models", "face_detection_yunet_2023mar.onnx");
+        var sface = Path.Combine(baseDir, "models", "face_recognition_sface_2021dec.onnx");
+
+        _capture = new CaptureInference
+        {
+            Threshold = _settings.Identity.Threshold,
+            IdentityEnabled = _settings.Identity.Enabled,
+            Template = _templateStore.Load(),
+        };
+        _capture.ObservationReady += OnObservation;
+
+        if (!_capture.Start(_settings.Camera.Index, yunet, sface, _settings.Camera.CaptureIntervalMs))
+        {
+            Log.Warn("抓帧启动失败：" + _capture.LastError);
+            _state.MarkDegraded();
+            _toast.Show("摄像头不可用", (_capture.LastError ?? "无法打开摄像头") + "，已暂停保护（不会自动锁屏）。", 10);
+            return;
+        }
+
+        _state.MarkHealthy(DateTime.UtcNow);
+    }
+
+    private bool _lastHasFace;
+
+    private void OnObservation(PresenceObservation obs)
+    {
+        var now = DateTime.UtcNow;
+
+        if (obs.HasFace != _lastHasFace)
+        {
+            _lastHasFace = obs.HasFace;
+            Log.Info(obs.HasFace
+                ? $"检测到人脸（{obs.FaceCount} 张，相似度 {obs.Similarity:F3}，主人={obs.IsOwner}）"
+                : "画面中无人脸");
+        }
+
+        var idle = InputIdleSeconds();
+        _state.Update(new FaceObservation(obs.HasFace, obs.IsOwner, obs.Similarity, obs.FaceCount), idle, now);
+    }
+
+    private static double InputIdleSeconds()
+    {
+        var info = new LASTINPUTINFO { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<LASTINPUTINFO>() };
+        if (NativeMethods.GetLastInputInfo(ref info) == 0)
+            return 999;
+
+        var tick = Environment.TickCount64;
+        return Math.Max(0, (tick - info.dwTime) / 1000.0);
+    }
+
+    private void OnStateChanged(object? sender, PresenceState next)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.BeginInvoke(() => ApplyState(next));
+            return;
+        }
+
+        ApplyState(next);
+    }
+
+    private void ApplyState(PresenceState next)
+    {
+        _heartbeatUtc = DateTime.UtcNow;
+
+        switch (next)
+        {
+            case PresenceState.Absent:
+                if (_settings.SafeMode)
+                {
+                    _toast.Show("安全模式", "检测到缺席，但安全模式下不显示遮罩。");
+                    return;
+                }
+
+                _overlay.ShowAll(FormatEscapeHint());
+                _blocker.Activate(ParseEscapeSequence(), _settings.Lock.InputMode == InputMode.BlockInput);
+                _tray?.SetState("Absentia · 主人不在");
+                if (_settings.Lock.TurnOffDisplay)
+                    ScreenPower.TurnOff();
+                break;
+
+            case PresenceState.Present:
+                _overlay.HideAll();
+                _blocker.Deactivate();
+                _tray?.SetState("Absentia · 在场");
+                if (_settings.Lock.TurnOffDisplay)
+                    ScreenPower.TurnOn();
+                break;
+
+            case PresenceState.Paused:
+                _toast.Show("已暂停", $"暂停期间不会锁屏，{_settings.Pause.DefaultMinutes} 分钟后自动恢复。");
+                break;
+
+            case PresenceState.Degraded:
+                _tray?.SetState("Absentia · 摄像头不可用");
+                break;
+
+            case PresenceState.SafeLocked:
+                _overlay.HideAll();
+                _blocker.Deactivate();
+                break;
+        }
+    }
+
+    private IReadOnlyList<EscapeInput> ParseEscapeSequence()
+    {
+        var parsed = VkNames.ParseSequence(_settings.Lock.EscapeSequence, out var error);
+        if (parsed.Count == 0)
+        {
+            Log.Error("escape 序列无效：" + error);
+            return [EscapeInput.Key(0xA1), EscapeInput.Key(0xA1), EscapeInput.Key(0x1B), EscapeInput.Key(0x1B), EscapeInput.Key(0x1B)];
+        }
+
+        return parsed;
+    }
+
+    private string FormatEscapeHint()
+    {
+        var names = string.Join(" ", _settings.Lock.EscapeSequence);
+        return $"按 {names} 进入系统锁屏";
+    }
+
+    private void OnFaceFailLimitReached()
+    {
+        Log.Warn("连续识别失败达到阈值，转系统锁屏");
+        _dispatcher.BeginInvoke(() =>
+        {
+            _overlay.HideAll();
+            _blocker.Deactivate();
+            NativeMethods.LockWorkStation();
+            _state.MarkSystemLocked();
+        });
+    }
+
+    private void StartWatchdog()
+    {
+        _heartbeatTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _heartbeatTimer.Tick += (_, _) => _heartbeatUtc = DateTime.UtcNow;
+        _heartbeatTimer.Start();
+
+        _watchdog = new System.Threading.Timer(_ =>
+        {
+            if (_disposed)
+                return;
+
+            var age = (DateTime.UtcNow - _heartbeatUtc).TotalSeconds;
+            if (age > 8 && _blocker.IsActive)
+            {
+                Log.Error($"看门狗：UI 线程 {age:F0}s 无响应，强制撤销输入拦截");
+                _blocker.Deactivate();
+            }
+        }, null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+    }
+
+    private void SubscribeSessionEvents()
+    {
+        try
+        {
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("订阅会话事件失败：" + ex.Message);
+        }
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        switch (e.Reason)
+        {
+            case SessionSwitchReason.SessionLock:
+                _dispatcher.BeginInvoke(() =>
+                {
+                    _overlay.HideAll();
+                    _blocker.Deactivate();
+                    _state.MarkSystemLocked();
+                });
+                break;
+
+            case SessionSwitchReason.SessionUnlock:
+                _dispatcher.BeginInvoke(() => _state.MarkSystemUnlocked(DateTime.UtcNow));
+                break;
+        }
+    }
+
+    private void OpenSettings()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            var win = new SettingsWindow(_settings, _settingsStore, this);
+            win.Show();
+            win.Activate();
+        });
+    }
+
+    private void OpenEnroll()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            var win = new EnrollWizard(_settings, _templateStore, () => ReloadTemplate());
+            win.Show();
+            win.Activate();
+        });
+    }
+
+    private void ReloadTemplate()
+    {
+        if (_capture is not null)
+            _capture.Template = _templateStore.Load();
+    }
+
+    private void Pause()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            _state.Pause(DateTime.UtcNow);
+            _toast.Show("已暂停", $"{_settings.Pause.DefaultMinutes} 分钟内不会锁屏。");
+        });
+    }
+
+    private void Resume()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            _state.Resume(DateTime.UtcNow);
+            _toast.Show("已恢复", "在场判定已重新启用。");
+        });
+    }
+
+    public void ApplySettings()
+    {
+        if (_capture is not null)
+        {
+            _capture.Threshold = _settings.Identity.Threshold;
+            _capture.IdentityEnabled = _settings.Identity.Enabled;
+        }
+    }
+
+    private void Exit()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            _overlay.HideAll();
+            _blocker.Deactivate();
+            Application.Current.Shutdown();
+        });
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        try
+        {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+        }
+        catch
+        {
+        }
+
+        _watchdog?.Dispose();
+        _heartbeatTimer?.Stop();
+        _blocker.Dispose();
+        _capture?.Dispose();
+        _tray?.Dispose();
+        _overlay.HideAll();
+        Log.Info("Absentia 退出");
+    }
+}

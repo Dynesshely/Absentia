@@ -29,3 +29,9 @@
 - `BlockInput` 生效期间钩子是否真的收不到事件（决定硬模式能否简化）
 - `LowLevelHooksTimeout` 在本机实际值，以及高负载下钩子是否被系统移除
 - OpenCvSharp native 与单文件发布的兼容性
+
+## 实现期变更
+
+- 识别模型用 SFace（OpenCV Zoo），阈值 0.363；不使用 InsightFace 权重（非商用）。
+- OpenCvSharp 4.13 只提供 `FaceDetectorYN`，`FaceRecognizerSF` 与 `SetInputSize` 缺失，
+  因此五点对齐与特征提取在 `SFaceRecognizer` 里自行实现，检测输入尺寸在启动时固定。

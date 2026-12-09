@@ -1,0 +1,45 @@
+<Window x:Class="Absentia.App.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        AllowsTransparency="False"
+        Background="#0B0D10"
+        Cursor="None">
+    <Grid>
+        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+            <TextBlock Text="主人不在"
+                       Foreground="#E7E9EC"
+                       FontSize="44"
+                       FontWeight="Light"
+                       HorizontalAlignment="Center"
+                       Margin="0,0,0,10"/>
+            <TextBlock Text="检测到人脸后自动恢复"
+                       Foreground="#7C8794"
+                       FontSize="15"
+                       HorizontalAlignment="Center"
+                       Margin="0,0,0,44"/>
+            <Border Background="#14181E" CornerRadius="10" Padding="22,16" MaxWidth="560">
+                <StackPanel>
+                    <TextBlock Text="无法恢复？"
+                               Foreground="#AEB8C2"
+                               FontSize="12"
+                               Margin="0,0,0,8"/>
+                    <TextBlock x:Name="EscapeHintText"
+                               Text="按 右Shift 右Shift Esc Esc Esc 进入系统锁屏"
+                               Foreground="#5AA0FF"
+                               FontSize="14"
+                               HorizontalAlignment="Center"/>
+                    <TextBlock Text="（或 Ctrl+Alt+Del 后用系统密码解锁）"
+                               Foreground="#5C6570"
+                               FontSize="11"
+                               HorizontalAlignment="Center"
+                               Margin="0,6,0,0"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </Grid>
+</Window>

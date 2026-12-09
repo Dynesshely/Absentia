@@ -1,0 +1,234 @@
+using System.IO;
+using Absentia.Core;
+using OpenCvSharp;
+
+namespace Absentia.App;
+
+public readonly record struct PresenceObservation(bool HasFace, bool IsOwner, double Similarity, int FaceCount);
+
+/// <summary>
+/// 抓帧 + 检测 + 识别。单线程循环（默认 2fps），天然只处理最新帧，不存在队列积压。
+/// OpenCvSharp 4.13 的 FaceDetectorYN 没有 SetInputSize，所以检测输入尺寸在启动时
+/// 由首帧尺寸决定（超过 960px 等比缩小），之后每帧 resize 到该尺寸再做检测与对齐。
+/// </summary>
+public sealed class CaptureInference : IDisposable
+{
+    private VideoCapture? _cap;
+    private FaceDetectorYN? _detector;
+    private SFaceRecognizer? _recognizer;
+    private Thread? _thread;
+    private volatile bool _running;
+    private int _cameraIndex;
+    private int _intervalMs = 500;
+    private OpenCvSharp.Size _detectSize = new(640, 360);
+
+    public bool IsAvailable { get; private set; }
+    public string? LastError { get; private set; }
+    public FaceTemplate? Template { get; set; }
+    public double Threshold { get; set; } = 0.363;
+    public bool IdentityEnabled { get; set; } = true;
+
+    public event Action<PresenceObservation>? ObservationReady;
+
+    public bool Start(int cameraIndex, string yunetPath, string sfacePath, int intervalMs)
+    {
+        _cameraIndex = cameraIndex;
+        _intervalMs = Math.Clamp(intervalMs, 200, 5000);
+
+        if (!File.Exists(yunetPath) || !File.Exists(sfacePath))
+        {
+            LastError = "模型文件缺失：" + (File.Exists(yunetPath) ? sfacePath : yunetPath);
+            Log.Error(LastError);
+            IsAvailable = false;
+            return false;
+        }
+
+        if (!OpenCamera())
+        {
+            IsAvailable = false;
+            return false;
+        }
+
+        try
+        {
+            using var probe = new Mat();
+            if (_cap is null || !_cap.Read(probe) || probe.Empty())
+            {
+                LastError = "摄像头没有画面输出";
+                Log.Error(LastError);
+                IsAvailable = false;
+                return false;
+            }
+
+            var scale = probe.Width > 960 ? 960.0 / probe.Width : 1.0;
+            _detectSize = new OpenCvSharp.Size(
+                Math.Max(64, (int)(probe.Width * scale)),
+                Math.Max(64, (int)(probe.Height * scale)));
+            Log.Info($"检测输入尺寸 {_detectSize.Width}x{_detectSize.Height}（原始 {probe.Width}x{probe.Height}）");
+
+            _detector = FaceDetectorYN.Create(yunetPath, string.Empty, _detectSize, 0.6f, 0.3f, 5000);
+            _recognizer = new SFaceRecognizer(sfacePath);
+            Log.Info("模型加载完成");
+        }
+        catch (Exception ex)
+        {
+            LastError = "模型/检测器初始化失败：" + ex.Message;
+            Log.Error(LastError);
+            _cap?.Dispose();
+            _cap = null;
+            IsAvailable = false;
+            return false;
+        }
+
+        _running = true;
+        _thread = new Thread(Loop)
+        {
+            IsBackground = true,
+            Name = "Absentia.Capture",
+            Priority = ThreadPriority.BelowNormal,
+        };
+        _thread.Start();
+        return true;
+    }
+
+    private bool OpenCamera()
+    {
+        try
+        {
+            _cap = new VideoCapture();
+            if (!_cap.Open(_cameraIndex, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
+            {
+                _cap.Dispose();
+                _cap = null;
+                LastError = "摄像头打开失败（可能被其它程序占用）";
+                Log.Warn(LastError);
+                return false;
+            }
+
+            _cap.Set(VideoCaptureProperties.FrameWidth, 1280);
+            _cap.Set(VideoCaptureProperties.FrameHeight, 720);
+            IsAvailable = true;
+            LastError = null;
+            Log.Info("摄像头已打开");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LastError = "摄像头打开异常：" + ex.Message;
+            Log.Warn(LastError);
+            return false;
+        }
+    }
+
+    private void Loop()
+    {
+        using var frame = new Mat();
+        using var resized = new Mat();
+        using var faces = new Mat();
+
+        while (_running)
+        {
+            var started = DateTime.UtcNow;
+
+            if (_cap is null || !_cap.IsOpened())
+            {
+                if (!OpenCamera())
+                {
+                    IsAvailable = false;
+                    ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
+                    Thread.Sleep(2000);
+                    continue;
+                }
+            }
+
+            try
+            {
+                if (!_cap!.Read(frame) || frame.Empty())
+                {
+                    Thread.Sleep(_intervalMs);
+                    continue;
+                }
+
+                Cv2.Resize(frame, resized, _detectSize);
+                _detector!.Detect(resized, faces);
+
+                var rows = faces.Cols == 15 ? faces.Rows : 0;
+                if (rows <= 0)
+                {
+                    ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
+                    SleepRemainder(started);
+                    continue;
+                }
+
+                var bestIdx = 0;
+                double bestArea = -1;
+                for (var i = 0; i < rows; i++)
+                {
+                    var area = (double)faces.At<float>(i, 2) * faces.At<float>(i, 3);
+                    if (area > bestArea)
+                    {
+                        bestArea = area;
+                        bestIdx = i;
+                    }
+                }
+
+                var isOwner = false;
+                double similarity = 0;
+
+                if (IdentityEnabled && Template is { Feature.Length: > 0 } template)
+                {
+                    try
+                    {
+                        using var faceRow = faces.Row(bestIdx);
+                        using var aligned = _recognizer!.AlignCrop(resized, faceRow);
+                        var feat = _recognizer.Feature(aligned);
+                        similarity = FaceMatcher.Cosine(template.Feature, feat);
+                        isOwner = similarity >= Threshold;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error("识别异常：" + ex.Message);
+                    }
+                }
+                else
+                {
+                    isOwner = true; // 身份判定关闭：有人脸即在场
+                }
+
+                ObservationReady?.Invoke(new PresenceObservation(true, isOwner, similarity, rows));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("抓帧循环异常：" + ex.Message);
+                Thread.Sleep(1000);
+            }
+
+            SleepRemainder(started);
+        }
+    }
+
+    private void SleepRemainder(DateTime started)
+    {
+        var elapsed = (int)(DateTime.UtcNow - started).TotalMilliseconds;
+        var wait = _intervalMs - elapsed;
+        if (wait > 0)
+            Thread.Sleep(wait);
+    }
+
+    public void Stop()
+    {
+        _running = false;
+        _thread?.Join(TimeSpan.FromSeconds(2));
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        _cap?.Dispose();
+        _cap = null;
+        _detector?.Dispose();
+        _detector = null;
+        _recognizer?.Dispose();
+        _recognizer = null;
+    }
+}

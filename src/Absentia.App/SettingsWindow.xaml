@@ -3,23 +3,103 @@
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
                      Title="Absentia 设置"
-                     Height="640" Width="900"
-                     MinHeight="480" MinWidth="720"
+                     Height="720" Width="900"
+                     MinHeight="560" MinWidth="760"
                      WindowStartupLocation="CenterScreen"
                      Background="{StaticResource Bg}"
                      Icon="pack://application:,,,/assets/app.ico">
-    <Grid Margin="20">
-        <StackPanel>
-            <TextBlock Text="Absentia" Foreground="{StaticResource Fg}" FontSize="26" FontWeight="SemiBold"/>
-            <TextBlock Text="骨架阶段：工程结构 + 窗口壳已接通，业务功能按里程碑填充。"
-                       Foreground="{StaticResource Muted}" FontSize="13" Margin="0,6,0,0"/>
-            <Border Background="{StaticResource Card}" CornerRadius="8" Padding="16" Margin="0,20,0,0">
-                <StackPanel>
-                    <TextBlock Text="当前状态" Foreground="{StaticResource Muted}" FontSize="12"/>
-                    <TextBlock Text="M0 待开始 · 抓帧 / 遮罩 / 钩子 / escape 序列"
-                               Foreground="{StaticResource Fg}" FontSize="14" Margin="0,6,0,0"/>
-                </StackPanel>
-            </Border>
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,18">
+            <TextBlock Text="Absentia" Foreground="{StaticResource Fg}" FontSize="24" FontWeight="SemiBold"/>
+            <TextBlock Text="在场检测 · 缺席锁屏" Foreground="{StaticResource Muted}" FontSize="12.5" Margin="0,4,0,0"/>
         </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Text="判定" Foreground="{StaticResource Accent}" FontSize="12" Margin="0,0,0,8"/>
+                <Grid Margin="0,0,0,18">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="220"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="摄像头序号" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" x:Name="CameraIndexBox" Style="{StaticResource FieldBox}" Width="120" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="离开判定（秒）" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="LeaveTimeoutBox" Style="{StaticResource FieldBox}" Width="120" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="身份判定" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <CheckBox Grid.Row="2" Grid.Column="1" x:Name="IdentityEnabledBox" Content="只把已录入的人脸算作在场" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="3" Grid.Column="0" Text="匹配阈值（0.30~0.60）" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="3" Grid.Column="1" x:Name="ThresholdBox" Style="{StaticResource FieldBox}" Width="120" HorizontalAlignment="Left"/>
+                </Grid>
+
+                <TextBlock Text="锁屏" Foreground="{StaticResource Accent}" FontSize="12" Margin="0,0,0,8"/>
+                <Grid Margin="0,0,0,18">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="220"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="escape 序列" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" x:Name="EscapeBox" Style="{StaticResource FieldBox}" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="识别失败 N 次转系统锁屏" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="FailTimesBox" Style="{StaticResource FieldBox}" Width="120" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="离开多久升级系统锁屏（分钟）" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="2" Grid.Column="1" x:Name="UpgradeBox" Style="{StaticResource FieldBox}" Width="120" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="3" Grid.Column="0" Text="锁定时关闭显示器" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                    <CheckBox Grid.Row="3" Grid.Column="1" x:Name="TurnOffDisplayBox" Content="省电，但键盘会点亮屏幕（输入仍然无效）"/>
+                </Grid>
+
+                <TextBlock Text="杂项" Foreground="{StaticResource Accent}" FontSize="12" Margin="0,0,0,8"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="220"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="暂停时长（分钟）" Foreground="{StaticResource Muted}" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" x:Name="PauseBox" Style="{StaticResource FieldBox}" Width="120" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="安全模式" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                    <CheckBox Grid.Row="1" Grid.Column="1" x:Name="SafeModeBox" Content="只记录状态，不显示遮罩、不拦截输入（排查用）"/>
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="2" Margin="0,18,0,0">
+            <TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="取消" Style="{StaticResource GhostButton}" Margin="0,0,10,0" Click="OnCancel"/>
+                <Button Content="保存" Style="{StaticResource PrimaryButton}" Click="OnSave"/>
+            </StackPanel>
+        </Grid>
     </Grid>
 </chrome:ChromeWindow>
