@@ -22,6 +22,8 @@ public sealed class CaptureInference : IDisposable
     private int _intervalMs = 500;
     private OpenCvSharp.Size _detectSize = new(640, 360);
     private int _readFailures;
+    private long _frameCount;
+    private double _frameMsTotal;
 
     public bool IsAvailable { get; private set; }
     public string? LastError { get; private set; }
@@ -35,6 +37,12 @@ public sealed class CaptureInference : IDisposable
     {
         _cameraIndex = cameraIndex;
         _intervalMs = Math.Clamp(intervalMs, 200, 5000);
+
+        // OpenCV 默认按核数开并行，一台 32 核机器会被它吃满好几个核。
+        // 这个软件只需要 2fps 的推理，限到 4 线程足够，且不要和用户抢 CPU。
+        var threads = Math.Clamp(Environment.ProcessorCount / 8, 2, 4);
+        Cv2.SetNumThreads(threads);
+        Log.Info($"OpenCV 线程数限制为 {threads}（机器 {Environment.ProcessorCount} 核）");
 
         if (!File.Exists(yunetPath) || !File.Exists(sfacePath))
         {
@@ -61,7 +69,7 @@ public sealed class CaptureInference : IDisposable
                 return false;
             }
 
-            var scale = probe.Width > 960 ? 960.0 / probe.Width : 1.0;
+            var scale = probe.Width > 640 ? 640.0 / probe.Width : 1.0;
             _detectSize = new OpenCvSharp.Size(
                 Math.Max(64, (int)(probe.Width * scale)),
                 Math.Max(64, (int)(probe.Height * scale)));
@@ -142,6 +150,7 @@ public sealed class CaptureInference : IDisposable
                 }
             }
 
+            var inferWatch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 if (!_cap!.Read(frame) || frame.Empty())
@@ -223,6 +232,16 @@ public sealed class CaptureInference : IDisposable
             {
                 Log.Error("抓帧循环异常：" + ex.Message);
                 Thread.Sleep(1000);
+            }
+
+            inferWatch.Stop();
+            _frameMsTotal += inferWatch.Elapsed.TotalMilliseconds;
+            _frameCount++;
+            if (_frameCount % 60 == 0)
+            {
+                Log.Info($"检测耗时：最近 60 帧平均 {_frameMsTotal / _frameCount:F0} ms（目标 < {_intervalMs} ms）");
+                _frameMsTotal = 0;
+                _frameCount = 0;
             }
 
             SleepRemainder(started);
