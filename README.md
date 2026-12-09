@@ -24,6 +24,22 @@ dotnet build -c Release -m:2
 dotnet run --project src/Absentia.App
 ```
 
+## 测试
+
+```powershell
+dotnet test src/Absentia.Core.Tests/Absentia.Core.Tests.csproj -m:2
+```
+
+覆盖 escape 序列匹配、人脸相似度、按键名解析、在/缺席状态机（32 个用例，纯逻辑、不碰摄像头）。
+
+## 日志分析
+
+```powershell
+pwsh -File tools/analyze-log.ps1 -Days 1
+```
+
+统计锁定次数、每次缺席时长，并标出「5 秒内就恢复」的疑似误锁。
+
 ## 关键约定
 
 | 约定 | 原因 |

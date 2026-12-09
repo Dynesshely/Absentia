@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Absentia.App/Absentia.App.csproj" />
     <Project Path="src/Absentia.Core/Absentia.Core.csproj" />
+    <Project Path="src/Absentia.Core.Tests/Absentia.Core.Tests.csproj" />
     <Project Path="src/Absentia.Interop/Absentia.Interop.csproj" />
   </Folder>
 </Solution>
