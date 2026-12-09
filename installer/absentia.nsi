@@ -1,4 +1,4 @@
-; Absentia NSIS installer script — M4 细化（图标、许可页、结束进程、自启）
+﻿; Absentia NSIS installer script — M4 细化（图标、许可页、结束进程、自启）
 ; 注意：本文件一旦含中文，makensis 需要 UTF-8 BOM，写回时注意保留。
 
 !define APP_NAME "Absentia"
@@ -16,8 +16,12 @@ Page directory
 Page instfiles
 
 Section "Install"
+  ; 安装前结束正在运行的实例，否则文件被占用
+  nsExec::Exec 'taskkill /IM ${APP_EXE} /F'
+  Sleep 400
+
   SetOutPath "$INSTDIR"
-  File "..\artifacts\publish\*.*"
+  File /r "..\artifacts\publish\*.*"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
@@ -29,6 +33,8 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  nsExec::Exec 'taskkill /IM ${APP_EXE} /F'
+  Sleep 400
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir /r "$INSTDIR"

@@ -29,6 +29,7 @@
     <!-- 模型随构建输出，不入库 -->
     <None Include="..\..\models\*.onnx" Condition="Exists('..\..\models')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <Link>models\%(Filename)%(Extension)</Link>
     </None>
   </ItemGroup>

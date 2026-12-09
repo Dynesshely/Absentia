@@ -35,3 +35,10 @@
 - 识别模型用 SFace（OpenCV Zoo），阈值 0.363；不使用 InsightFace 权重（非商用）。
 - OpenCvSharp 4.13 只提供 `FaceDetectorYN`，`FaceRecognizerSF` 与 `SetInputSize` 缺失，
   因此五点对齐与特征提取在 `SFaceRecognizer` 里自行实现，检测输入尺寸在启动时固定。
+
+## 打包注意（踩过的坑）
+
+- `installer/absentia.nsi` **必须带 UTF-8 BOM**，否则 `makensis` 报 `Bad text encoding` 并中止。
+  编辑工具写回时容易吞掉 BOM，保存后应确认首字节是 `EF BB BF`。
+- `File /r` 必须用递归形式，否则 `models/` 子目录不会打进安装包。
+- 单文件发布依赖 `IncludeNativeLibrariesForSelfExtract`，OpenCvSharp 的 native 才能在运行时解压可用。
