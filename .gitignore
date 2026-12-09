@@ -1,0 +1,18 @@
+# build
+bin/
+obj/
+artifacts/
+publish/
+
+# models (downloaded via models/download-models.ps1)
+models/*.onnx
+models/*.bin
+
+# user data never enters the repo
+*.user
+*.suo
+.vs/
+*.log
+
+# local settings dumps
+local-settings.json

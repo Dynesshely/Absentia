@@ -1,0 +1,66 @@
+namespace Absentia.Core;
+
+public sealed class CameraSettings
+{
+    public int Index { get; set; }
+    public int CaptureIntervalMs { get; set; } = 500;
+}
+
+public sealed class DetectionSettings
+{
+    public int LeaveTimeoutSec { get; set; } = 20;
+    public double ReturnGraceSec { get; set; } = 1.5;
+    public int InputGraceMaxSec { get; set; } = 120;
+}
+
+public sealed class IdentitySettings
+{
+    public bool Enabled { get; set; } = true;
+    public double Threshold { get; set; } = 0.42;
+}
+
+public enum InputMode
+{
+    Hook,
+    BlockInput,
+}
+
+public sealed class LockSettings
+{
+    public bool TurnOffDisplay { get; set; }
+    public int OnFaceFailTimes { get; set; }
+    public InputMode InputMode { get; set; } = InputMode.Hook;
+
+    /// <summary>VK 名称序列，默认 RightShift, RightShift, Esc, Esc, Esc（决策记录 Q9）。</summary>
+    public string[] EscapeSequence { get; set; } = ["RightShift", "RightShift", "Esc", "Esc", "Esc"];
+
+    public int UpgradeToSystemLockAfterMin { get; set; } = 10;
+}
+
+public sealed class PauseSettings
+{
+    public int DefaultMinutes { get; set; } = 30;
+}
+
+public sealed class StartupSettings
+{
+    public bool RunAtLogin { get; set; } = true;
+}
+
+public sealed class LoggingSettings
+{
+    public string Level { get; set; } = "info";
+    public int KeepDays { get; set; } = 7;
+}
+
+public sealed class Settings
+{
+    public CameraSettings Camera { get; set; } = new();
+    public DetectionSettings Detection { get; set; } = new();
+    public IdentitySettings Identity { get; set; } = new();
+    public LockSettings Lock { get; set; } = new();
+    public PauseSettings Pause { get; set; } = new();
+    public StartupSettings Startup { get; set; } = new();
+    public bool SafeMode { get; set; }
+    public LoggingSettings Logging { get; set; } = new();
+}

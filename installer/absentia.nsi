@@ -1,0 +1,34 @@
+; Absentia NSIS installer script — M4 细化（图标、许可页、结束进程、自启）
+; 注意：本文件一旦含中文，makensis 需要 UTF-8 BOM，写回时注意保留。
+
+!define APP_NAME "Absentia"
+!define APP_VERSION "0.1.0"
+!define APP_PUBLISHER "Dynesshely"
+!define APP_EXE "Absentia.exe"
+
+Name "${APP_NAME} ${APP_VERSION}"
+OutFile "..\artifacts\Absentia-${APP_VERSION}-Setup.exe"
+InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+
+Page directory
+Page instfiles
+
+Section "Install"
+  SetOutPath "$INSTDIR"
+  File "..\artifacts\publish\*.*"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "Publisher" "${APP_PUBLISHER}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "UninstallString" "$INSTDIR\Uninstall.exe"
+SectionEnd
+
+Section "Uninstall"
+  Delete "$SMPROGRAMS\${APP_NAME}.lnk"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir /r "$INSTDIR"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+SectionEnd

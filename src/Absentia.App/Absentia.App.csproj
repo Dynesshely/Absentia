@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>Absentia</AssemblyName>
+    <RootNamespace>Absentia.App</RootNamespace>
+    <ApplicationIcon>assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 决策记录 Q7：复用 AwesomeTemplates/Wpf/WindowShell 的 Chrome + Themes -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Absentia.Core\Absentia.Core.csproj" />
+    <ProjectReference Include="..\Absentia.Interop\Absentia.Interop.csproj" />
+  </ItemGroup>
+
+</Project>
