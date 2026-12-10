@@ -5,6 +5,8 @@
 #include <credentialprovider.h>
 #include <shlwapi.h>
 #include <new>
+#include <cstdio>
+#include <cstdarg>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shlwapi.lib")
@@ -27,6 +29,26 @@ static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR g_fieldDescriptors[FI_COUNT] =
     { FI_STATUS,   CPFT_LARGE_TEXT,  L"Status"   },
     { FI_SUBMIT,   CPFT_SUBMIT_BUTTON, L"Submit" },
 };
+
+// 诊断日志（Winlogon 桌面上没有控制台，只能落文件）
+static void LogLine(const char* fmt, ...)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\cp.log", "a") != 0 || f == nullptr)
+        return;
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(f, fmt, args);
+    va_end(args);
+
+    fputc('\n', f);
+    fclose(f);
+}
 
 static HRESULT DuplicateString(PCWSTR src, PWSTR* dst)
 {
@@ -259,6 +281,7 @@ public:
     IFACEMETHODIMP SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWORD) override
     {
         _cpus = cpus;
+        LogLine("SetUsageScenario=%d", (int)cpus);
         // 只在正常登录 / 解锁场景出现
         return (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) ? S_OK : E_NOTIMPL;
     }
@@ -315,6 +338,7 @@ public:
         if (pdwCount == nullptr || pdwDefault == nullptr || pbAutoLogonWithDefault == nullptr)
             return E_INVALIDARG;
 
+        LogLine("GetCredentialCount called");
         *pdwCount = 1;
         *pdwDefault = 0;
         *pbAutoLogonWithDefault = FALSE;
@@ -397,6 +421,8 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv)
     if (ppv == nullptr)
         return E_INVALIDARG;
     *ppv = nullptr;
+
+    LogLine("DllGetClassObject called");
 
     if (!IsEqualCLSID(rclsid, CLSID_AbsentiaProvider))
         return CLASS_E_CLASSNOTAVAILABLE;
