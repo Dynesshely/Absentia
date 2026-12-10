@@ -131,26 +131,57 @@ static bool DecryptPassword(std::wstring& password)
 }
 
 // -------------------------------------------------------------- serialization
+static std::wstring g_currentUserSid;
+
+static PCWSTR CurrentUserSid()
+{
+    return g_currentUserSid.c_str();
+}
+
 static ULONG g_authPackage = 0;
+
+static LUID GetLogonIdForSid(PCWSTR sidString)
+{
+    LUID zero = {};
+    if (!sidString || !*sidString)
+        return zero;
+
+    PSID targetSid = nullptr;
+    if (!ConvertStringSidToSidW(sidString, &targetSid))
+        return zero;
+
+    PLUID sessions = nullptr;
+    ULONG count = 0;
+    if (LsaEnumerateLogonSessions(&count, &sessions) != 0)
+    {
+        LocalFree(targetSid);
+        return zero;
+    }
+
+    LUID result = zero;
+    for (ULONG i = 0; i < count; i++)
+    {
+        PSECURITY_LOGON_SESSION_DATA data = nullptr;
+        if (LsaGetLogonSessionData(&sessions[i], &data) == 0 && data)
+        {
+            if (data->Sid && EqualSid(data->Sid, targetSid))
+            {
+                result = data->LogonId;
+                LsaFreeReturnBuffer(data);
+                break;
+            }
+            LsaFreeReturnBuffer(data);
+        }
+    }
+
+    LsaFreeReturnBuffer(sessions);
+    LocalFree(targetSid);
+    return result;
+}
 
 static LUID GetSessionLogonId()
 {
-    LUID zero = {};
-    DWORD sessionId = 0;
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId))
-        return zero;
-
-    HANDLE token = nullptr;
-    if (!WTSQueryUserToken(sessionId, &token))
-        return zero;
-
-    TOKEN_STATISTICS stats = {};
-    DWORD len = 0;
-    LUID luid = zero;
-    if (GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &len))
-        luid = stats.AuthenticationId;
-    CloseHandle(token);
-    return luid;
+    return GetLogonIdForSid(CurrentUserSid());
 }
 
 static bool EnsureAuthPackage()
@@ -241,6 +272,41 @@ static HRESULT BuildSerialization(const std::wstring& domain, const std::wstring
         fwrite(buffer, 1, total, dump);
         fclose(dump);
         LogLine("dumped serialization %u bytes", total);
+    }
+
+    // 自测：在 LogonUI 进程内用同样的 buffer 直接调 LsaLogonUser
+    // 若这里成功而 LogonUI 的调用失败，说明差异在 LogonUI 传的其它参数
+    {
+        LSA_HANDLE lsa = nullptr;
+        if (LsaConnectUntrusted(&lsa) == 0)
+        {
+            TOKEN_SOURCE sc = {};
+            strcpy_s(sc.SourceName, sizeof(sc.SourceName), "ABSENT");
+            sc.SourceIdentifier.LowPart = 0x4142534E;
+
+            LSA_STRING org = {};
+            org.Buffer = const_cast<char*>("Absentia");
+            org.Length = (USHORT)strlen("Absentia");
+            org.MaximumLength = org.Length + 1;
+
+            void* profile = nullptr;
+            ULONG plen = 0;
+            LUID lid = {};
+            HANDLE tok = nullptr;
+            QUOTA_LIMITS q = {};
+            NTSTATUS sub = 0;
+
+            const NTSTATUS st = LsaLogonUser(lsa, &org, Interactive, g_authPackage,
+                buffer, total, nullptr, &sc, &profile, &plen, &lid, &tok, &q, &sub);
+            LogLine("SELF-TEST LsaLogonUser status=0x%08X sub=0x%08X", (unsigned)st, (unsigned)sub);
+            if (tok) CloseHandle(tok);
+            if (profile) LsaFreeReturnBuffer(profile);
+            LsaClose(lsa);
+        }
+        else
+        {
+            LogLine("SELF-TEST LsaConnectUntrusted failed");
+        }
     }
 
     return S_OK;
@@ -432,7 +498,7 @@ public:
 
         // 本地账户用 "." 表示本机；LookupAccountSid 返回的计算机名在 KERB_INTERACTIVE_LOGON 里可能被当作域
         const std::wstring logonDomain = L".";
-        const HRESULT hr = BuildSerialization(logonDomain, user, password, _unlock, pcpcs);
+        const HRESULT hr = BuildSerialization(logonDomain, user, password, true, pcpcs);
         SecureZeroMemory(password.data(), password.size() * sizeof(WCHAR));
 
         if (SUCCEEDED(hr))
@@ -583,6 +649,7 @@ public:
                 }
             }
         }
+        g_currentUserSid = _userSid;
         LogLine("SetUserArray sid=%ls", _userSid.c_str());
         return S_OK;
     }
