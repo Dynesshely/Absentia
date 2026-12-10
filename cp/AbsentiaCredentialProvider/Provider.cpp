@@ -130,6 +130,74 @@ static bool DecryptPassword(std::wstring& password)
     return ok;
 }
 
+// -------------------------------------------------------------- IAT hook
+// 在 LogonUI 主模块的导入表里替换 LsaLogonUser，记录它真实传入的参数
+typedef NTSTATUS(WINAPI* LsaLogonUserFn)(HANDLE, PLSA_STRING, SECURITY_LOGON_TYPE, ULONG,
+    PVOID, ULONG, PTOKEN_GROUPS, PTOKEN_SOURCE, PVOID*, PULONG, PLUID, PHANDLE,
+    PQUOTA_LIMITS, PNTSTATUS);
+
+static LsaLogonUserFn g_realLsaLogonUser = nullptr;
+static bool g_hookInstalled = false;
+
+static NTSTATUS WINAPI HookedLsaLogonUser(HANDLE LsaHandle, PLSA_STRING OriginName,
+    SECURITY_LOGON_TYPE LogonType, ULONG AuthenticationPackage, PVOID AuthInfo,
+    ULONG AuthInfoLength, PTOKEN_GROUPS LocalGroups, PTOKEN_SOURCE SourceContext,
+    PVOID* ProfileBuffer, PULONG ProfileBufferLength, PLUID LogonId, PHANDLE Token,
+    PQUOTA_LIMITS Quotas, PNTSTATUS SubStatus)
+{
+    BYTE b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+    if (AuthInfo && AuthInfoLength >= 4)
+    {
+        const BYTE* p = (const BYTE*)AuthInfo;
+        b0 = p[0]; b1 = p[1]; b2 = p[2]; b3 = p[3];
+    }
+    LogLine("HOOK LsaLogonUser: LogonType=%d pkg=%u len=%u head=%02X %02X %02X %02X",
+        (int)LogonType, AuthenticationPackage, AuthInfoLength, b0, b1, b2, b3);
+
+    return g_realLsaLogonUser(LsaHandle, OriginName, LogonType, AuthenticationPackage,
+        AuthInfo, AuthInfoLength, LocalGroups, SourceContext, ProfileBuffer,
+        ProfileBufferLength, LogonId, Token, Quotas, SubStatus);
+}
+
+static void InstallLsaHook()
+{
+    if (g_hookInstalled) return;
+    HMODULE main = GetModuleHandleW(nullptr);
+    if (!main) return;
+
+    auto* base = (BYTE*)main;
+    auto* dos = (IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    auto* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+
+    auto& importDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (importDir.VirtualAddress == 0) return;
+
+    auto* desc = (IMAGE_IMPORT_DESCRIPTOR*)(base + importDir.VirtualAddress);
+    for (; desc->Name; desc++)
+    {
+        auto* thunk = (IMAGE_THUNK_DATA*)(base + (desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk));
+        auto* iat = (IMAGE_THUNK_DATA*)(base + desc->FirstThunk);
+        for (int i = 0; thunk[i].u1.AddressOfData; i++)
+        {
+            if (thunk[i].u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
+            auto* name = (IMAGE_IMPORT_BY_NAME*)(base + thunk[i].u1.AddressOfData);
+            if (strcmp((const char*)name->Name, "LsaLogonUser") != 0) continue;
+
+            DWORD old = 0;
+            if (!VirtualProtect(&iat[i].u1.Function, sizeof(void*), PAGE_READWRITE, &old)) continue;
+            g_realLsaLogonUser = (LsaLogonUserFn)iat[i].u1.Function;
+            iat[i].u1.Function = (ULONG_PTR)HookedLsaLogonUser;
+            VirtualProtect(&iat[i].u1.Function, sizeof(void*), old, &old);
+            g_hookInstalled = true;
+            LogLine("IAT hook installed on LsaLogonUser (main module), real=%p", (void*)g_realLsaLogonUser);
+            return;
+        }
+    }
+    LogLine("IAT hook: LsaLogonUser import not found in main module");
+}
+
 // -------------------------------------------------------------- serialization
 static std::wstring g_currentUserSid;
 
@@ -578,6 +646,7 @@ public:
     {
         LogLine("SetUsageScenario=%d", (int)cpus);
         _cpus = cpus;
+        InstallLsaHook();
         return (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) ? S_OK : E_NOTIMPL;
     }
 
