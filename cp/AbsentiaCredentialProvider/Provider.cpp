@@ -233,6 +233,16 @@ static HRESULT BuildSerialization(const std::wstring& domain, const std::wstring
     pcpcs->rgbSerialization = buffer;
     pcpcs->ulAuthenticationPackage = g_authPackage;
     pcpcs->clsidCredentialProvider = CLSID_AbsentiaProvider;
+
+    // 诊断：把 CP 实际交给 LogonUI 的序列化字节落盘，便于与隔离测试逐字节对比
+    FILE* dump = nullptr;
+    if (fopen_s(&dump, "C:\\ProgramData\\Absentia\\cp-serial.bin", "wb") == 0 && dump)
+    {
+        fwrite(buffer, 1, total, dump);
+        fclose(dump);
+        LogLine("dumped serialization %u bytes", total);
+    }
+
     return S_OK;
 }
 

@@ -77,6 +77,15 @@ int wmain(int argc, wchar_t** argv)
     logon->Password.MaximumLength = (USHORT)passBytes;
     logon->Password.Buffer = (PWSTR)p;
 
+    {
+        FILE* dump = nullptr;
+        if (fopen_s(&dump, "C:\\ProgramData\\Absentia\\lsa-serial.bin", "wb") == 0 && dump)
+        {
+            fwrite(buffer, 1, total, dump);
+            fclose(dump);
+        }
+    }
+
     LSA_STRING origin = {};
     origin.Buffer = const_cast<char*>("Absentia");
     origin.Length = (USHORT)strlen("Absentia");
