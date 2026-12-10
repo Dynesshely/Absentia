@@ -253,7 +253,7 @@ public sealed class CaptureInference : IDisposable
                 {
                     try
                     {
-                        using var faceRow = faces.SubMat(bestIdx, 0, 1, faces.Cols);
+                        using var faceRow = faces.SubMat(bestIdx, bestIdx + 1, 0, faces.Cols);
                         using var aligned = _recognizer!.AlignCrop(resized, faceRow);
                         var feat = _recognizer.Feature(aligned);
                         similarity = FaceMatcher.Cosine(template.Feature, feat);

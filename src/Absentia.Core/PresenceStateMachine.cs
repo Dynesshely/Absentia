@@ -25,6 +25,7 @@ public sealed class PresenceStateMachine
     private DateTime _absentSinceUtc;
     private DateTime _pausedUntilUtc;
     private DateTime _ownerReturnSinceUtc;
+    private int _ownerMissStreak;
     private DateTime _lastFailCountedUtc;
     private int _failStreak;
     private bool _lastWasOwner;
@@ -80,6 +81,7 @@ public sealed class PresenceStateMachine
                 _lastOwnerUtc = now;
                 _failStreak = 0;
                 _lastWasOwner = true;
+                _ownerMissStreak = 0;
 
                 if (State is PresenceState.Absent or PresenceState.Suspect)
                 {
@@ -99,7 +101,9 @@ public sealed class PresenceStateMachine
             }
 
             // 有脸但不是主人
-            _ownerReturnSinceUtc = default;
+            _ownerMissStreak++;
+            if (_ownerMissStreak >= 3)
+                _ownerReturnSinceUtc = default;
             if (_lastWasOwner && (now - _lastFailCountedUtc).TotalSeconds >= 5)
             {
                 _lastFailCountedUtc = now;
@@ -120,7 +124,10 @@ public sealed class PresenceStateMachine
         }
         else
         {
-            _ownerReturnSinceUtc = default;
+            // 检测抖动容忍：相机/网络丢帧时不要一帧就清空恢复计时
+            _ownerMissStreak++;
+            if (_ownerMissStreak >= 3)
+                _ownerReturnSinceUtc = default;
         }
 
         if (State is PresenceState.Present or PresenceState.Suspect)
