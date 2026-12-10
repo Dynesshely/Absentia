@@ -1,4 +1,5 @@
 using System.Windows;
+using Absentia.App.ViewModels;
 using Absentia.Core;
 using Absentia.Interop;
 
@@ -25,8 +26,10 @@ public sealed class OverlayManager
 
         foreach (var monitor in monitors)
         {
-            var win = new OverlayWindow();
-            win.SetEscapeHint(escapeHint);
+            var win = new OverlayWindow
+            {
+                DataContext = OverlayViewModel.CreateAbsent(escapeHint),
+            };
             win.Show();
             win.PlaceOn(monitor.Bounds);
             _windows.Add(win);

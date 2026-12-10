@@ -1,5 +1,7 @@
 using System.Threading;
 using System.Windows;
+using Absentia.App.Services;
+using Absentia.Core;
 
 namespace Absentia.App;
 
@@ -21,6 +23,47 @@ public partial class App : Application
         }
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+        // 首次运行判定：%LOCALAPPDATA%\Absentia\.configured 不存在 → 先给图形化引导
+        var firstRun = new FirstRunService();
+        if (firstRun.IsConfigured)
+        {
+            StartHost();
+            return;
+        }
+
+        ShowFirstRunWizard(firstRun);
+    }
+
+    private void ShowFirstRunWizard(IFirstRunService firstRun)
+    {
+        try
+        {
+            var dataDir = FirstRunService.DataDirectory;
+            var settingsStore = new SettingsStore(dataDir);
+            var wizard = SetupWizard.Create(
+                settingsStore.Load(),
+                new TemplateStore(dataDir),
+                firstRun,
+                onCompleted: null);
+
+            // 无论用户是点「启动 Absentia」还是直接关掉窗口，保护都要起来；
+            // 只有点了启动才会写 .configured，所以没走完的引导下次还会出现。
+            wizard.Closed += (_, _) => StartHost();
+            wizard.Show();
+            wizard.Activate();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("首次运行引导创建失败：" + ex);
+            StartHost();
+        }
+    }
+
+    private void StartHost()
+    {
+        if (_host is not null)
+            return;
 
         _host = new AppHost();
         _host.Start();

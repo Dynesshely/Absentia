@@ -2,67 +2,20 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:chrome="clr-namespace:Absentia.App.Chrome">
 
+    <!-- 标题栏按钮在应用级样式字典里（ChromeCaptionButton / ChromeCaptionCloseButton），
+         这里合并进来让主题字典也能解析到。 -->
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="/Absentia;component/Styles/Controls.xaml"/>
+    </ResourceDictionary.MergedDictionaries>
+
     <chrome:NullToVisibilityConverter x:Key="NullToVis"/>
-
-    <!-- 标题栏按钮：46x40 热区，与系统标题栏按钮尺寸一致 -->
-    <Style x:Key="ChromeCaptionButton" TargetType="Button">
-        <Setter Property="Width" Value="46"/>
-        <Setter Property="Height" Value="40"/>
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Foreground" Value="#AEB8C2"/>
-        <Setter Property="Focusable" Value="False"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Border x:Name="b" Background="{TemplateBinding Background}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="b" Property="Background" Value="#1FFFFFFF"/>
-                            <Setter Property="Foreground" Value="#FFFFFF"/>
-                        </Trigger>
-                        <!-- HTMAXBUTTON 区域收不到 WPF 的 IsMouseOver，由 ChromeWindow 置 Tag="hover" 补上 -->
-                        <Trigger Property="Tag" Value="hover">
-                            <Setter TargetName="b" Property="Background" Value="#1FFFFFFF"/>
-                            <Setter Property="Foreground" Value="#FFFFFF"/>
-                        </Trigger>
-                        <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="b" Property="Background" Value="#12FFFFFF"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <Style x:Key="ChromeCaptionCloseButton" TargetType="Button" BasedOn="{StaticResource ChromeCaptionButton}">
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Border x:Name="b" Background="{TemplateBinding Background}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="b" Property="Background" Value="#C42B1C"/>
-                            <Setter Property="Foreground" Value="#FFFFFF"/>
-                        </Trigger>
-                        <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="b" Property="Background" Value="#9E2317"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
 
     <!-- 窗口壳本体：WPF 会按 DefaultStyleKey 自动取到这份隐式样式 -->
     <Style TargetType="{x:Type chrome:ChromeWindow}">
-        <Setter Property="Background" Value="#121519"/>
-        <Setter Property="Foreground" Value="#E7E9EC"/>
-        <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+        <Setter Property="Background" Value="{StaticResource Bg}"/>
+        <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="{StaticResource FontSizeBody}"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
         <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
         <Setter Property="Template">
@@ -101,16 +54,16 @@
                                             WindowChrome.IsHitTestVisibleInChrome="True">
                                     <Button x:Name="PART_MinButton" Style="{StaticResource ChromeCaptionButton}"
                                             ToolTip="最小化">
-                                        <TextBlock Text="&#xE921;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                                        <TextBlock Text="&#xE921;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
                                     </Button>
                                     <Button x:Name="PART_MaxButton" Style="{StaticResource ChromeCaptionButton}"
                                             ToolTip="最大化">
                                         <TextBlock x:Name="PART_MaxGlyph" Text="&#xE922;"
-                                                   FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                                                   FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
                                     </Button>
                                     <Button x:Name="PART_CloseButton" Style="{StaticResource ChromeCaptionCloseButton}"
                                             ToolTip="关闭">
-                                        <TextBlock Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                                        <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
                                     </Button>
                                 </StackPanel>
                             </Grid>

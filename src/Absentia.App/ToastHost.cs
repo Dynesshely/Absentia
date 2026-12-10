@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Threading;
+using Absentia.App.ViewModels;
 
 namespace Absentia.App;
 
@@ -20,7 +21,7 @@ public sealed class ToastHost
             return;
         }
 
-        var toast = new ToastWindow(title, body);
+        var toast = new ToastWindow(new ToastViewModel(title, body));
         toast.Show();
         toast.FadeIn();
         PlaceBottomRight(toast);

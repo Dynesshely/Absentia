@@ -1,28 +1,29 @@
 using System.Windows;
+using System.Windows.Media.Animation;
+using Absentia.App.ViewModels;
 
 namespace Absentia.App;
 
+/// <summary>右下角气泡：文案来自 <see cref="ToastViewModel"/>，这里只保留淡入淡出的动画。</summary>
 public partial class ToastWindow : Window
 {
-    public ToastWindow(string title, string body)
+    public ToastWindow(ToastViewModel viewModel)
     {
         InitializeComponent();
-        TitleText.Text = title;
-        BodyText.Text = body;
+        DataContext = viewModel;
         Opacity = 0;
     }
 
-    public System.Windows.Media.Animation.Storyboard FadeIn()
+    public Storyboard FadeIn()
     {
-        var anim = new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150));
+        var anim = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150));
         BeginAnimation(OpacityProperty, anim);
-        var sb = new System.Windows.Media.Animation.Storyboard();
-        return sb;
+        return new Storyboard();
     }
 
     public void FadeOutAndClose()
     {
-        var anim = new System.Windows.Media.Animation.DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
+        var anim = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
         anim.Completed += (_, _) =>
         {
             try

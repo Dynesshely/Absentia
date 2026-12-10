@@ -4,14 +4,13 @@ using Absentia.Interop;
 
 namespace Absentia.App;
 
+/// <summary>全屏遮罩：文案全部来自 <see cref="ViewModels.OverlayViewModel"/>，这里只管原生定位。</summary>
 public partial class OverlayWindow : Window
 {
     public OverlayWindow()
     {
         InitializeComponent();
     }
-
-    public void SetEscapeHint(string hint) => EscapeHintText.Text = hint;
 
     /// <summary>按物理像素铺满指定显示器（进程为 per-monitor v2 DPI 感知）。</summary>
     public void PlaceOn(RECT bounds)

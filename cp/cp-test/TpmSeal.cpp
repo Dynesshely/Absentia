@@ -61,6 +61,46 @@ int wmain(int argc, wchar_t** argv)
         return 2;
     }
 
+    // seal：一条命令完成「确保密钥存在 + 加密」，供 setup 脚本与首次引导使用
+    if (_wcsicmp(cmd, L"seal") == 0 && argc >= 5)
+    {
+        NCRYPT_KEY_HANDLE existing = 0;
+        NTSTATUS exists = NCryptOpenKey(prov, &existing, keyName, 0, NCRYPT_MACHINE_KEY_FLAG);
+        if (exists == ERROR_SUCCESS)
+        {
+            NCryptFreeObject(existing);
+        }
+        else
+        {
+            NCRYPT_KEY_HANDLE created = 0;
+            st = NCryptCreatePersistedKey(prov, &created, NCRYPT_RSA_ALGORITHM, keyName, 0,
+                NCRYPT_MACHINE_KEY_FLAG | NCRYPT_OVERWRITE_KEY_FLAG);
+            if (st != ERROR_SUCCESS)
+            {
+                Log("seal create key failed 0x%08X", st);
+                wprintf(L"seal create failed 0x%08X\n", st);
+                NCryptFreeObject(prov);
+                return 3;
+            }
+
+            DWORD exportPolicy = 0;
+            NCryptSetProperty(created, NCRYPT_EXPORT_POLICY_PROPERTY, (PBYTE)&exportPolicy, sizeof(exportPolicy), 0);
+            DWORD bits = 2048;
+            NCryptSetProperty(created, NCRYPT_LENGTH_PROPERTY, (PBYTE)&bits, sizeof(bits), 0);
+            st = NCryptFinalizeKey(created, 0);
+            NCryptFreeObject(created);
+            if (st != ERROR_SUCCESS)
+            {
+                Log("seal finalize failed 0x%08X", st);
+                wprintf(L"seal finalize failed 0x%08X\n", st);
+                NCryptFreeObject(prov);
+                return 4;
+            }
+        }
+
+        cmd = L"encrypt";
+    }
+
     if (_wcsicmp(cmd, L"create") == 0)
     {
         NCRYPT_KEY_HANDLE key = 0;
