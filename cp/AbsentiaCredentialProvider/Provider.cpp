@@ -1,83 +1,281 @@
-﻿// Absentia Credential Provider
-// 在 Winlogon 桌面注册一个「Absentia 人脸解锁」磁贴。
-// 与密码提供者共存：即使本组件出错，用户仍可用密码进入。
+// Absentia Credential Provider
+// 在 Winlogon 桌面注册一个 Credential Provider：
+//   1. 后台轮询 \\.\pipe\AbsentiaState，状态变为 present 时通知 LogonUI 刷新凭据
+//   2. GetSerialization 里读出 TPM 封装的账户密码，构造 KERB_INTERACTIVE_LOGON 自动提交
+//   3. 任何一步失败都回退，密码磁贴始终可用
 #include <windows.h>
 #include <credentialprovider.h>
-#include <shlwapi.h>
+#include <ncrypt.h>
+#include <ntsecapi.h>
+#include <wtsapi32.h>
+#include <sddl.h>
 #include <new>
 #include <cstdio>
 #include <cstdarg>
+#include <string>
+#include <vector>
+#include <thread>
+#include <atomic>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "ncrypt.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 // {8E4B2A1F-3C5D-4E6A-9B7F-1D2C3A4B5E6F}
 static const CLSID CLSID_AbsentiaProvider =
 { 0x8e4b2a1f, 0x3c5d, 0x4e6a, { 0x9b, 0x7f, 0x1d, 0x2c, 0x3a, 0x4b, 0x5e, 0x6f } };
 
-enum FIELD_ID
-{
-    FI_USERNAME = 0,
-    FI_STATUS,
-    FI_SUBMIT,
-    FI_COUNT
-};
+static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
+static const wchar_t* TPM_KEY_NAME = L"AbsentiaPwd";
+static const wchar_t* PWD_FILE = L"C:\\ProgramData\\Absentia\\pwd.bin";
+
+enum FIELD_ID { FI_USERNAME = 0, FI_STATUS, FI_SUBMIT, FI_COUNT };
 
 static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR g_fieldDescriptors[FI_COUNT] =
 {
-    { FI_USERNAME, CPFT_EDIT_TEXT,   L"UserName" },
-    { FI_STATUS,   CPFT_LARGE_TEXT,  L"Status"   },
-    { FI_SUBMIT,   CPFT_SUBMIT_BUTTON, L"Submit" },
+    { FI_USERNAME, CPFT_EDIT_TEXT,     L"UserName" },
+    { FI_STATUS,   CPFT_LARGE_TEXT,    L"Status"   },
+    { FI_SUBMIT,   CPFT_SUBMIT_BUTTON, L"Submit"   },
 };
 
-// 诊断日志（Winlogon 桌面上没有控制台，只能落文件）
 static void LogLine(const char* fmt, ...)
 {
     FILE* f = nullptr;
-    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\cp.log", "a") != 0 || f == nullptr)
-        return;
-
-    SYSTEMTIME st;
-    GetLocalTime(&st);
+    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\cp.log", "a") != 0 || !f) return;
+    SYSTEMTIME st; GetLocalTime(&st);
     fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
+    fputc('\n', f); fclose(f);
+}
 
-    va_list args;
-    va_start(args, fmt);
-    vfprintf(f, fmt, args);
-    va_end(args);
+// ---------------------------------------------------------------- supervisor
+static std::string QuerySupervisorState()
+{
+    HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE)
+        return "offline";
 
-    fputc('\n', f);
+    const char* req = "QUERY\n";
+    DWORD written = 0;
+    WriteFile(pipe, req, (DWORD)strlen(req), &written, nullptr);
+    FlushFileBuffers(pipe);
+
+    char buf[256] = {};
+    DWORD got = 0;
+    std::string reply;
+    if (ReadFile(pipe, buf, sizeof(buf) - 1, &got, nullptr) && got > 0)
+        reply.assign(buf, got);
+    CloseHandle(pipe);
+
+    const size_t p = reply.find('|');
+    return p == std::string::npos ? reply : reply.substr(0, p);
+}
+
+// --------------------------------------------------------------------- TPM
+static bool ReadBytes(const wchar_t* path, std::vector<BYTE>& out)
+{
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path, L"rb") != 0 || !f) return false;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    out.resize(n > 0 ? (size_t)n : 0);
+    if (n > 0) fread(out.data(), 1, (size_t)n, f);
     fclose(f);
+    return true;
+}
+
+static bool DecryptPassword(std::wstring& password)
+{
+    NCRYPT_PROV_HANDLE prov = 0;
+    if (NCryptOpenStorageProvider(&prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) != ERROR_SUCCESS)
+    {
+        LogLine("TPM provider open failed");
+        return false;
+    }
+
+    NCRYPT_KEY_HANDLE key = 0;
+    SECURITY_STATUS st = NCryptOpenKey(prov, &key, TPM_KEY_NAME, 0, NCRYPT_MACHINE_KEY_FLAG);
+    if (st != ERROR_SUCCESS)
+    {
+        LogLine("TPM key open failed 0x%08X", st);
+        NCryptFreeObject(prov);
+        return false;
+    }
+
+    std::vector<BYTE> cipher;
+    bool ok = false;
+    if (ReadBytes(PWD_FILE, cipher) && !cipher.empty())
+    {
+        DWORD outLen = 0;
+        st = NCryptDecrypt(key, cipher.data(), (DWORD)cipher.size(), nullptr, nullptr, 0, &outLen, NCRYPT_PAD_PKCS1_FLAG);
+        if (st == ERROR_SUCCESS && outLen > 0)
+        {
+            std::vector<BYTE> plain(outLen + 2, 0);
+            st = NCryptDecrypt(key, cipher.data(), (DWORD)cipher.size(), nullptr, plain.data(), outLen, &outLen, NCRYPT_PAD_PKCS1_FLAG);
+            if (st == ERROR_SUCCESS)
+            {
+                password.assign(reinterpret_cast<const wchar_t*>(plain.data()), outLen / sizeof(wchar_t));
+                ok = true;
+                LogLine("TPM decrypt ok, %u bytes", (unsigned)outLen);
+            }
+        }
+    }
+
+    if (!ok) LogLine("TPM decrypt failed 0x%08X", st);
+    NCryptFreeObject(key);
+    NCryptFreeObject(prov);
+    return ok;
+}
+
+// -------------------------------------------------------------- serialization
+static ULONG g_authPackage = 0;
+
+static LUID GetSessionLogonId()
+{
+    LUID zero = {};
+    DWORD sessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId))
+        return zero;
+
+    HANDLE token = nullptr;
+    if (!WTSQueryUserToken(sessionId, &token))
+        return zero;
+
+    TOKEN_STATISTICS stats = {};
+    DWORD len = 0;
+    LUID luid = zero;
+    if (GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &len))
+        luid = stats.AuthenticationId;
+    CloseHandle(token);
+    return luid;
+}
+
+static bool EnsureAuthPackage()
+{
+    if (g_authPackage != 0) return true;
+
+    LSA_STRING name = {};
+    name.Buffer = const_cast<char*>("Negotiate");
+    name.Length = (USHORT)strlen("Negotiate");
+    name.MaximumLength = name.Length + 1;
+
+    LSA_HANDLE lsa = nullptr;
+    if (LsaConnectUntrusted(&lsa) != 0) return false;
+    const ULONG ok = LsaLookupAuthenticationPackage(lsa, &name, &g_authPackage) == 0;
+    LsaClose(lsa);
+    return ok;
+}
+
+static HRESULT BuildSerialization(const std::wstring& domain, const std::wstring& user,
+    const std::wstring& password, bool unlock, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcs)
+{
+    if (!EnsureAuthPackage())
+    {
+        LogLine("auth package lookup failed");
+        return E_FAIL;
+    }
+
+    const DWORD domainBytes = (DWORD)((domain.size() + 1) * sizeof(WCHAR));
+    const DWORD userBytes = (DWORD)((user.size() + 1) * sizeof(WCHAR));
+    const DWORD passBytes = (DWORD)((password.size() + 1) * sizeof(WCHAR));
+    const DWORD headerSize = unlock ? (DWORD)sizeof(KERB_INTERACTIVE_UNLOCK_LOGON) : (DWORD)sizeof(KERB_INTERACTIVE_LOGON);
+    const DWORD total = headerSize + domainBytes + userBytes + passBytes;
+
+    BYTE* buffer = (BYTE*)CoTaskMemAlloc(total);
+    if (!buffer) return E_OUTOFMEMORY;
+    ZeroMemory(buffer, total);
+
+    KERB_INTERACTIVE_LOGON* logon = nullptr;
+    if (unlock)
+    {
+        auto* unlockLogon = (KERB_INTERACTIVE_UNLOCK_LOGON*)buffer;
+        unlockLogon->Logon.MessageType = KerbWorkstationUnlockLogon;
+        unlockLogon->LogonId = GetSessionLogonId();
+        logon = &unlockLogon->Logon;
+        LogLine("unlock logon id = %u:%d", (unsigned)unlockLogon->LogonId.HighPart, unlockLogon->LogonId.LowPart);
+    }
+    else
+    {
+        logon = (KERB_INTERACTIVE_LOGON*)buffer;
+        logon->MessageType = KerbInteractiveLogon;
+    }
+
+    BYTE* p = buffer + headerSize;
+    if (domainBytes > sizeof(WCHAR))
+    {
+        memcpy(p, domain.c_str(), domainBytes);
+        logon->LogonDomainName.Length = (USHORT)(domain.size() * sizeof(WCHAR));
+        logon->LogonDomainName.MaximumLength = (USHORT)domainBytes;
+        logon->LogonDomainName.Buffer = (PWSTR)p;
+        p += domainBytes;
+    }
+    else
+    {
+        logon->LogonDomainName.Length = 0;
+        logon->LogonDomainName.MaximumLength = 0;
+    }
+
+    memcpy(p, user.c_str(), userBytes);
+    logon->UserName.Length = (USHORT)(user.size() * sizeof(WCHAR));
+    logon->UserName.MaximumLength = (USHORT)userBytes;
+    logon->UserName.Buffer = (PWSTR)p;
+    p += userBytes;
+
+    memcpy(p, password.c_str(), passBytes);
+    logon->Password.Length = (USHORT)(password.size() * sizeof(WCHAR));
+    logon->Password.MaximumLength = (USHORT)passBytes;
+    logon->Password.Buffer = (PWSTR)p;
+
+    pcpcs->cbSerialization = total;
+    pcpcs->rgbSerialization = buffer;
+    pcpcs->ulAuthenticationPackage = g_authPackage;
+    return S_OK;
 }
 
 static HRESULT DuplicateString(PCWSTR src, PWSTR* dst)
 {
-    if (dst == nullptr)
-        return E_INVALIDARG;
+    if (!dst) return E_INVALIDARG;
     *dst = nullptr;
-    if (src == nullptr)
-        return S_FALSE;
+    if (!src) return S_FALSE;
     const size_t len = wcslen(src) + 1;
-    *dst = static_cast<PWSTR>(CoTaskMemAlloc(len * sizeof(WCHAR)));
-    if (*dst == nullptr)
-        return E_OUTOFMEMORY;
+    *dst = (PWSTR)CoTaskMemAlloc(len * sizeof(WCHAR));
+    if (!*dst) return E_OUTOFMEMORY;
     wcscpy_s(*dst, len, src);
     return S_OK;
 }
 
-// ---------------------------------------------------------------- Credential
+static bool SplitAccount(PCWSTR sidString, std::wstring& domain, std::wstring& user)
+{
+    if (!sidString) return false;
+
+    PSID sid = nullptr;
+    if (!ConvertStringSidToSidW(sidString, &sid)) return false;
+
+    wchar_t name[256] = {}; DWORD nameLen = 256;
+    wchar_t dom[256] = {}; DWORD domLen = 256;
+    SID_NAME_USE use;
+    const bool ok = LookupAccountSidW(nullptr, sid, name, &nameLen, dom, &domLen, &use) != FALSE;
+    LocalFree(sid);
+
+    if (!ok) return false;
+    domain = dom;
+    user = name;
+    return !user.empty();
+}
+
+// ------------------------------------------------------------------ Credential
 class CCredential : public ICredentialProviderCredential2
 {
 public:
-    CCredential() : _cRef(1), _pcpce(nullptr), _selected(FALSE) {}
+    CCredential() : _cRef(1), _pcpce(nullptr), _unlock(false) {}
 
-    // IUnknown
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
-        if (ppv == nullptr)
-            return E_INVALIDARG;
+        if (!ppv) return E_INVALIDARG;
         *ppv = nullptr;
-
         if (riid == IID_IUnknown || riid == IID_ICredentialProviderCredential || riid == IID_ICredentialProviderCredential2)
         {
             *ppv = static_cast<ICredentialProviderCredential2*>(this);
@@ -87,93 +285,71 @@ public:
         return E_NOINTERFACE;
     }
 
-    IFACEMETHODIMP_(ULONG) AddRef() override
-    {
-        return InterlockedIncrement(&_cRef);
-    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&_cRef); }
 
     IFACEMETHODIMP_(ULONG) Release() override
     {
         const ULONG c = InterlockedDecrement(&_cRef);
-        if (c == 0)
-            delete this;
+        if (c == 0) delete this;
         return c;
     }
 
-    // ICredentialProviderCredential
     IFACEMETHODIMP Advise(ICredentialProviderCredentialEvents* pcpce) override
     {
         _pcpce = pcpce;
-        if (_pcpce)
-            _pcpce->AddRef();
+        if (_pcpce) _pcpce->AddRef();
         return S_OK;
     }
 
     IFACEMETHODIMP UnAdvise() override
     {
-        if (_pcpce)
-        {
-            _pcpce->Release();
-            _pcpce = nullptr;
-        }
+        if (_pcpce) { _pcpce->Release(); _pcpce = nullptr; }
         return S_OK;
     }
 
     IFACEMETHODIMP SetSelected(BOOL* pbAutoLogon) override
     {
-        _selected = TRUE;
-        if (pbAutoLogon)
-            *pbAutoLogon = FALSE;   // 不自动提交，等用户点击
+        if (pbAutoLogon) *pbAutoLogon = TRUE;
         return S_OK;
     }
 
-    IFACEMETHODIMP SetDeselected() override
-    {
-        _selected = FALSE;
-        return S_OK;
-    }
+    IFACEMETHODIMP SetDeselected() override { return S_OK; }
 
-    IFACEMETHODIMP GetFieldState(DWORD dwFieldID,
-        CREDENTIAL_PROVIDER_FIELD_STATE* pcpfs,
+    IFACEMETHODIMP GetFieldState(DWORD dwFieldID, CREDENTIAL_PROVIDER_FIELD_STATE* pcpfs,
         CREDENTIAL_PROVIDER_FIELD_INTERACTIVE_STATE* pcpfis) override
     {
-        if (dwFieldID >= FI_COUNT || pcpfs == nullptr || pcpfis == nullptr)
-            return E_INVALIDARG;
-
+        if (dwFieldID >= FI_COUNT || !pcpfs || !pcpfis) return E_INVALIDARG;
         *pcpfis = CPFIS_NONE;
         switch (dwFieldID)
         {
         case FI_SUBMIT: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
+        case FI_STATUS: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
         default:        *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
         }
         return S_OK;
     }
 
+    void SetUserSid(PCWSTR sid)
+    {
+        _userSid = sid ? sid : L"";
+    }
+
+    void SetUnlock(bool unlock) { _unlock = unlock; }
+
     IFACEMETHODIMP GetStringValue(DWORD dwFieldID, PWSTR* ppsz) override
     {
-        if (ppsz == nullptr)
-            return E_INVALIDARG;
-
+        if (!ppsz) return E_INVALIDARG;
         switch (dwFieldID)
         {
-        case FI_USERNAME:
-        {
-            return DuplicateString(L"登录用户", ppsz);
-        }
-        case FI_STATUS:
-        {
-            return DuplicateString(L"点击下方按钮，或直接输入密码", ppsz);
-        }
-        default:
-            *ppsz = nullptr;
-            return E_INVALIDARG;
+        case FI_USERNAME: return DuplicateString(L"Absentia 人脸解锁", ppsz);
+        case FI_STATUS:   return DuplicateString(L"检测到主人后自动解锁", ppsz);
+        default: *ppsz = nullptr; return E_INVALIDARG;
         }
     }
 
     IFACEMETHODIMP GetBitmapValue(DWORD, HBITMAP* phbmp) override
     {
-        if (phbmp)
-            *phbmp = nullptr;
+        if (phbmp) *phbmp = nullptr;
         return E_NOTIMPL;
     }
 
@@ -186,8 +362,7 @@ public:
 
     IFACEMETHODIMP GetSubmitButtonValue(DWORD dwFieldID, DWORD* pdwAdjacentTo) override
     {
-        if (pdwAdjacentTo == nullptr)
-            return E_INVALIDARG;
+        if (!pdwAdjacentTo) return E_INVALIDARG;
         *pdwAdjacentTo = (dwFieldID == FI_SUBMIT) ? FI_STATUS : FI_SUBMIT;
         return S_OK;
     }
@@ -210,58 +385,92 @@ public:
     IFACEMETHODIMP SetComboBoxSelectedValue(DWORD, DWORD) override { return E_NOTIMPL; }
     IFACEMETHODIMP CommandLinkClicked(DWORD) override { return E_NOTIMPL; }
 
-    // 最小可用版本：不提交任何凭据，保证登录流程一定回退到密码
     IFACEMETHODIMP GetSerialization(CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE* pcpgsr,
         CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcs,
         PWSTR* ppszOptionalStatusText,
         CREDENTIAL_PROVIDER_STATUS_ICON* pcpsiOptionalStatusIcon) override
     {
-        if (pcpgsr == nullptr || pcpcs == nullptr)
-            return E_INVALIDARG;
-
-        *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
+        if (!pcpgsr || !pcpcs) return E_INVALIDARG;
         ZeroMemory(pcpcs, sizeof(*pcpcs));
-        if (ppszOptionalStatusText)
-            DuplicateString(L"自动解锁尚未启用，请使用密码登录", ppszOptionalStatusText);
-        if (pcpsiOptionalStatusIcon)
-            *pcpsiOptionalStatusIcon = CPSI_NONE;
+        *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
+        if (pcpsiOptionalStatusIcon) *pcpsiOptionalStatusIcon = CPSI_NONE;
+
+        const std::string state = QuerySupervisorState();
+        LogLine("GetSerialization state=%s", state.c_str());
+
+        std::wstring domain, user;
+        if (!SplitAccount(_userSid.c_str(), domain, user))
+        {
+            LogLine("account lookup failed for sid=%ls", _userSid.c_str());
+            if (ppszOptionalStatusText) DuplicateString(L"无法确定账户，请使用密码登录", ppszOptionalStatusText);
+            return S_OK;
+        }
+
+        if (state != "present")
+        {
+            if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
+            return S_OK;
+        }
+
+        std::wstring password;
+        if (!DecryptPassword(password))
+        {
+            if (ppszOptionalStatusText) DuplicateString(L"无法读取保存的凭据，请使用密码登录", ppszOptionalStatusText);
+            return S_OK;
+        }
+
+        // 本地账户用 "." 表示本机；LookupAccountSid 返回的计算机名在 KERB_INTERACTIVE_LOGON 里可能被当作域
+        const std::wstring logonDomain = L".";
+        const HRESULT hr = BuildSerialization(logonDomain, user, password, _unlock, pcpcs);
+        SecureZeroMemory(password.data(), password.size() * sizeof(WCHAR));
+
+        if (SUCCEEDED(hr))
+        {
+            *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
+            LogLine("serialization built for %ls\\%ls (%u bytes)", domain.c_str(), user.c_str(), pcpcs->cbSerialization);
+        }
         return S_OK;
     }
 
-    IFACEMETHODIMP ReportResult(NTSTATUS, NTSTATUS, PWSTR*, CREDENTIAL_PROVIDER_STATUS_ICON*) override
+    IFACEMETHODIMP ReportResult(NTSTATUS ntsStatus, NTSTATUS ntsSubstatus,
+        PWSTR*, CREDENTIAL_PROVIDER_STATUS_ICON*) override
     {
+        LogLine("ReportResult status=0x%08X substatus=0x%08X", (unsigned)ntsStatus, (unsigned)ntsSubstatus);
         return S_OK;
     }
 
-    // ICredentialProviderCredential2
     IFACEMETHODIMP GetUserSid(PWSTR* ppszSid) override
     {
-        if (ppszSid)
-            *ppszSid = nullptr;
-        return E_NOTIMPL;
+        return DuplicateString(_userSid.c_str(), ppszSid);
     }
 
 private:
     LONG _cRef;
     ICredentialProviderCredentialEvents* _pcpce;
-    BOOL _selected;
+    std::wstring _userSid;
+    bool _unlock;
 };
 
-// ------------------------------------------------------------------ Provider
-class CProvider : public ICredentialProvider
+// ------------------------------------------------------------------- Provider
+class CProvider : public ICredentialProvider, public ICredentialProviderSetUserArray
 {
 public:
-    CProvider() : _cRef(1), _pcpe(nullptr), _upAdviseContext(0), _cpus(CPUS_INVALID) {}
+    CProvider() : _cRef(1), _pcpe(nullptr), _upAdviseContext(0), _watchStop(false) {}
+    ~CProvider() { StopWatch(); }
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
-        if (ppv == nullptr)
-            return E_INVALIDARG;
+        if (!ppv) return E_INVALIDARG;
         *ppv = nullptr;
-
         if (riid == IID_IUnknown || riid == IID_ICredentialProvider)
         {
             *ppv = static_cast<ICredentialProvider*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == IID_ICredentialProviderSetUserArray)
+        {
+            *ppv = static_cast<ICredentialProviderSetUserArray*>(this);
             AddRef();
             return S_OK;
         }
@@ -273,60 +482,47 @@ public:
     IFACEMETHODIMP_(ULONG) Release() override
     {
         const ULONG c = InterlockedDecrement(&_cRef);
-        if (c == 0)
-            delete this;
+        if (c == 0) delete this;
         return c;
     }
 
     IFACEMETHODIMP SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWORD) override
     {
-        _cpus = cpus;
         LogLine("SetUsageScenario=%d", (int)cpus);
-        // 只在正常登录 / 解锁场景出现
+        _cpus = cpus;
         return (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) ? S_OK : E_NOTIMPL;
     }
 
-    IFACEMETHODIMP SetSerialization(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*) override
-    {
-        return E_NOTIMPL;
-    }
+    IFACEMETHODIMP SetSerialization(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*) override { return E_NOTIMPL; }
 
     IFACEMETHODIMP Advise(ICredentialProviderEvents* pcpe, UINT_PTR upAdviseContext) override
     {
         _pcpe = pcpe;
-        if (_pcpe)
-            _pcpe->AddRef();
+        if (_pcpe) _pcpe->AddRef();
         _upAdviseContext = upAdviseContext;
+        StartWatch();
         return S_OK;
     }
 
     IFACEMETHODIMP UnAdvise() override
     {
-        if (_pcpe)
-        {
-            _pcpe->Release();
-            _pcpe = nullptr;
-        }
+        StopWatch();
+        if (_pcpe) { _pcpe->Release(); _pcpe = nullptr; }
         return S_OK;
     }
 
     IFACEMETHODIMP GetFieldDescriptorCount(DWORD* pdwCount) override
     {
-        if (pdwCount == nullptr)
-            return E_INVALIDARG;
+        if (!pdwCount) return E_INVALIDARG;
         *pdwCount = FI_COUNT;
         return S_OK;
     }
 
     IFACEMETHODIMP GetFieldDescriptorAt(DWORD dwIndex, CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR** ppcpfd) override
     {
-        if (ppcpfd == nullptr || dwIndex >= FI_COUNT)
-            return E_INVALIDARG;
-
-        *ppcpfd = static_cast<CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR*>(CoTaskMemAlloc(sizeof(CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR)));
-        if (*ppcpfd == nullptr)
-            return E_OUTOFMEMORY;
-
+        if (!ppcpfd || dwIndex >= FI_COUNT) return E_INVALIDARG;
+        *ppcpfd = (CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR*)CoTaskMemAlloc(sizeof(CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR));
+        if (!*ppcpfd) return E_OUTOFMEMORY;
         **ppcpfd = g_fieldDescriptors[dwIndex];
         if (g_fieldDescriptors[dwIndex].pszLabel)
             DuplicateString(g_fieldDescriptors[dwIndex].pszLabel, &(*ppcpfd)->pszLabel);
@@ -335,34 +531,89 @@ public:
 
     IFACEMETHODIMP GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* pbAutoLogonWithDefault) override
     {
-        if (pdwCount == nullptr || pdwDefault == nullptr || pbAutoLogonWithDefault == nullptr)
-            return E_INVALIDARG;
-
+        if (!pdwCount || !pdwDefault || !pbAutoLogonWithDefault) return E_INVALIDARG;
         LogLine("GetCredentialCount called");
         *pdwCount = 1;
         *pdwDefault = 0;
-        *pbAutoLogonWithDefault = FALSE;
+        *pbAutoLogonWithDefault = TRUE;
         return S_OK;
     }
 
     IFACEMETHODIMP GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential** ppcpc) override
     {
-        if (ppcpc == nullptr || dwIndex != 0)
-            return E_INVALIDARG;
-
+        if (!ppcpc || dwIndex != 0) return E_INVALIDARG;
         auto* cred = new (std::nothrow) CCredential();
-        if (cred == nullptr)
-            return E_OUTOFMEMORY;
-
+        if (!cred) return E_OUTOFMEMORY;
+        cred->SetUserSid(_userSid.c_str());
+        cred->SetUnlock(_cpus == CPUS_UNLOCK_WORKSTATION);
         *ppcpc = static_cast<ICredentialProviderCredential*>(cred);
         return S_OK;
     }
 
+    // ICredentialProviderSetUserArray
+    IFACEMETHODIMP SetUserArray(ICredentialProviderUserArray* users) override
+    {
+        _userSid.clear();
+        if (users)
+        {
+            DWORD count = 0;
+            if (SUCCEEDED(users->GetCount(&count)) && count > 0)
+            {
+                ICredentialProviderUser* user = nullptr;
+                if (SUCCEEDED(users->GetAt(0, &user)) && user)
+                {
+                    PWSTR sid = nullptr;
+                    if (SUCCEEDED(user->GetSid(&sid)) && sid)
+                    {
+                        _userSid = sid;
+                        CoTaskMemFree(sid);
+                    }
+                    user->Release();
+                }
+            }
+        }
+        LogLine("SetUserArray sid=%ls", _userSid.c_str());
+        return S_OK;
+    }
+
 private:
+    void StartWatch()
+    {
+        _watchStop = false;
+        _watch = std::thread([this]()
+        {
+            std::string last = QuerySupervisorState();
+            while (!_watchStop)
+            {
+                Sleep(500);
+                const std::string now = QuerySupervisorState();
+                if (now != last)
+                {
+                    LogLine("supervisor state %s -> %s", last.c_str(), now.c_str());
+                    last = now;
+                    if (now == "present" && _pcpe)
+                    {
+                        LogLine("notify CredentialsChanged");
+                        _pcpe->CredentialsChanged(_upAdviseContext);
+                    }
+                }
+            }
+        });
+    }
+
+    void StopWatch()
+    {
+        _watchStop = true;
+        if (_watch.joinable()) _watch.join();
+    }
+
     LONG _cRef;
     ICredentialProviderEvents* _pcpe;
     UINT_PTR _upAdviseContext;
-    CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus;
+    std::wstring _userSid;
+    CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus = CPUS_INVALID;
+    std::thread _watch;
+    std::atomic<bool> _watchStop;
 };
 
 // --------------------------------------------------------------- class factory
@@ -373,8 +624,7 @@ public:
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
-        if (ppv == nullptr)
-            return E_INVALIDARG;
+        if (!ppv) return E_INVALIDARG;
         *ppv = nullptr;
         if (riid == IID_IUnknown || riid == IID_IClassFactory)
         {
@@ -390,20 +640,15 @@ public:
     IFACEMETHODIMP_(ULONG) Release() override
     {
         const ULONG c = InterlockedDecrement(&_cRef);
-        if (c == 0)
-            delete this;
+        if (c == 0) delete this;
         return c;
     }
 
     IFACEMETHODIMP CreateInstance(IUnknown* punkOuter, REFIID riid, void** ppv) override
     {
-        if (punkOuter != nullptr)
-            return CLASS_E_NOAGGREGATION;
-
+        if (punkOuter) return CLASS_E_NOAGGREGATION;
         auto* provider = new (std::nothrow) CProvider();
-        if (provider == nullptr)
-            return E_OUTOFMEMORY;
-
+        if (!provider) return E_OUTOFMEMORY;
         const HRESULT hr = provider->QueryInterface(riid, ppv);
         provider->Release();
         return hr;
@@ -415,34 +660,22 @@ private:
     LONG _cRef;
 };
 
-// --------------------------------------------------------------------- exports
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv)
 {
-    if (ppv == nullptr)
-        return E_INVALIDARG;
+    if (!ppv) return E_INVALIDARG;
     *ppv = nullptr;
-
     LogLine("DllGetClassObject called");
 
     if (!IsEqualCLSID(rclsid, CLSID_AbsentiaProvider))
         return CLASS_E_CLASSNOTAVAILABLE;
 
     auto* factory = new (std::nothrow) CClassFactory();
-    if (factory == nullptr)
-        return E_OUTOFMEMORY;
-
+    if (!factory) return E_OUTOFMEMORY;
     const HRESULT hr = factory->QueryInterface(riid, ppv);
     factory->Release();
     return hr;
 }
 
-STDAPI DllCanUnloadNow()
-{
-    return S_OK;
-}
+STDAPI DllCanUnloadNow() { return S_OK; }
 
-// ---------------------------------------------------------------------- DllMain
-BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID)
-{
-    return TRUE;
-}
+BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID) { return TRUE; }
