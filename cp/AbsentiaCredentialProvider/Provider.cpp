@@ -896,6 +896,14 @@ private:
         _watch = std::thread([this]()
         {
             std::string last = QuerySupervisorState();
+
+            // 锁屏瞬间若状态已经是 present，直接通知一次，别等状态变化
+            if (last == "present" && _pcpe)
+            {
+                LogLine("initial state present, notify CredentialsChanged");
+                _pcpe->CredentialsChanged(_upAdviseContext);
+            }
+
             while (!_watchStop)
             {
                 Sleep(500);

@@ -1,14 +1,20 @@
-// SupervisorSvc.exe —— SYSTEM 常驻，汇总在场状态，向 CP / overlay / Absentia 提供命名管道
-// 协议（单行文本，一次连接一个请求）：
-//   ABS|<state>|<similarity>   -> OK
-//   QUERY                      -> state|similarity|age_ms
+// SupervisorSvc.exe —— SYSTEM 常驻：
+//   1) 命名管道汇总在场状态（ABS / QUERY）
+//   2) 监听 WTS 会话锁屏事件，锁屏时把 Overlay 拉进 Winlogon 桌面，解锁时清理
 #include <windows.h>
+#include <wtsapi32.h>
+#include <tlhelp32.h>
 #include <sddl.h>
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "advapi32.lib")
+
 static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
+static const wchar_t* SUPERVISOR_EXE = L"C:\\Absentia\\cp-test\\Supervisor.exe";
+static const wchar_t* OVERLAY_EXE = L"C:\\Absentia\\cp-test\\Overlay.exe";
 
 struct Shared
 {
@@ -19,7 +25,8 @@ struct Shared
 };
 
 static Shared g;
-static volatile LONG g_stop = 0;
+static HWND g_hwnd = nullptr;
+static DWORD g_overlayPid = 0;
 
 static void Log(const char* fmt, ...)
 {
@@ -29,6 +36,63 @@ static void Log(const char* fmt, ...)
     fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
     fputc('\n', f); fclose(f);
+}
+
+static void StartOverlay()
+{
+    if (g_overlayPid != 0)
+    {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, g_overlayPid);
+        if (h) { CloseHandle(h); Log("overlay already running pid=%lu", g_overlayPid); return; }
+        g_overlayPid = 0;
+    }
+
+    std::wstring cmd = std::wstring(L"\"") + SUPERVISOR_EXE + L"\" \"" + OVERLAY_EXE + L"\"";
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    {
+        g_overlayPid = pi.dwProcessId;
+        Log("overlay launcher started pid=%lu", pi.dwProcessId);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    else
+    {
+        Log("StartOverlay failed %lu", GetLastError());
+    }
+}
+
+static void StopOverlay()
+{
+    // 杀掉 supervisor 与它拉起的 overlay 进程树
+    if (g_overlayPid != 0)
+    {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, g_overlayPid);
+        if (h) { TerminateProcess(h, 0); CloseHandle(h); Log("terminated launcher pid=%lu", g_overlayPid); }
+        g_overlayPid = 0;
+    }
+
+    // overlay 进程按名字精确匹配本目录
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        PROCESSENTRY32W pe = {};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe))
+        {
+            do
+            {
+                if (_wcsicmp(pe.szExeFile, L"Overlay.exe") == 0)
+                {
+                    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                    if (h) { TerminateProcess(h, 0); CloseHandle(h); Log("terminated overlay pid=%lu", pe.th32ProcessID); }
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
 }
 
 static std::vector<std::string> Split(const std::string& s, char sep)
@@ -93,10 +157,8 @@ static DWORD WINAPI ClientThread(LPVOID param)
     return 0;
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
+static DWORD WINAPI PipeServerThread(LPVOID)
 {
-    InitializeCriticalSection(&g.cs);
-
     PSECURITY_DESCRIPTOR sd = nullptr;
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, FALSE };
     if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -105,23 +167,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
         sa.lpSecurityDescriptor = sd;
     }
 
-    Log("supervisor service start");
-
-    while (!g_stop)
+    while (true)
     {
-        HANDLE pipe = CreateNamedPipeW(
-            PIPE_NAME,
-            PIPE_ACCESS_DUPLEX,
+        HANDLE pipe = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-            PIPE_UNLIMITED_INSTANCES,
-            512, 512, 5000, &sa);
+            PIPE_UNLIMITED_INSTANCES, 512, 512, 5000, &sa);
 
-        if (pipe == INVALID_HANDLE_VALUE)
-        {
-            Log("CreateNamedPipe failed %lu", GetLastError());
-            Sleep(1000);
-            continue;
-        }
+        if (pipe == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
 
         if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED)
         {
@@ -136,7 +188,98 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
     }
 
     if (sd) LocalFree(sd);
-    DeleteCriticalSection(&g.cs);
+    return 0;
+}
+
+static bool IsLogonUiRunning()
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+
+    bool found = false;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe))
+    {
+        do
+        {
+            if (_wcsicmp(pe.szExeFile, L"LogonUI.exe") == 0) { found = true; break; }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+static DWORD WINAPI WatchThread(LPVOID)
+{
+    bool lastLocked = false;
+    while (true)
+    {
+        const bool locked = IsLogonUiRunning();
+        if (locked != lastLocked)
+        {
+            Log("lock state changed -> %s", locked ? "locked" : "unlocked");
+            lastLocked = locked;
+            if (locked) StartOverlay();
+            else StopOverlay();
+        }
+        Sleep(1500);
+    }
+    return 0;
+}
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_WTSSESSION_CHANGE)
+    {
+        if (wParam == WTS_SESSION_LOCK)
+        {
+            Log("WTS_SESSION_LOCK session=%lu", (unsigned long)lParam);
+            StartOverlay();
+        }
+        else if (wParam == WTS_SESSION_UNLOCK)
+        {
+            Log("WTS_SESSION_UNLOCK session=%lu", (unsigned long)lParam);
+            StopOverlay();
+        }
+        return 0;
+    }
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
+{
+    InitializeCriticalSection(&g.cs);
+    Log("supervisor service start");
+
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"AbsentiaSupervisorSvc";
+    RegisterClassExW(&wc);
+    g_hwnd = CreateWindowExW(0, L"AbsentiaSupervisorSvc", L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, hInst, nullptr);
+
+    if (!WTSRegisterSessionNotification(g_hwnd, NOTIFY_FOR_ALL_SESSIONS))
+        Log("WTSRegisterSessionNotification failed %lu", GetLastError());
+    else
+        Log("session notifications registered");
+
+    HANDLE pipeThread = CreateThread(nullptr, 0, PipeServerThread, nullptr, 0, nullptr);
+    if (pipeThread) CloseHandle(pipeThread);
+
+    HANDLE watchThread = CreateThread(nullptr, 0, WatchThread, nullptr, 0, nullptr);
+    if (watchThread) CloseHandle(watchThread);
+
+    MSG msg = {};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    WTSUnRegisterSessionNotification(g_hwnd);
     Log("supervisor service stop");
     return 0;
 }
