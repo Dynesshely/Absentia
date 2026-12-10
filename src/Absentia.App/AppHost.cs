@@ -19,6 +19,8 @@ public sealed class AppHost : IDisposable
     private SettingsStore _settingsStore = null!;
     private TemplateStore _templateStore = null!;
     private PresenceStateMachine _state = null!;
+    private double _lastSimilarity;
+    private System.Threading.Timer? _reportTimer;
     private CaptureInference? _capture;
     private TrayHost? _tray;
     private DispatcherTimer? _heartbeatTimer;
@@ -52,6 +54,15 @@ public sealed class AppHost : IDisposable
         StartTray();
         StartCapture();
         StartWatchdog();
+
+        // supervisor 可能先于 Absentia 启动，补报一次当前状态
+        SupervisorClient.Report(_state.State, 0);
+
+        // 心跳：状态没变化时也定期刷新，避免 supervisor 认为状态陈旧
+        _reportTimer = new System.Threading.Timer(_ =>
+        {
+            SupervisorClient.Report(_state.State, _lastSimilarity);
+        }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         SubscribeSessionEvents();
 
         if (_settings.SafeMode)
@@ -122,6 +133,7 @@ public sealed class AppHost : IDisposable
         }
 
         var idle = InputIdleSeconds();
+        _lastSimilarity = obs.Similarity;
         _state.Update(new FaceObservation(obs.HasFace, obs.IsOwner, obs.Similarity, obs.FaceCount), idle, now);
     }
 
@@ -149,6 +161,9 @@ public sealed class AppHost : IDisposable
     private void ApplyState(PresenceState next)
     {
         _heartbeatUtc = DateTime.UtcNow;
+
+        // 同步给 SupervisorSvc：锁屏后的 Credential Provider 靠这个状态决定是否提交凭据
+        SupervisorClient.Report(next, _lastSimilarity);
 
         switch (next)
         {
