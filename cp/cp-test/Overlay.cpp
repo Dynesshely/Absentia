@@ -7,6 +7,53 @@
 
 static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
 
+static void Log(const char* fmt, ...);
+
+static HWND g_hwnd = nullptr;
+static int g_escapeIdx = 0;
+static bool g_held[256] = {};
+// 默认 escape 序列：右Shift 右Shift Esc Esc Esc
+static const int g_escapeSeq[] = { VK_RSHIFT, VK_RSHIFT, VK_ESCAPE, VK_ESCAPE, VK_ESCAPE };
+static const int g_escapeLen = 5;
+
+static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
+{
+    if (nCode == HC_ACTION)
+    {
+        auto* k = (KBDLLHOOKSTRUCT*)lParam;
+        const bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+        const UINT vk = k->vkCode & 0xFF;
+
+        if (down)
+        {
+            if (!g_held[vk])
+            {
+                g_held[vk] = true;
+                if ((int)vk == g_escapeSeq[g_escapeIdx])
+                {
+                    g_escapeIdx++;
+                    if (g_escapeIdx >= g_escapeLen)
+                    {
+                        Log("escape sequence matched, closing overlay");
+                        g_escapeIdx = 0;
+                        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
+                else
+                {
+                    g_escapeIdx = ((int)vk == g_escapeSeq[0]) ? 1 : 0;
+                }
+            }
+        }
+        else
+        {
+            g_held[vk] = false;
+        }
+        return 1; // 吞掉所有按键，避免操作到底下的 LogonUI
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
 static char g_state[64] = "unknown";
 static double g_sim = 0.0;
 static volatile LONG g_running = 1;
@@ -191,23 +238,27 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
         L"AbsentiaOverlayDemo", L"Absentia",
         WS_POPUP | WS_VISIBLE, 0, 0, w, h, nullptr, nullptr, hInst, nullptr);
     if (!hwnd) { Log("CreateWindowEx failed %lu", GetLastError()); return 1; }
+    g_hwnd = hwnd;
     Log("window created visible=%d %dx%d", (int)IsWindowVisible(hwnd), w, h);
     UpdateWindow(hwnd);
 
-    // 20 秒演示，每 250ms 刷新状态，每 4 秒截一张图
+    HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
+    Log("keyboard hook installed=%d", hook != nullptr);
+
+    // 常驻：每 250ms 刷新状态，每 5 秒截一张图
     const ULONGLONG start = GetTickCount64();
     int shotIndex = 0;
-    while (GetTickCount64() - start < 20000)
+    while (true)
     {
         RefreshState();
         InvalidateRect(hwnd, nullptr, FALSE);
         UpdateWindow(hwnd);
 
         const int elapsed = (int)(GetTickCount64() - start);
-        if (elapsed >= shotIndex * 4000 + 1000 && shotIndex < 5)
+        if (elapsed >= shotIndex * 5000 + 1000 && shotIndex < 3)
         {
             wchar_t path[256];
-            swprintf_s(path, L"C:\\ProgramData\\Absentia\\demo-%d.bmp", shotIndex + 1);
+            swprintf_s(path, L"C:\\ProgramData\\Absentia\\live-%d.bmp", shotIndex + 1);
             SaveWindowBmp(hwnd, path);
             Log("shot %d at %dms state=%hs", shotIndex + 1, elapsed, g_state);
             shotIndex++;
@@ -216,6 +267,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
+            if (msg.message == WM_CLOSE || msg.message == WM_QUIT)
+            {
+                Log("exit requested");
+                if (hook) UnhookWindowsHookEx(hook);
+                DestroyWindow(hwnd);
+                return 0;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

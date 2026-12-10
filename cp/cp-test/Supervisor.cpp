@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <cstdio>
+#include <vector>
 
 static void Log(const char* fmt, ...)
 {
@@ -32,28 +33,25 @@ static bool EnablePrivilege(LPCWSTR name)
     return ok;
 }
 
-static DWORD FindWinlogonPid()
+static std::vector<DWORD> FindAllWinlogonPids()
 {
+    std::vector<DWORD> pids;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE)
-        return 0;
+        return pids;
 
     PROCESSENTRY32W pe = {};
     pe.dwSize = sizeof(pe);
-    DWORD pid = 0;
     if (Process32FirstW(snap, &pe))
     {
         do
         {
             if (_wcsicmp(pe.szExeFile, L"winlogon.exe") == 0)
-            {
-                pid = pe.th32ProcessID;
-                break;
-            }
+                pids.push_back(pe.th32ProcessID);
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
-    return pid;
+    return pids;
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -65,54 +63,57 @@ int wmain(int argc, wchar_t** argv)
     EnablePrivilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     EnablePrivilege(SE_INCREASE_QUOTA_NAME);
 
-    const DWORD pid = FindWinlogonPid();
-    Log("winlogon pid=%lu", (unsigned long)pid);
-    if (pid == 0)
+    const auto pids = FindAllWinlogonPids();
+    Log("found %zu winlogon processes", pids.size());
+    if (pids.empty())
         return 1;
 
-    HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
-    if (!proc)
+    int started = 0;
+    for (DWORD pid : pids)
     {
-        Log("OpenProcess failed: %lu", GetLastError());
-        return 2;
-    }
+        DWORD sessionId = 0;
+        ProcessIdToSessionId(pid, &sessionId);
+        Log("winlogon pid=%lu session=%lu", (unsigned long)pid, (unsigned long)sessionId);
 
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY, &token))
-    {
-        Log("OpenProcessToken failed: %lu", GetLastError());
+        HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+        if (!proc) { Log("  OpenProcess failed: %lu", GetLastError()); continue; }
+
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY, &token))
+        {
+            Log("  OpenProcessToken failed: %lu", GetLastError());
+            CloseHandle(proc);
+            continue;
+        }
+
+        HANDLE primary = nullptr;
+        if (!DuplicateTokenEx(token, TOKEN_ALL_ACCESS, nullptr, SecurityImpersonation, TokenPrimary, &primary))
+        {
+            Log("  DuplicateTokenEx failed: %lu", GetLastError());
+            CloseHandle(token); CloseHandle(proc);
+            continue;
+        }
+
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        si.lpDesktop = const_cast<LPWSTR>(L"winsta0\\Winlogon");
+        PROCESS_INFORMATION pi = {};
+
+        wchar_t cmd[1024];
+        swprintf_s(cmd, L"\"%ls\"", overlayPath);
+
+        const BOOL ok = CreateProcessAsUserW(
+            primary, nullptr, cmd, nullptr, nullptr, FALSE,
+            0, nullptr, nullptr, &si, &pi);
+
+        Log("  CreateProcessAsUser ok=%d err=%lu child=%lu", (int)ok, ok ? 0 : GetLastError(), ok ? (unsigned long)pi.dwProcessId : 0);
+        if (ok) started++;
+
+        if (pi.hProcess) CloseHandle(pi.hProcess);
+        if (pi.hThread) CloseHandle(pi.hThread);
+        CloseHandle(primary);
+        CloseHandle(token);
         CloseHandle(proc);
-        return 3;
     }
-
-    HANDLE primary = nullptr;
-    if (!DuplicateTokenEx(token, TOKEN_ALL_ACCESS, nullptr, SecurityImpersonation, TokenPrimary, &primary))
-    {
-        Log("DuplicateTokenEx failed: %lu", GetLastError());
-        CloseHandle(token); CloseHandle(proc);
-        return 4;
-    }
-
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.lpDesktop = const_cast<LPWSTR>(L"winsta0\\Winlogon");
-    PROCESS_INFORMATION pi = {};
-
-    wchar_t cmd[1024];
-    swprintf_s(cmd, L"\"%ls\"", overlayPath);
-
-    const BOOL ok = CreateProcessAsUserW(
-        primary, nullptr, cmd, nullptr, nullptr, FALSE,
-        0, nullptr, nullptr, &si, &pi);
-
-    Log("CreateProcessAsUser ok=%d err=%lu", (int)ok, ok ? 0 : GetLastError());
-    if (ok)
-        Log("child pid=%lu", (unsigned long)pi.dwProcessId);
-
-    if (pi.hProcess) CloseHandle(pi.hProcess);
-    if (pi.hThread) CloseHandle(pi.hThread);
-    CloseHandle(primary);
-    CloseHandle(token);
-    CloseHandle(proc);
-    return ok ? 0 : 5;
+    return started > 0 ? 0 : 5;
 }

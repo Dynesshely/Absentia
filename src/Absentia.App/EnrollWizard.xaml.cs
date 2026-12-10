@@ -50,11 +50,20 @@ public partial class EnrollWizard : ChromeWindow
         try
         {
             _cap = new VideoCapture();
-            if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
-                return false;
+            if (!string.IsNullOrWhiteSpace(_settings.Camera.Url))
+            {
+                if (!_cap.Open(_settings.Camera.Url, VideoCaptureAPIs.FFMPEG) || !_cap.IsOpened())
+                    return false;
+                _cap.Set(VideoCaptureProperties.BufferSize, 1);
+            }
+            else
+            {
+                if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
+                    return false;
 
-            _cap.Set(VideoCaptureProperties.FrameWidth, 1280);
-            _cap.Set(VideoCaptureProperties.FrameHeight, 720);
+                _cap.Set(VideoCaptureProperties.FrameWidth, 1280);
+                _cap.Set(VideoCaptureProperties.FrameHeight, 720);
+            }
 
             using var probe = new Mat();
             if (!_cap.Read(probe) || probe.Empty())

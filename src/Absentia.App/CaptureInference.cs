@@ -19,6 +19,7 @@ public sealed class CaptureInference : IDisposable
     private Thread? _thread;
     private volatile bool _running;
     private int _cameraIndex;
+    private string? _cameraUrl;
     private int _intervalMs = 500;
     private OpenCvSharp.Size _detectSize = new(640, 360);
     private int _readFailures;
@@ -33,9 +34,13 @@ public sealed class CaptureInference : IDisposable
 
     public event Action<PresenceObservation>? ObservationReady;
 
-    public bool Start(int cameraIndex, string yunetPath, string sfacePath, int intervalMs)
+    /// <param name="cameraUrl">
+    /// 非空时改从该网络流地址取帧（MJPEG over HTTP / RTSP），此时 <paramref name="cameraIndex"/> 被忽略。
+    /// </param>
+    public bool Start(int cameraIndex, string yunetPath, string sfacePath, int intervalMs, string? cameraUrl = null)
     {
         _cameraIndex = cameraIndex;
+        _cameraUrl = string.IsNullOrWhiteSpace(cameraUrl) ? null : cameraUrl.Trim();
         _intervalMs = Math.Clamp(intervalMs, 200, 5000);
 
         // OpenCV 默认按核数开并行，一台 32 核机器会被它吃满好几个核。
@@ -102,6 +107,10 @@ public sealed class CaptureInference : IDisposable
 
     private bool OpenCamera()
     {
+        // 配了 URL 就走网络流，否则仍用本地设备索引（行为与改动前完全一致）。
+        if (_cameraUrl is not null)
+            return OpenUrlCamera();
+
         try
         {
             _cap = new VideoCapture();
@@ -124,6 +133,40 @@ public sealed class CaptureInference : IDisposable
         catch (Exception ex)
         {
             LastError = "摄像头打开异常：" + ex.Message;
+            Log.Warn(LastError);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 用 OpenCV 的 FFMPEG 后端打开网络流。OpenCvSharp4.runtime.win 自带
+    /// opencv_videoio_ffmpeg*.dll，所以 http:// 的 MJPEG 和 rtsp:// 都能直接吃。
+    /// 屏幕尺寸由服务端决定，这里不设 FrameWidth/FrameHeight。
+    /// </summary>
+    private bool OpenUrlCamera()
+    {
+        try
+        {
+            var cap = new VideoCapture();
+            if (!cap.Open(_cameraUrl!, VideoCaptureAPIs.FFMPEG) || !cap.IsOpened())
+            {
+                cap.Dispose();
+                LastError = "摄像头流打开失败：" + _cameraUrl;
+                Log.Warn(LastError);
+                return false;
+            }
+
+            // 网络流要最新的帧，缓冲区压到最小，避免越读越延迟。
+            cap.Set(VideoCaptureProperties.BufferSize, 1);
+            _cap = cap;
+            IsAvailable = true;
+            LastError = null;
+            Log.Info("摄像头流已打开：" + _cameraUrl);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LastError = "摄像头流打开异常：" + ex.Message;
             Log.Warn(LastError);
             return false;
         }

@@ -24,6 +24,17 @@ dotnet build -c Release -m:2
 dotnet run --project src/Absentia.App
 ```
 
+## 网络摄像头（调试/远程验证用）
+
+`camera.url` 非空时忽略 `camera.index`，改用 OpenCV FFMPEG 后端打开流：
+
+```json
+{ "camera": { "index": 0, "url": "http://10.0.30.81:56800/stream", "captureIntervalMs": 500 } }
+```
+
+宿主侧 MJPEG 服务在 `D:\Projects\Special\Reverse\GroupyReverse\tools\camera-share\`（属于 Reverse Lab 项目）。
+用它可以在没有摄像头的虚拟机里验证完整流程。
+
 ## 测试
 
 ```powershell

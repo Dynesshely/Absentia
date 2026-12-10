@@ -89,7 +89,7 @@ public sealed class AppHost : IDisposable
         };
         _capture.ObservationReady += OnObservation;
 
-        if (!_capture.Start(_settings.Camera.Index, yunet, sface, _settings.Camera.CaptureIntervalMs))
+        if (!_capture.Start(_settings.Camera.Index, yunet, sface, _settings.Camera.CaptureIntervalMs, _settings.Camera.Url))
         {
             Log.Warn("抓帧启动失败：" + _capture.LastError);
             _state.MarkDegraded();

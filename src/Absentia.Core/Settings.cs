@@ -3,6 +3,14 @@ namespace Absentia.Core;
 public sealed class CameraSettings
 {
     public int Index { get; set; }
+
+    /// <summary>
+    /// 网络摄像头流地址（http/https 的 MJPEG、rtsp 等，交给 OpenCV 的 FFMPEG 后端）。
+    /// 非空时忽略 <see cref="Index"/>，改从该 URL 取帧；留空则仍按本地设备索引打开。
+    /// settings.json 里对应键名为 <c>camera.url</c>。
+    /// </summary>
+    public string? Url { get; set; }
+
     public int CaptureIntervalMs { get; set; } = 500;
 }
 
