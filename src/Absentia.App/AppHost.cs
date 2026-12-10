@@ -22,6 +22,7 @@ public sealed class AppHost : IDisposable
     private CaptureInference? _capture;
     private TrayHost? _tray;
     private DispatcherTimer? _heartbeatTimer;
+    private DispatcherTimer? _upgradeTimer;
     private System.Threading.Timer? _watchdog;
     private DateTime _heartbeatUtc = DateTime.UtcNow;
     private bool _disposed;
@@ -163,9 +164,11 @@ public sealed class AppHost : IDisposable
                 _tray?.SetState("Absentia · 主人不在");
                 if (_settings.Lock.TurnOffDisplay)
                     ScreenPower.TurnOff();
+                StartUpgradeTimer();
                 break;
 
             case PresenceState.Present:
+                StopUpgradeTimer();
                 _overlay.HideAll();
                 _blocker.Deactivate();
                 _tray?.SetState("Absentia · 在场");
@@ -182,6 +185,7 @@ public sealed class AppHost : IDisposable
                 break;
 
             case PresenceState.SafeLocked:
+                StopUpgradeTimer();
                 _overlay.HideAll();
                 _blocker.Deactivate();
                 break;
@@ -204,6 +208,37 @@ public sealed class AppHost : IDisposable
     {
         var names = string.Join(" ", _settings.Lock.EscapeSequence);
         return $"按 {names} 进入系统锁屏";
+    }
+
+    private void StartUpgradeTimer()
+    {
+        StopUpgradeTimer();
+
+        var minutes = _settings.Lock.UpgradeToSystemLockAfterMin;
+        if (minutes <= 0)
+            return;
+
+        _upgradeTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(minutes) };
+        _upgradeTimer.Tick += (_, _) =>
+        {
+            StopUpgradeTimer();
+            if (_state.State != PresenceState.Absent)
+                return;
+
+            Log.Warn($"离开超过 {minutes} 分钟，升级为系统锁屏");
+            _overlay.HideAll();
+            _blocker.Deactivate();
+            NativeMethods.LockWorkStation();
+            _state.MarkSystemLocked();
+        };
+        _upgradeTimer.Start();
+        Log.Info($"已启动升级锁屏计时（{minutes} 分钟）");
+    }
+
+    private void StopUpgradeTimer()
+    {
+        _upgradeTimer?.Stop();
+        _upgradeTimer = null;
     }
 
     private void OnFaceFailLimitReached()
