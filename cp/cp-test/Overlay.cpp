@@ -1,51 +1,66 @@
-// Overlay.exe —— 在 WinSta0\Winlogon 桌面上画全屏窗口，验证 overlay 可行性
+// Overlay.exe —— 在 WinSta0\Winlogon 桌面上全屏显示，并实时查询 supervisor 状态
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
+#include <string>
 #include <vector>
+
+static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
+
+static char g_state[64] = "unknown";
+static double g_sim = 0.0;
+static volatile LONG g_running = 1;
 
 static void Log(const char* fmt, ...)
 {
     FILE* f = nullptr;
-    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\overlay.log", "a") != 0 || f == nullptr)
-        return;
+    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\overlay.log", "a") != 0 || !f) return;
     SYSTEMTIME st; GetLocalTime(&st);
     fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
     fputc('\n', f); fclose(f);
 }
 
-static bool SaveScreenBmp(const wchar_t* path)
+static std::string QuerySupervisor()
 {
-    HDC hdc = GetDC(NULL);
-    if (!hdc) return false;
-    const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
-    HDC mem = CreateCompatibleDC(hdc);
-    HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-    SelectObject(mem, bmp);
-    BitBlt(mem, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+    HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE)
+        return "offline";
 
-    BITMAPFILEHEADER bfh = {};
-    BITMAPINFOHEADER bih = {};
-    bih.biSize = sizeof(bih);
-    bih.biWidth = w; bih.biHeight = h; bih.biPlanes = 1; bih.biBitCount = 32; bih.biCompression = BI_RGB;
-    const DWORD size = (DWORD)w * h * 4;
-    bfh.bfType = 0x4D42;
-    bfh.bfOffBits = sizeof(bfh) + sizeof(bih);
-    bfh.bfSize = bfh.bfOffBits + size;
+    const char* req = "QUERY\n";
+    DWORD written = 0;
+    WriteFile(pipe, req, (DWORD)strlen(req), &written, nullptr);
+    FlushFileBuffers(pipe);
 
-    std::vector<BYTE> bits(size);
-    GetDIBits(mem, bmp, 0, h, bits.data(), (BITMAPINFO*)&bih, DIB_RGB_COLORS);
+    char buf[256] = {};
+    DWORD got = 0;
+    std::string reply = "offline";
+    if (ReadFile(pipe, buf, sizeof(buf) - 1, &got, nullptr) && got > 0)
+        reply.assign(buf, got);
+    CloseHandle(pipe);
 
-    FILE* f = nullptr;
-    _wfopen_s(&f, path, L"wb");
-    if (!f) { ReleaseDC(NULL, hdc); return false; }
-    fwrite(&bfh, 1, sizeof(bfh), f);
-    fwrite(&bih, 1, sizeof(bih), f);
-    fwrite(bits.data(), 1, size, f);
-    fclose(f);
+    while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n'))
+        reply.pop_back();
+    return reply;
+}
 
-    DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, hdc);
-    return true;
+static void RefreshState()
+{
+    const std::string r = QuerySupervisor();
+    const size_t p = r.find('|');
+    if (p != std::string::npos)
+    {
+        const std::string st = r.substr(0, p);
+        strncpy_s(g_state, sizeof(g_state), st.c_str(), _TRUNCATE);
+        const size_t p2 = r.find('|', p + 1);
+        if (p2 != std::string::npos)
+            g_sim = atof(r.substr(p + 1, p2 - p - 1).c_str());
+    }
+    else
+    {
+        strncpy_s(g_state, sizeof(g_state), r.c_str(), _TRUNCATE);
+    }
 }
 
 static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
@@ -59,8 +74,7 @@ static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
     HDC mem = CreateCompatibleDC(screen);
     HBITMAP bmp = CreateCompatibleBitmap(screen, w, h);
     HGDIOBJ old = SelectObject(mem, bmp);
-
-    const BOOL ok = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
+    PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
 
     BITMAPFILEHEADER bfh = {};
     BITMAPINFOHEADER bih = {};
@@ -86,51 +100,78 @@ static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
 
     SelectObject(mem, old);
     DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, screen);
-    return ok != FALSE;
+    return true;
 }
 
-LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
+static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+
     if (m == WM_PAINT)
     {
-        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
-        RECT rc; GetClientRect(h, &rc);
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
 
         HBRUSH bg = CreateSolidBrush(RGB(12, 15, 20));
         FillRect(dc, &rc, bg);
         DeleteObject(bg);
 
-        // 醒目的测试框
-        HPEN pen = CreatePen(PS_SOLID, 6, RGB(255, 64, 64));
-        HGDIOBJ oldPen = SelectObject(dc, pen);
-        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        Rectangle(dc, 40, 40, rc.right - 40, rc.bottom - 40);
-        SelectObject(dc, oldPen); SelectObject(dc, oldBrush); DeleteObject(pen);
-
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(240, 244, 248));
-        HFONT font = CreateFontW(48, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        const wchar_t* line1 = L"Absentia Overlay";
-        const wchar_t* line2 = L"running on WinSta0\\Winlogon";
-        TextOutW(dc, 80, 110, line1, (int)wcslen(line1));
-        SelectObject(dc, font);
-        HFONT font2 = CreateFontW(26, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
-        SelectObject(dc, font2);
-        TextOutW(dc, 80, 180, line2, (int)wcslen(line2));
+
+        // 顶部品牌
+        SetTextColor(dc, RGB(140, 150, 160));
+        HFONT fontBrand = CreateFontW(22, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        HGDIOBJ oldFont = SelectObject(dc, fontBrand);
+        const wchar_t* brand = L"ABSENTIA";
+        TextOutW(dc, 60, 50, brand, (int)wcslen(brand));
+
+        // 主标题（跟随 supervisor 状态）
+        const bool present = strcmp(g_state, "present") == 0;
+        const bool absent = strcmp(g_state, "absent") == 0;
+        const wchar_t* title = present ? L"检测到主人" : absent ? L"主人不在" : L"正在等待状态";
+        const COLORREF color = present ? RGB(90, 220, 140) : absent ? RGB(230, 120, 120) : RGB(200, 200, 200);
+
+        HFONT big = CreateFontW(72, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, big);
+        SetTextColor(dc, color);
+        TextOutW(dc, 60, 110, title, (int)wcslen(title));
+
+        // 副标题
+        wchar_t sub[256];
+        if (present)
+            swprintf_s(sub, L"相似度 %.3f · 正在验证", g_sim);
+        else if (absent)
+            swprintf_s(sub, L"离开后自动锁定 · 回到位置即恢复");
+        else
+            swprintf_s(sub, L"supervisor 未连接");
+
+        HFONT mid = CreateFontW(28, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, mid);
+        SetTextColor(dc, RGB(150, 160, 172));
+        TextOutW(dc, 60, 200, sub, (int)wcslen(sub));
+
+        // 底部提示
+        HFONT foot = CreateFontW(20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, foot);
+        SetTextColor(dc, RGB(110, 118, 128));
+        const wchar_t* hint = L"按 右Shift 右Shift Esc Esc Esc 进入系统密码登录";
+        TextOutW(dc, 60, rc.bottom - 90, hint, (int)wcslen(hint));
+
         SelectObject(dc, oldFont);
-        DeleteObject(font); DeleteObject(font2);
+        DeleteObject(fontBrand); DeleteObject(big); DeleteObject(mid); DeleteObject(foot);
 
         EndPaint(h, &ps);
         return 0;
     }
+
     return DefWindowProc(h, m, w, l);
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
 {
-    Log("overlay start, session=%lu", (unsigned long)0);
+    Log("overlay demo start");
     HDESK desk = GetThreadDesktop(GetCurrentThreadId());
     wchar_t deskName[256] = {};
     DWORD needed = 0;
@@ -141,63 +182,47 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"AbsentiaOverlayTest";
-    if (!RegisterClassExW(&wc))
-    {
-        Log("RegisterClassEx failed: %lu", GetLastError());
-        return 1;
-    }
+    wc.lpszClassName = L"AbsentiaOverlayDemo";
+    RegisterClassExW(&wc);
 
     const int w = GetSystemMetrics(SM_CXSCREEN);
     const int h = GetSystemMetrics(SM_CYSCREEN);
-    HWND hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        L"AbsentiaOverlayTest", L"Absentia Overlay",
-        WS_POPUP | WS_VISIBLE,
-        0, 0, w, h, nullptr, nullptr, hInst, nullptr);
-    if (!hwnd)
-    {
-        Log("CreateWindowEx failed: %lu", GetLastError());
-        return 2;
-    }
-    Log("window created %p visible=%d screen=%dx%d", hwnd, (int)IsWindowVisible(hwnd), w, h);
-
+    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        L"AbsentiaOverlayDemo", L"Absentia",
+        WS_POPUP | WS_VISIBLE, 0, 0, w, h, nullptr, nullptr, hInst, nullptr);
+    if (!hwnd) { Log("CreateWindowEx failed %lu", GetLastError()); return 1; }
+    Log("window created visible=%d %dx%d", (int)IsWindowVisible(hwnd), w, h);
     UpdateWindow(hwnd);
 
-    Sleep(1500);
-    const bool shot = SaveScreenBmp(L"C:\\ProgramData\\Absentia\\overlay.bmp");
-    Log("screen capture saved=%d (may be blank on secure desktop)", (int)shot);
-
-    const bool selfShot = SaveWindowBmp(hwnd, L"C:\\ProgramData\\Absentia\\overlay-self.bmp");
-    Log("PrintWindow saved=%d", (int)selfShot);
-
-    // Z-order：看我们上面还有没有别的窗口
-    int above = 0;
-    HWND prev = GetWindow(hwnd, GW_HWNDPREV);
-    while (prev && above < 6)
+    // 20 秒演示，每 250ms 刷新状态，每 4 秒截一张图
+    const ULONGLONG start = GetTickCount64();
+    int shotIndex = 0;
+    while (GetTickCount64() - start < 20000)
     {
-        wchar_t cls[256] = {};
-        GetClassNameW(prev, cls, 256);
-        Log("  above: class=%ls visible=%d", cls, (int)IsWindowVisible(prev));
-        above++;
-        prev = GetWindow(prev, GW_HWNDPREV);
-    }
-    Log("windows above us: total=%d", above);
+        RefreshState();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        UpdateWindow(hwnd);
 
-    // 10 秒后自行退出，方便测试时不用手动清理
-    MSG msg = {};
-    const ULONGLONG deadline = GetTickCount64() + 10000;
-    while (GetTickCount64() < deadline)
-    {
+        const int elapsed = (int)(GetTickCount64() - start);
+        if (elapsed >= shotIndex * 4000 + 1000 && shotIndex < 5)
+        {
+            wchar_t path[256];
+            swprintf_s(path, L"C:\\ProgramData\\Absentia\\demo-%d.bmp", shotIndex + 1);
+            SaveWindowBmp(hwnd, path);
+            Log("shot %d at %dms state=%hs", shotIndex + 1, elapsed, g_state);
+            shotIndex++;
+        }
+
+        MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
-            if (msg.message == WM_QUIT) goto done;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        Sleep(50);
+        Sleep(250);
     }
-done:
-    Log("overlay exit");
+
+    Log("overlay demo exit");
+    DestroyWindow(hwnd);
     return 0;
 }
