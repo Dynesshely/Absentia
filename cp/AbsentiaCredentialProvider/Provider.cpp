@@ -232,6 +232,7 @@ static HRESULT BuildSerialization(const std::wstring& domain, const std::wstring
     pcpcs->cbSerialization = total;
     pcpcs->rgbSerialization = buffer;
     pcpcs->ulAuthenticationPackage = g_authPackage;
+    pcpcs->clsidCredentialProvider = CLSID_AbsentiaProvider;
     return S_OK;
 }
 

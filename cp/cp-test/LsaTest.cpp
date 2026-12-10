@@ -1,8 +1,9 @@
-// LsaTest.exe —— 用与 CP 相同的 KERB_INTERACTIVE_LOGON 直接调 LsaLogonUser，隔离格式问题
+// LsaTest.exe <domain> <user> <password> [msv|neg]
+// 隔离验证 KERB_INTERACTIVE_LOGON + LsaLogonUser
 #include <windows.h>
 #include <ntsecapi.h>
 #include <cstdio>
-#include <string>
+#include <cstring>
 
 #pragma comment(lib, "secur32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -17,24 +18,34 @@ static void Log(const char* fmt, ...)
     fputc('\n', f); fclose(f);
 }
 
+static ULONG LookupPkg(HANDLE lsa, const char* name)
+{
+    LSA_STRING s = {};
+    s.Buffer = const_cast<char*>(name);
+    s.Length = (USHORT)strlen(name);
+    s.MaximumLength = s.Length + 1;
+
+    ULONG pkg = 0;
+    const NTSTATUS st = LsaLookupAuthenticationPackage(lsa, &s, &pkg);
+    Log("lookup %s -> pkg=%u status=0x%08X", name, pkg, (unsigned)st);
+    wprintf(L"lookup %hs -> pkg=%u status=0x%08X\n", name, pkg, (unsigned)st);
+    return st == 0 ? pkg : 0;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     const wchar_t* domain = argc > 1 ? argv[1] : L".";
     const wchar_t* user = argc > 2 ? argv[2] : L"Laber 001";
     const wchar_t* password = argc > 3 ? argv[3] : L"<redacted-password>";
-
-    LSA_STRING pkgName = {};
-    pkgName.Buffer = const_cast<char*>("Negotiate");
-    pkgName.Length = (USHORT)strlen("Negotiate");
-    pkgName.MaximumLength = pkgName.Length + 1;
+    const bool useMsv = argc > 4 && _wcsicmp(argv[4], L"msv") == 0;
 
     LSA_HANDLE lsa = nullptr;
     NTSTATUS st = LsaConnectUntrusted(&lsa);
     if (st != 0) { wprintf(L"LsaConnectUntrusted 0x%08X\n", (unsigned)st); return 1; }
 
-    ULONG pkg = 0;
-    st = LsaLookupAuthenticationPackage(lsa, &pkgName, &pkg);
-    if (st != 0) { wprintf(L"LookupPackage 0x%08X\n", (unsigned)st); return 2; }
+    const ULONG pkgNeg = LookupPkg(lsa, "Negotiate");
+    const ULONG pkgMsv = LookupPkg(lsa, "MSV1_0");
+    const ULONG pkg = useMsv ? pkgMsv : pkgNeg;
 
     const DWORD domainBytes = (DWORD)((wcslen(domain) + 1) * sizeof(WCHAR));
     const DWORD userBytes = (DWORD)((wcslen(user) + 1) * sizeof(WCHAR));
@@ -42,7 +53,9 @@ int wmain(int argc, wchar_t** argv)
     const DWORD total = (DWORD)sizeof(KERB_INTERACTIVE_LOGON) + domainBytes + userBytes + passBytes;
 
     BYTE* buffer = (BYTE*)CoTaskMemAlloc(total);
+    if (!buffer) return 2;
     ZeroMemory(buffer, total);
+
     auto* logon = (KERB_INTERACTIVE_LOGON*)buffer;
     logon->MessageType = KerbInteractiveLogon;
 
@@ -69,6 +82,10 @@ int wmain(int argc, wchar_t** argv)
     origin.Length = (USHORT)strlen("Absentia");
     origin.MaximumLength = origin.Length + 1;
 
+    TOKEN_SOURCE sourceContext = {};
+    strcpy_s(sourceContext.SourceName, sizeof(sourceContext.SourceName), "ABSENT");
+    sourceContext.SourceIdentifier.LowPart = 0x4142534E;
+
     void* profile = nullptr;
     ULONG profileLen = 0;
     LUID logonId = {};
@@ -76,11 +93,8 @@ int wmain(int argc, wchar_t** argv)
     QUOTA_LIMITS quotas = {};
     NTSTATUS subStatus = 0;
 
-    Log("calling LsaLogonUser total=%u domain=%ls user=%ls pkg=%u", total, domain, user, pkg);
-
-    TOKEN_SOURCE sourceContext = {};
-    strcpy_s(sourceContext.SourceName, sizeof(sourceContext.SourceName), "Absentia");
-    sourceContext.SourceIdentifier.LowPart = 0x4142534E; // 'ABSN'
+    Log("LsaLogonUser total=%u pkg=%u (%s) domain=%ls user=%ls", total, pkg, useMsv ? "MSV1_0" : "Negotiate", domain, user);
+    wprintf(L"calling LsaLogonUser pkg=%u %ls\n", pkg, useMsv ? L"MSV1_0" : L"Negotiate");
 
     st = LsaLogonUser(lsa, &origin, Interactive, pkg, buffer, total, nullptr, &sourceContext,
         &profile, &profileLen, &logonId, &token, &quotas, &subStatus);
