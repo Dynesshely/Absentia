@@ -150,6 +150,10 @@ static LUID GetLogonIdForSid(PCWSTR sidString)
     if (!ConvertStringSidToSidW(sidString, &targetSid))
         return zero;
 
+    DWORD sessionId = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+    LogLine("looking for logon session: sid=%ls session=%lu", sidString, sessionId);
+
     PLUID sessions = nullptr;
     ULONG count = 0;
     if (LsaEnumerateLogonSessions(&count, &sessions) != 0)
@@ -164,7 +168,14 @@ static LUID GetLogonIdForSid(PCWSTR sidString)
         PSECURITY_LOGON_SESSION_DATA data = nullptr;
         if (LsaGetLogonSessionData(&sessions[i], &data) == 0 && data)
         {
-            if (data->Sid && EqualSid(data->Sid, targetSid))
+            const bool sidMatch = data->Sid && EqualSid(data->Sid, targetSid);
+            LogLine("  session candidate id=%u:%d type=%lu session=%lu sidMatch=%d",
+                (unsigned)data->LogonId.HighPart, data->LogonId.LowPart,
+                (unsigned)data->LogonType, (unsigned)data->Session, (int)sidMatch);
+
+            if (sidMatch
+                && data->LogonType == Interactive
+                && data->Session == sessionId)
             {
                 result = data->LogonId;
                 LsaFreeReturnBuffer(data);
