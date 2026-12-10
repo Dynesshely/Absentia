@@ -8,6 +8,10 @@
 #include <ncrypt.h>
 #include <ntsecapi.h>
 #include <wtsapi32.h>
+#include <psapi.h>
+#define SECURITY_WIN32
+#include <sspi.h>
+#include <wincred.h>
 #include <sddl.h>
 #include <new>
 #include <cstdio>
@@ -22,6 +26,8 @@
 #pragma comment(lib, "ncrypt.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "credui.lib")
 
 // {8E4B2A1F-3C5D-4E6A-9B7F-1D2C3A4B5E6F}
 static const CLSID CLSID_AbsentiaProvider =
@@ -130,6 +136,96 @@ static bool DecryptPassword(std::wstring& password)
     return ok;
 }
 
+// -------------------------------------------------------------- IAT hook
+typedef NTSTATUS(WINAPI* LsaLogonUserFn)(HANDLE, PLSA_STRING, SECURITY_LOGON_TYPE, ULONG,
+    PVOID, ULONG, PTOKEN_GROUPS, PTOKEN_SOURCE, PVOID*, PULONG, PLUID, PHANDLE,
+    PQUOTA_LIMITS, PNTSTATUS);
+
+static LsaLogonUserFn g_realLsaLogonUser = nullptr;
+static bool g_hookInstalled = false;
+
+static NTSTATUS WINAPI HookedLsaLogonUser(HANDLE LsaHandle, PLSA_STRING OriginName,
+    SECURITY_LOGON_TYPE LogonType, ULONG AuthenticationPackage, PVOID AuthInfo,
+    ULONG AuthInfoLength, PTOKEN_GROUPS LocalGroups, PTOKEN_SOURCE SourceContext,
+    PVOID* ProfileBuffer, PULONG ProfileBufferLength, PLUID LogonId, PHANDLE Token,
+    PQUOTA_LIMITS Quotas, PNTSTATUS SubStatus)
+{
+    BYTE b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+    if (AuthInfo && AuthInfoLength >= 4)
+    {
+        const BYTE* b = (const BYTE*)AuthInfo;
+        b0 = b[0]; b1 = b[1]; b2 = b[2]; b3 = b[3];
+    }
+    LogLine("HOOK LsaLogonUser LogonType=%d pkg=%u len=%u head=%02X%02X%02X%02X",
+        (int)LogonType, AuthenticationPackage, AuthInfoLength, b0, b1, b2, b3);
+
+    return g_realLsaLogonUser(LsaHandle, OriginName, LogonType, AuthenticationPackage,
+        AuthInfo, AuthInfoLength, LocalGroups, SourceContext, ProfileBuffer,
+        ProfileBufferLength, LogonId, Token, Quotas, SubStatus);
+}
+
+static bool TryHookModuleIat(HMODULE module)
+{
+    auto* base = (BYTE*)module;
+    auto* dos = (IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+
+    auto& importDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (importDir.VirtualAddress == 0) return false;
+
+    bool hooked = false;
+    auto* desc = (IMAGE_IMPORT_DESCRIPTOR*)(base + importDir.VirtualAddress);
+    for (; desc->Name; desc++)
+    {
+        auto* thunk = (IMAGE_THUNK_DATA*)(base + (desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk));
+        auto* iat = (IMAGE_THUNK_DATA*)(base + desc->FirstThunk);
+        for (int i = 0; thunk[i].u1.AddressOfData; i++)
+        {
+            if (thunk[i].u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
+            auto* name = (IMAGE_IMPORT_BY_NAME*)(base + thunk[i].u1.AddressOfData);
+            if (strcmp((const char*)name->Name, "LsaLogonUser") != 0) continue;
+
+            DWORD old = 0;
+            if (!VirtualProtect(&iat[i].u1.Function, sizeof(void*), PAGE_READWRITE, &old)) continue;
+            g_realLsaLogonUser = (LsaLogonUserFn)iat[i].u1.Function;
+            iat[i].u1.Function = (ULONG_PTR)HookedLsaLogonUser;
+            VirtualProtect(&iat[i].u1.Function, sizeof(void*), old, &old);
+            hooked = true;
+            break;
+        }
+        if (hooked) break;
+    }
+    return hooked;
+}
+
+static void InstallLsaHook()
+{
+    if (g_hookInstalled) return;
+
+    HMODULE mods[512];
+    DWORD needed = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed))
+    {
+        LogLine("EnumProcessModules failed %lu", GetLastError());
+        return;
+    }
+
+    const DWORD count = needed / sizeof(HMODULE);
+    int hooked = 0;
+    for (DWORD i = 0; i < count; i++)
+    {
+        if (TryHookModuleIat(mods[i]))
+        {
+            hooked++;
+            LogLine("IAT hook installed in module index=%lu handle=%p", i, (void*)mods[i]);
+        }
+    }
+    g_hookInstalled = hooked > 0;
+    LogLine("IAT hook: hooked %d of %lu modules", hooked, count);
+}
+
 // -------------------------------------------------------------- serialization
 static std::wstring g_currentUserSid;
 
@@ -195,15 +291,29 @@ static bool EnsureAuthPackage()
 {
     if (g_authPackage != 0) return true;
 
-    LSA_STRING name = {};
-    name.Buffer = const_cast<char*>("Negotiate");
-    name.Length = (USHORT)strlen("Negotiate");
-    name.MaximumLength = name.Length + 1;
-
     LSA_HANDLE lsa = nullptr;
     if (LsaConnectUntrusted(&lsa) != 0) return false;
-    const ULONG ok = LsaLookupAuthenticationPackage(lsa, &name, &g_authPackage) == 0;
+
+    // 本地账户的正统包是 MICROSOFT_AUTHENTICATION_PACKAGE_V1_0（实测 ID=11），MSV1_0 查不到
+    const char* candidates[] = { "MICROSOFT_AUTHENTICATION_PACKAGE_V1_0", "Negotiate" };
+    bool ok = false;
+    for (const char* cand : candidates)
+    {
+        LSA_STRING name = {};
+        name.Buffer = const_cast<char*>(cand);
+        name.Length = (USHORT)strlen(cand);
+        name.MaximumLength = (USHORT)(name.Length + 1);
+
+        if (LsaLookupAuthenticationPackage(lsa, &name, &g_authPackage) == 0)
+        {
+            LogLine("auth package %s -> id=%u", cand, g_authPackage);
+            ok = true;
+            break;
+        }
+    }
+
     LsaClose(lsa);
+    if (!ok) LogLine("auth package lookup failed");
     return ok;
 }
 
@@ -272,6 +382,167 @@ static HRESULT BuildSerialization(const std::wstring& domain, const std::wstring
     pcpcs->ulAuthenticationPackage = g_authPackage;
     pcpcs->clsidCredentialProvider = CLSID_AbsentiaProvider;
 
+    return S_OK;
+}
+
+// SEC_WINNT_AUTH_IDENTITY_EX2：Windows 8+ 的 CredUI 格式，PackedCredentials 由 SspiMarshalAuthIdentity 生成
+static HRESULT BuildEx2Serialization(const std::wstring& domain, const std::wstring& user,
+    const std::wstring& password, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcs)
+{
+    if (!EnsureAuthPackage())
+        return E_FAIL;
+
+    SEC_WINNT_AUTH_IDENTITY_W identity = {};
+    identity.User = (USHORT*)user.c_str();
+    identity.UserLength = (ULONG)user.size();
+    identity.Domain = (USHORT*)domain.c_str();
+    identity.DomainLength = (ULONG)domain.size();
+    identity.Password = (USHORT*)password.c_str();
+    identity.PasswordLength = (ULONG)password.size();
+    identity.Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
+
+    ULONG packedLen = 0;
+    char* packed = nullptr;
+    SECURITY_STATUS st = SspiMarshalAuthIdentity(&identity, &packedLen, &packed);
+    if (st != SEC_E_OK || !packed || packedLen == 0)
+    {
+        LogLine("SspiMarshalAuthIdentity failed 0x%08X len=%u", (unsigned)st, packedLen);
+        return E_FAIL;
+    }
+
+    const DWORD userBytes = (DWORD)(user.size() * sizeof(WCHAR));
+    const DWORD domainBytes = (DWORD)(domain.size() * sizeof(WCHAR));
+    const DWORD headerBytes = (DWORD)sizeof(SEC_WINNT_AUTH_IDENTITY_EX2);
+    const DWORD total = headerBytes + userBytes + domainBytes + packedLen;
+
+    BYTE* buffer = (BYTE*)CoTaskMemAlloc(total);
+    if (!buffer)
+    {
+        SspiLocalFree(packed);
+        return E_OUTOFMEMORY;
+    }
+    ZeroMemory(buffer, total);
+
+    auto* ex2 = (SEC_WINNT_AUTH_IDENTITY_EX2*)buffer;
+    ex2->Version = SEC_WINNT_AUTH_IDENTITY_VERSION_2;
+    ex2->cbHeaderLength = (USHORT)headerBytes;
+    ex2->cbStructureLength = (USHORT)total;
+
+    BYTE* cur = buffer + headerBytes;
+    if (userBytes > 0)
+    {
+        memcpy(cur, user.c_str(), userBytes);
+        ex2->UserOffset = (ULONG)(cur - buffer);
+        ex2->UserLength = (USHORT)userBytes;
+        cur += userBytes;
+    }
+    if (domainBytes > 0)
+    {
+        memcpy(cur, domain.c_str(), domainBytes);
+        ex2->DomainOffset = (ULONG)(cur - buffer);
+        ex2->DomainLength = (USHORT)domainBytes;
+        cur += domainBytes;
+    }
+    memcpy(cur, packed, packedLen);
+    ex2->PackedCredentialsOffset = (ULONG)(cur - buffer);
+    ex2->PackedCredentialsLength = (USHORT)packedLen;
+    cur += packedLen;
+
+    ex2->Flags = 0;
+    ex2->PackageListOffset = (ULONG)(cur - buffer);
+    ex2->PackageListLength = 0;
+
+    SspiLocalFree(packed);
+
+    pcpcs->cbSerialization = total;
+    pcpcs->rgbSerialization = buffer;
+    pcpcs->ulAuthenticationPackage = g_authPackage;
+    pcpcs->clsidCredentialProvider = CLSID_AbsentiaProvider;
+
+    LogLine("EX2 serialization built: total=%u user=%u domain=%u packed=%u",
+        total, userBytes, domainBytes, packedLen);
+    return S_OK;
+}
+
+// 用 CredPackAuthenticationBufferW 生成序列化：微软 API 输出的布局是
+// KERB_INTERACTIVE_UNLOCK_LOGON（64 字节头，LogonId=0，字符串用相对偏移），
+// 手搓 56 字节头 + 绝对指针会得到 0xC000000D。
+static HRESULT BuildCredPackSerialization(const std::wstring& domain, const std::wstring& user,
+    const std::wstring& password, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcs)
+{
+    if (!EnsureAuthPackage())
+        return E_FAIL;
+
+    const std::wstring qualified = (domain.empty() || domain == L".")
+        ? user
+        : (domain + L"\\" + user);
+
+    DWORD cb = 0;
+    CredPackAuthenticationBufferW(0, const_cast<LPWSTR>(qualified.c_str()),
+        const_cast<LPWSTR>(password.c_str()), nullptr, &cb);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || cb == 0)
+    {
+        LogLine("CredPack size query failed %lu", GetLastError());
+        return E_FAIL;
+    }
+
+    BYTE* buffer = (BYTE*)CoTaskMemAlloc(cb);
+    if (!buffer) return E_OUTOFMEMORY;
+
+    if (!CredPackAuthenticationBufferW(0, const_cast<LPWSTR>(qualified.c_str()),
+        const_cast<LPWSTR>(password.c_str()), buffer, &cb))
+    {
+        const DWORD err = GetLastError();
+        CoTaskMemFree(buffer);
+        LogLine("CredPack failed %lu", err);
+        return E_FAIL;
+    }
+
+    pcpcs->cbSerialization = cb;
+    pcpcs->rgbSerialization = buffer;
+    pcpcs->ulAuthenticationPackage = g_authPackage;
+    pcpcs->clsidCredentialProvider = CLSID_AbsentiaProvider;
+
+    LogLine("CredPack serialization %u bytes, user=%ls, pkg=%u", cb, qualified.c_str(), g_authPackage);
+    return S_OK;
+}
+
+// 直接把打包后的 SEC_WINNT_AUTH_IDENTITY 作为序列化
+static HRESULT BuildPackedSerialization(const std::wstring& domain, const std::wstring& user,
+    const std::wstring& password, CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcs)
+{
+    if (!EnsureAuthPackage())
+        return E_FAIL;
+
+    SEC_WINNT_AUTH_IDENTITY_W identity = {};
+    identity.User = (USHORT*)user.c_str();
+    identity.UserLength = (ULONG)user.size();
+    identity.Domain = (USHORT*)domain.c_str();
+    identity.DomainLength = (ULONG)domain.size();
+    identity.Password = (USHORT*)password.c_str();
+    identity.PasswordLength = (ULONG)password.size();
+    identity.Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
+
+    ULONG packedLen = 0;
+    char* packed = nullptr;
+    SECURITY_STATUS st = SspiMarshalAuthIdentity(&identity, &packedLen, &packed);
+    if (st != SEC_E_OK || !packed || packedLen == 0)
+    {
+        LogLine("SspiMarshalAuthIdentity failed 0x%08X", (unsigned)st);
+        return E_FAIL;
+    }
+
+    BYTE* buffer = (BYTE*)CoTaskMemAlloc(packedLen);
+    if (!buffer) { SspiLocalFree(packed); return E_OUTOFMEMORY; }
+    memcpy(buffer, packed, packedLen);
+    SspiLocalFree(packed);
+
+    pcpcs->cbSerialization = packedLen;
+    pcpcs->rgbSerialization = buffer;
+    pcpcs->ulAuthenticationPackage = g_authPackage;
+    pcpcs->clsidCredentialProvider = CLSID_AbsentiaProvider;
+
+    LogLine("PACKED serialization built: %u bytes", packedLen);
     return S_OK;
 }
 
@@ -461,7 +732,7 @@ public:
 
         // 本地账户用 "." 表示本机；LookupAccountSid 返回的计算机名在 KERB_INTERACTIVE_LOGON 里可能被当作域
         const std::wstring logonDomain = L".";
-        const HRESULT hr = BuildSerialization(logonDomain, user, password, true, pcpcs);
+        const HRESULT hr = BuildCredPackSerialization(domain, user, password, pcpcs);
         SecureZeroMemory(password.data(), password.size() * sizeof(WCHAR));
 
         if (SUCCEEDED(hr))
@@ -530,6 +801,7 @@ public:
     {
         LogLine("SetUsageScenario=%d", (int)cpus);
         _cpus = cpus;
+        InstallLsaHook();
         return (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) ? S_OK : E_NOTIMPL;
     }
 
