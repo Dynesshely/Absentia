@@ -16,3 +16,10 @@ models/*.bin
 
 # local settings dumps
 local-settings.json
+
+# C++ build intermediates
+cp/**/x64/
+cp/**/obj/
+*.ilk
+*.exp
+*.lib
