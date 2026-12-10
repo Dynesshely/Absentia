@@ -136,9 +136,9 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             if (!SetProperty(ref _password, value))
                 return;
 
-            if (PasswordSealed)
+            if (PasswordSealed && !string.IsNullOrEmpty(value))
             {
-                // 改过密码就必须重新封装
+                // 改过密码就必须重新封装；但程序清空输入框（封装成功后自动清空）不算修改
                 _passwordSealed = false;
                 OnPropertyChanged(nameof(PasswordSealed));
                 TpmStatusText = _tpm.DescribeAvailability();
@@ -171,7 +171,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool PasswordInputEnabled => _tpmAvailable && !SkipPassword;
+    public bool PasswordInputEnabled => !SkipPassword;
 
     public bool IsSealing
     {
@@ -199,7 +199,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool CanSealPassword => PasswordInputEnabled && !IsSealing && !string.IsNullOrEmpty(Password);
+    public bool CanSealPassword => !SkipPassword && !IsSealing && !string.IsNullOrEmpty(Password);
 
     public string TpmStatusText
     {
@@ -307,6 +307,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         if (IsSealing)
             return;
 
+        // 先验证密码，避免把错密码封进 TPM（那会让自动解锁永远失败且难排查）
+        if (!Services.CredentialValidator.Validate(Password, out var validationError))
+        {
+            TpmStatusText = "密码校验失败：" + validationError;
+            return;
+        }
+
         IsSealing = true;
         TpmStatusText = "正在唤起管理员授权…（请在 UAC 弹窗里选择「是」）";
 
@@ -315,8 +322,10 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             var result = await _tpm.SealAsync(Password);
             if (result.IsSuccess)
             {
-                PasswordSealed = true;
+                // 顺序很重要：先清空输入（此时 PasswordSealed 仍为 false，不会触发“重新封装”逻辑），
+                // 再置密封标记，否则会被 Password setter 立刻重置回 false，导致「下一步」永远不亮。
                 Password = string.Empty;
+                PasswordSealed = true;
                 TpmStatusText = result.Message;
             }
             else

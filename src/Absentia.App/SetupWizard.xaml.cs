@@ -36,4 +36,10 @@ public partial class SetupWizard : ChromeWindow
 
         return window;
     }
+
+    private void OnPasswordChanged(object sender, System.Windows.RoutedEventArgs e)
+    {
+        if (DataContext is ViewModels.SetupViewModel vm && sender is System.Windows.Controls.PasswordBox box)
+            vm.Password = box.Password;
+    }
 }

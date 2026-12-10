@@ -1,5 +1,11 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Absentia.App.Mvvm;
+using Absentia.App.Services;
 using Absentia.Core;
 
 namespace Absentia.App.ViewModels;
@@ -12,17 +18,23 @@ public interface ISettingsApplier
 
 /// <summary>
 /// 设置窗口的 ViewModel：绑定 Settings 的全部可编辑字段，
-/// 校验规则与保存语义和重构前逐条一致（错误文案保持原样）。
+/// 校验规则 / 错误文案 / 保存语义与重构前逐条一致，新增的只有：摄像头下拉、启动项、日志、关于页。
 /// </summary>
 public sealed class SettingsViewModel : ObservableObject
 {
+    private static readonly string[] Levels = ["info", "warn", "error"];
+
     private readonly Settings _settings;
     private readonly SettingsStore _store;
     private readonly ISettingsApplier _applier;
     private readonly Action? _openSetup;
+    private readonly ICameraDeviceProvider _cameraDevices;
 
     private string _cameraIndexText = string.Empty;
     private string _cameraUrl = string.Empty;
+    private CameraDevice? _selectedCameraDevice;
+    private bool _cameraEnumerationSucceeded;
+    private string? _cameraEnumerationError;
     private string _leaveTimeoutText = string.Empty;
     private bool _identityEnabled;
     private string _thresholdText = string.Empty;
@@ -32,39 +44,107 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _turnOffDisplay;
     private string _pauseMinutesText = string.Empty;
     private bool _safeMode;
+    private bool _runAtLogin;
+    private string _logLevel = "info";
+    private string _logKeepDaysText = string.Empty;
     private string _statusText = string.Empty;
     private bool _statusIsError;
 
-    public SettingsViewModel(Settings settings, SettingsStore store, ISettingsApplier applier, Action? openSetup = null)
+    public SettingsViewModel(
+        Settings settings,
+        SettingsStore store,
+        ISettingsApplier applier,
+        Action? openSetup = null,
+        ICameraDeviceProvider? cameraDevices = null)
     {
         _settings = settings;
         _store = store;
         _applier = applier;
         _openSetup = openSetup;
+        _cameraDevices = cameraDevices ?? new CameraDeviceProvider();
 
         SaveCommand = new RelayCommand(Save);
         CancelCommand = new RelayCommand(() => CloseRequested?.Invoke(this, EventArgs.Empty));
-        OpenSetupCommand = new RelayCommand(
-            () => _openSetup?.Invoke(),
-            () => _openSetup is not null);
+        OpenSetupCommand = new RelayCommand(() => _openSetup?.Invoke(), () => _openSetup is not null);
+        OpenProjectLinkCommand = new RelayCommand(OpenProjectLink, () => ProjectLinkTarget is not null);
+        OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory);
 
+        AppVersion = FormatVersion();
         LoadFromSettings();
+        LoadCameraDevices();
     }
 
-    /// <summary>请求宿主窗口关闭（Cancel / 保存后自动关闭都不做，保持原有「保存不关窗」行为）。</summary>
+    /// <summary>请求宿主窗口关闭（保存不关窗，保持原有行为）。</summary>
     public event EventHandler? CloseRequested;
 
     public RelayCommand SaveCommand { get; }
     public RelayCommand CancelCommand { get; }
     public RelayCommand OpenSetupCommand { get; }
+    public RelayCommand OpenProjectLinkCommand { get; }
+    public RelayCommand OpenDataDirectoryCommand { get; }
+
+    // ---------------- 判定 ----------------
+
+    public ObservableCollection<CameraDevice> CameraDevices { get; } = [];
 
     public string CameraIndexText
     {
         get => _cameraIndexText;
-        set => SetProperty(ref _cameraIndexText, value);
+        set
+        {
+            if (!SetProperty(ref _cameraIndexText, value))
+                return;
+
+            if (_cameraEnumerationSucceeded)
+                SyncSelectionFromIndexText();
+
+            OnPropertyChanged(nameof(CameraSelectionNote));
+        }
     }
 
-    /// <summary>摄像头网络流地址（settings 里原本就有 camera.url，界面此前没有暴露）。</summary>
+    public CameraDevice? SelectedCameraDevice
+    {
+        get => _selectedCameraDevice;
+        set
+        {
+            if (!SetProperty(ref _selectedCameraDevice, value))
+                return;
+
+            if (value is not null)
+                CameraIndexText = value.Index.ToString(CultureInfo.InvariantCulture);
+
+            OnPropertyChanged(nameof(CameraSelectionNote));
+        }
+    }
+
+    /// <summary>枚举成功时用下拉列表，失败时退回「手填序号」输入框。</summary>
+    public bool CameraEnumerationSucceeded
+    {
+        get => _cameraEnumerationSucceeded;
+        private set
+        {
+            if (SetProperty(ref _cameraEnumerationSucceeded, value))
+                OnPropertyChanged(nameof(CameraFallbackVisible));
+        }
+    }
+
+    /// <summary>枚举失败时显示「手填序号」输入框。</summary>
+    public bool CameraFallbackVisible => !_cameraEnumerationSucceeded;
+
+    public string CameraSelectionNote
+    {
+        get
+        {
+            if (!_cameraEnumerationSucceeded)
+                return $"未枚举到视频输入设备（{_cameraEnumerationError ?? "设备类为空"}），请直接填设备序号。";
+
+            if (_selectedCameraDevice is null)
+                return $"当前序号 {_cameraIndexText} 不在枚举结果里（可能是网络流或未接设备）。";
+
+            return "索引对应 DirectShow 枚举顺序；OpenCV 的 MSMF 后端顺序可能不同。";
+        }
+    }
+
     public string CameraUrl
     {
         get => _cameraUrl;
@@ -88,6 +168,8 @@ public sealed class SettingsViewModel : ObservableObject
         get => _thresholdText;
         set => SetProperty(ref _thresholdText, value);
     }
+
+    // ---------------- 锁屏 ----------------
 
     public string EscapeSequenceText
     {
@@ -113,6 +195,8 @@ public sealed class SettingsViewModel : ObservableObject
         set => SetProperty(ref _turnOffDisplay, value);
     }
 
+    // ---------------- 杂项 ----------------
+
     public string PauseMinutesText
     {
         get => _pauseMinutesText;
@@ -125,6 +209,39 @@ public sealed class SettingsViewModel : ObservableObject
         set => SetProperty(ref _safeMode, value);
     }
 
+    /// <summary>开机自启偏好。实际注册由安装包的注册表 Run 项完成，这里只落 settings.json。</summary>
+    public bool RunAtLogin
+    {
+        get => _runAtLogin;
+        set => SetProperty(ref _runAtLogin, value);
+    }
+
+    public IReadOnlyList<string> LogLevels => Levels;
+
+    public string LogLevel
+    {
+        get => _logLevel;
+        set => SetProperty(ref _logLevel, value);
+    }
+
+    public string LogKeepDaysText
+    {
+        get => _logKeepDaysText;
+        set => SetProperty(ref _logKeepDaysText, value);
+    }
+
+    // ---------------- 关于 ----------------
+
+    public string AppVersion { get; }
+
+    public string RuntimeDescription => RuntimeInformation.FrameworkDescription;
+
+    public static string DataDirectory => FirstRunService.DataDirectory;
+
+    public string ProjectLinkText => ProjectLinkTarget is { } target
+        ? target
+        : "未配置（构建时可写入程序集元数据 RepositoryUrl）";
+
     public string StatusText
     {
         get => _statusText;
@@ -136,6 +253,54 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => _statusIsError;
         private set => SetProperty(ref _statusIsError, value);
+    }
+
+    // ---------------- 初始化 ----------------
+
+    private static string FormatVersion()
+    {
+        var version = typeof(SettingsViewModel).Assembly.GetName().Version;
+        return version is null ? "v0.0.0" : $"v{version.ToString(3)}";
+    }
+
+    private static string? ProjectLinkTarget
+    {
+        get
+        {
+            try
+            {
+                var url = typeof(SettingsViewModel).Assembly
+                    .GetCustomAttributes<AssemblyMetadataAttribute>()
+                    .FirstOrDefault(a => string.Equals(a.Key, "RepositoryUrl", StringComparison.OrdinalIgnoreCase))
+                    ?.Value;
+
+                if (!string.IsNullOrWhiteSpace(url))
+                    return url;
+            }
+            catch
+            {
+                // 元数据读取失败就继续找本地文档
+            }
+
+            // 从源码目录运行时：向上找仓库里的 docs/UI-MVVM.md
+            try
+            {
+                var dir = new DirectoryInfo(AppContext.BaseDirectory);
+                for (var i = 0; i < 6 && dir is not null; i++)
+                {
+                    var candidate = Path.Combine(dir.FullName, "docs", "UI-MVVM.md");
+                    if (File.Exists(candidate))
+                        return candidate;
+                    dir = dir.Parent;
+                }
+            }
+            catch
+            {
+                // 找文档失败按未配置处理
+            }
+
+            return null;
+        }
     }
 
     private void LoadFromSettings()
@@ -151,14 +316,87 @@ public sealed class SettingsViewModel : ObservableObject
         TurnOffDisplay = _settings.Lock.TurnOffDisplay;
         PauseMinutesText = _settings.Pause.DefaultMinutes.ToString(CultureInfo.InvariantCulture);
         SafeMode = _settings.SafeMode;
+        RunAtLogin = _settings.Startup.RunAtLogin;
+        LogLevel = Levels.Contains(_settings.Logging.Level) ? _settings.Logging.Level : "info";
+        LogKeepDaysText = _settings.Logging.KeepDays.ToString(CultureInfo.InvariantCulture);
         StatusText = string.Empty;
         StatusIsError = false;
     }
+
+    private void LoadCameraDevices()
+    {
+        try
+        {
+            var devices = _cameraDevices.Enumerate();
+            foreach (var device in devices)
+                CameraDevices.Add(device);
+
+            CameraEnumerationSucceeded = CameraDevices.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("摄像头枚举异常，回退为手动输入序号：" + ex.Message);
+            CameraEnumerationSucceeded = false;
+            _cameraEnumerationError = ex.Message;
+        }
+
+        _cameraEnumerationError ??= _cameraDevices.LastError;
+
+        if (CameraEnumerationSucceeded)
+            SyncSelectionFromIndexText();
+
+        OnPropertyChanged(nameof(CameraSelectionNote));
+        OnPropertyChanged(nameof(ProjectLinkText));
+    }
+
+    private void SyncSelectionFromIndexText()
+    {
+        if (!int.TryParse(_cameraIndexText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index))
+        {
+            SelectedCameraDevice = null;
+            return;
+        }
+
+        SelectedCameraDevice = CameraDevices.FirstOrDefault(d => d.Index == index);
+    }
+
+    // ---------------- 命令 ----------------
 
     private void Fail(string message)
     {
         StatusText = message;
         StatusIsError = true;
+    }
+
+    private void OpenDataDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(DataDirectory);
+            Process.Start(new ProcessStartInfo(DataDirectory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Fail("打开数据目录失败：" + ex.Message);
+        }
+    }
+
+    private void OpenProjectLink()
+    {
+        if (ProjectLinkTarget is not { } target)
+        {
+            Fail("没有可打开的项目链接");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Fail("打开项目链接失败：" + ex.Message);
+        }
     }
 
     private void Save()
@@ -200,6 +438,12 @@ public sealed class SettingsViewModel : ObservableObject
             return;
         }
 
+        if (!int.TryParse(LogKeepDaysText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var keepDays) || keepDays < 1)
+        {
+            Fail("日志保留天数至少 1 天");
+            return;
+        }
+
         var sequence = EscapeSequenceText
             .Split([',', ' ', '，'], StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.Trim())
@@ -226,6 +470,9 @@ public sealed class SettingsViewModel : ObservableObject
         _settings.Lock.TurnOffDisplay = TurnOffDisplay;
         _settings.Pause.DefaultMinutes = pause;
         _settings.SafeMode = SafeMode;
+        _settings.Startup.RunAtLogin = RunAtLogin;
+        _settings.Logging.Level = Levels.Contains(LogLevel) ? LogLevel : "info";
+        _settings.Logging.KeepDays = keepDays;
 
         _store.Save(_settings);
         _applier.ApplySettings();

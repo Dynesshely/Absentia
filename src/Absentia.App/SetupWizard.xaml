@@ -101,7 +101,8 @@
 
                 <PasswordBox Width="380" HorizontalAlignment="Left"
                              IsEnabled="{Binding PasswordInputEnabled}"
-                             mvvm:PasswordBoxAssist.BoundPassword="{Binding Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                             PasswordChanged="OnPasswordChanged"
+                             Tag="输入本机账户密码"/>
 
                 <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                     <Button Content="封装到 TPM"

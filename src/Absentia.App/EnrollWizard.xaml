@@ -3,15 +3,15 @@
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
                      Title="录入人脸"
-                     Height="660" Width="960"
-                     MinHeight="540" MinWidth="800"
+                     Height="680" Width="980"
+                     MinHeight="560" MinWidth="820"
                      WindowStartupLocation="CenterScreen"
                      Background="{StaticResource Bg}"
                      Icon="pack://application:,,,/assets/app.ico">
     <Grid Margin="22">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="340"/>
+            <ColumnDefinition Width="360"/>
         </Grid.ColumnDefinitions>
 
         <!-- 摄像头预览 -->
@@ -33,7 +33,7 @@
                        FontFamily="{StaticResource UiFont}"
                        FontSize="{StaticResource FontSizeSmall}"
                        TextWrapping="Wrap"
-                       Margin="0,8,0,20"/>
+                       Margin="0,8,0,18"/>
 
             <TextBlock Text="{Binding ProgressText}"
                        Foreground="{StaticResource Accent}"
@@ -43,26 +43,49 @@
 
             <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}"
                          Maximum="100"
-                         Margin="0,0,0,20"/>
+                         Margin="0,0,0,18"/>
 
             <Button Content="采集一张"
                     Style="{StaticResource PrimaryButton}"
-                    Margin="0,0,0,10"
+                    Margin="0,0,0,8"
                     Command="{Binding CaptureCommand}"/>
             <Button Content="完成并保存"
                     Style="{StaticResource SecondaryButton}"
+                    Margin="0,0,0,8"
                     Command="{Binding SaveCommand}"/>
+            <Button Content="{Binding CancelButtonText}"
+                    Style="{StaticResource GhostButton}"
+                    Command="{Binding CancelCommand}"/>
 
             <Border Background="{StaticResource Card}"
                     BorderBrush="{StaticResource Line}" BorderThickness="1"
                     CornerRadius="{StaticResource RadiusMd}"
-                    Padding="14" Margin="0,18,0,0">
+                    Padding="14" Margin="0,16,0,0">
                 <TextBlock Text="{Binding HintText}"
                            Foreground="{StaticResource Muted}"
                            FontFamily="{StaticResource UiFont}"
                            FontSize="{StaticResource FontSizeSmall}"
                            TextWrapping="Wrap"/>
             </Border>
+
+            <!-- 已保存的人脸数据 -->
+            <StackPanel Margin="0,16,0,0">
+                <TextBlock Text="已保存的人脸数据"
+                           Foreground="{StaticResource Accent}"
+                           FontFamily="{StaticResource UiFont}"
+                           FontSize="{StaticResource FontSizeCaption}"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,6"/>
+                <TextBlock Text="{Binding TemplateStatusText}"
+                           Foreground="{StaticResource Muted}"
+                           FontFamily="{StaticResource UiFont}"
+                           FontSize="{StaticResource FontSizeSmall}"
+                           Margin="0,0,0,10"/>
+                <Button Content="{Binding ClearButtonText}"
+                        Style="{StaticResource DangerButton}"
+                        HorizontalAlignment="Left"
+                        Command="{Binding ClearSavedCommand}"/>
+            </StackPanel>
         </StackPanel>
     </Grid>
 </chrome:ChromeWindow>

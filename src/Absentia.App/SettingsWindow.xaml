@@ -3,8 +3,8 @@
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
                      Title="Absentia 设置"
-                     Height="760" Width="960"
-                     MinHeight="620" MinWidth="820"
+                     Height="780" Width="980"
+                     MinHeight="640" MinWidth="860"
                      WindowStartupLocation="CenterScreen"
                      Background="{StaticResource Bg}"
                      Icon="pack://application:,,,/assets/app.ico">
@@ -16,7 +16,7 @@
         </Grid.RowDefinitions>
 
         <!-- 页头 -->
-        <StackPanel Grid.Row="0" Margin="0,0,0,18">
+        <StackPanel Grid.Row="0" Margin="0,0,0,16">
             <TextBlock Text="Absentia 设置"
                        Foreground="{StaticResource Fg}"
                        FontFamily="{StaticResource UiFont}"
@@ -29,141 +29,275 @@
                        Margin="0,6,0,0"/>
         </StackPanel>
 
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
-            <StackPanel>
+        <!-- 分组：判定 / 锁屏 / 杂项 / 关于（胶囊选择器自绘样式） -->
+        <TabControl Grid.Row="1" SelectedIndex="0">
 
-                <!-- 判定 -->
-                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+            <!-- ==================== 判定 ==================== -->
+            <TabItem Header="判定">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
                     <StackPanel>
-                        <TextBlock Text="判定" Style="{StaticResource SectionTitle}"/>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="摄像头" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="摄像头序号" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="0" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
-                                     Tag="0"
-                                     Text="{Binding CameraIndexText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="摄像头设备" Style="{StaticResource FieldLabel}" Margin="0,0,0,10"/>
+                                    <ComboBox Grid.Row="0" Grid.Column="1" Width="380" HorizontalAlignment="Left" Margin="0,0,0,10"
+                                              Visibility="{Binding CameraEnumerationSucceeded, Converter={StaticResource BoolToVis}}"
+                                              ItemsSource="{Binding CameraDevices}"
+                                              SelectedItem="{Binding SelectedCameraDevice, Mode=TwoWay}"
+                                              DisplayMemberPath="DisplayName"/>
+                                    <TextBox Grid.Row="0" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,10"
+                                             Tag="设备序号"
+                                             Visibility="{Binding CameraFallbackVisible, Converter={StaticResource BoolToVis}}"
+                                             Text="{Binding CameraIndexText, UpdateSourceTrigger=PropertyChanged}"/>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="摄像头流地址（可选）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="1" Grid.Column="1" Margin="0,0,0,12"
-                                     Tag="留空则用本地设备；填 http/rtsp 则改用网络流"
-                                     Text="{Binding CameraUrl, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding CameraSelectionNote}"
+                                               Style="{StaticResource HintText}" Margin="0,0,0,14"/>
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="离开判定（秒）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
-                                     Tag="20"
-                                     Text="{Binding LeaveTimeoutText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="摄像头流地址（可选）" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox Grid.Row="2" Grid.Column="1"
+                                             Tag="留空则用本地设备；填 http/rtsp 则改用网络流"
+                                             Text="{Binding CameraUrl, UpdateSourceTrigger=PropertyChanged}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="身份判定" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <CheckBox Grid.Row="3" Grid.Column="1" Margin="0,0,0,12"
-                                      Content="只把已录入的人脸算作在场"
-                                      IsChecked="{Binding IdentityEnabled}"/>
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="在场判定" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="匹配阈值（0.30~0.60）" Style="{StaticResource FieldLabel}"/>
-                            <TextBox Grid.Row="4" Grid.Column="1" Width="140" HorizontalAlignment="Left"
-                                     Tag="0.363"
-                                     Text="{Binding ThresholdText, UpdateSourceTrigger=PropertyChanged}"/>
-                        </Grid>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="离开判定（秒）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <TextBox Grid.Row="0" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
+                                             Tag="20"
+                                             Text="{Binding LeaveTimeoutText, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="身份判定" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <CheckBox Grid.Row="1" Grid.Column="1" Margin="0,0,0,12"
+                                              Content="只把已录入的人脸算作在场"
+                                              IsChecked="{Binding IdentityEnabled}"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="匹配阈值（0.30~0.60）" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox Grid.Row="2" Grid.Column="1" Width="140" HorizontalAlignment="Left"
+                                             Tag="0.363"
+                                             Text="{Binding ThresholdText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
-                </Border>
+                </ScrollViewer>
+            </TabItem>
 
-                <!-- 锁屏 -->
-                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+            <!-- ==================== 锁屏 ==================== -->
+            <TabItem Header="锁屏">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
                     <StackPanel>
-                        <TextBlock Text="锁屏" Style="{StaticResource SectionTitle}"/>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="锁屏与遮罩" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="escape 序列" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="0" Grid.Column="1" Margin="0,0,0,12"
-                                     Tag="RightShift, RightShift, Esc, Esc, Esc"
-                                     Text="{Binding EscapeSequenceText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="escape 序列" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <TextBox Grid.Row="0" Grid.Column="1" Margin="0,0,0,12"
+                                             Tag="RightShift, RightShift, Esc, Esc, Esc"
+                                             Text="{Binding EscapeSequenceText, UpdateSourceTrigger=PropertyChanged}"/>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="识别失败 N 次转系统锁屏" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="1" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
-                                     Tag="0 = 关闭"
-                                     Text="{Binding FailTimesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="识别失败 N 次转系统锁屏" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <TextBox Grid.Row="1" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
+                                             Tag="0 = 关闭"
+                                             Text="{Binding FailTimesText, UpdateSourceTrigger=PropertyChanged}"/>
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="离开多久升级系统锁屏（分钟）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
-                                     Tag="10"
-                                     Text="{Binding UpgradeMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="离开多久升级系统锁屏（分钟）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <TextBox Grid.Row="2" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
+                                             Tag="10"
+                                             Text="{Binding UpgradeMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="锁定时关闭显示器" Style="{StaticResource FieldLabel}"/>
-                            <CheckBox Grid.Row="3" Grid.Column="1"
-                                      Content="省电，但键盘会点亮屏幕（输入仍然无效）"
-                                      IsChecked="{Binding TurnOffDisplay}"/>
-                        </Grid>
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="锁定时关闭显示器" Style="{StaticResource FieldLabel}"/>
+                                    <CheckBox Grid.Row="3" Grid.Column="1"
+                                              Content="省电，但键盘会点亮屏幕（输入仍然无效）"
+                                              IsChecked="{Binding TurnOffDisplay}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
-                </Border>
+                </ScrollViewer>
+            </TabItem>
 
-                <!-- 杂项 -->
-                <Border Style="{StaticResource CardBorder}">
+            <!-- ==================== 杂项 ==================== -->
+            <TabItem Header="杂项">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
                     <StackPanel>
-                        <TextBlock Text="杂项" Style="{StaticResource SectionTitle}"/>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="暂停与安全模式" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="暂停时长（分钟）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                            <TextBox Grid.Row="0" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
-                                     Tag="30"
-                                     Text="{Binding PauseMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="暂停时长（分钟）" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <TextBox Grid.Row="0" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,12"
+                                             Tag="30"
+                                             Text="{Binding PauseMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="安全模式" Style="{StaticResource FieldLabel}"/>
-                            <CheckBox Grid.Row="1" Grid.Column="1"
-                                      Content="只记录状态，不显示遮罩、不拦截输入（排查用）"
-                                      IsChecked="{Binding SafeMode}"/>
-                        </Grid>
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="安全模式" Style="{StaticResource FieldLabel}"/>
+                                    <CheckBox Grid.Row="1" Grid.Column="1"
+                                              Content="只记录状态，不显示遮罩、不拦截输入（排查用）"
+                                              IsChecked="{Binding SafeMode}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="启动项与日志" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="登录时自动启动" Style="{StaticResource FieldLabel}" Margin="0,0,0,6"/>
+                                    <CheckBox Grid.Row="0" Grid.Column="1" Margin="0,0,0,6"
+                                              Content="开机自动驻留托盘"
+                                              IsChecked="{Binding RunAtLogin}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,0,0,12"
+                                               Style="{StaticResource HintText}"
+                                               Text="实际注册由安装包写入注册表 Run 项，这里只记录偏好。"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="日志等级" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,12">
+                                        <ComboBox Width="140" HorizontalAlignment="Left"
+                                                  ItemsSource="{Binding LogLevels}"
+                                                  SelectedItem="{Binding LogLevel, Mode=TwoWay}"/>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="日志保留天数" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox Grid.Row="3" Grid.Column="1" Width="140" HorizontalAlignment="Left"
+                                             Tag="7"
+                                             Text="{Binding LogKeepDaysText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
-                </Border>
+                </ScrollViewer>
+            </TabItem>
 
-                <!-- 引导入口（可重入） -->
-                <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                            <TextBlock Text="首次运行引导" Foreground="{StaticResource Fg}"
-                                       FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeBody}"/>
-                            <TextBlock Text="重新走一遍账户密码（TPM 封装）与摄像头检查。"
-                                       Style="{StaticResource HintText}" Margin="0,4,0,0"/>
-                        </StackPanel>
-                        <Button Grid.Column="1" Content="重新运行引导"
-                                Style="{StaticResource SecondaryButton}"
-                                VerticalAlignment="Center"
-                                Command="{Binding OpenSetupCommand}"/>
-                    </Grid>
-                </Border>
-            </StackPanel>
-        </ScrollViewer>
+            <!-- ==================== 关于 ==================== -->
+            <TabItem Header="关于">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
+                    <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="版本信息" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="版本" Style="{StaticResource FieldLabel}" Margin="0,0,0,10"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding AppVersion}"
+                                               Foreground="{StaticResource Fg}" FontFamily="{StaticResource UiFont}"
+                                               FontSize="{StaticResource FontSizeBody}" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="运行时" Style="{StaticResource FieldLabel}" Margin="0,0,0,10"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RuntimeDescription}"
+                                               Foreground="{StaticResource Muted}" FontFamily="{StaticResource UiFont}"
+                                               FontSize="{StaticResource FontSizeSmall}" Margin="0,0,0,10"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="数据目录" Style="{StaticResource FieldLabel}" Margin="0,0,0,10"/>
+                                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,10">
+                                        <TextBlock Text="{Binding DataDirectory}"
+                                                   Foreground="{StaticResource Muted}" FontFamily="{StaticResource UiFont}"
+                                                   FontSize="{StaticResource FontSizeSmall}"
+                                                   VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                        <Button Content="打开" Style="{StaticResource LinkButton}"
+                                                Command="{Binding OpenDataDirectoryCommand}"/>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="项目链接" Style="{StaticResource FieldLabel}"/>
+                                    <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
+                                        <TextBlock Text="{Binding ProjectLinkText}"
+                                                   Foreground="{StaticResource Muted}" FontFamily="{StaticResource UiFont}"
+                                                   FontSize="{StaticResource FontSizeSmall}"
+                                                   VerticalAlignment="Center" Margin="0,0,12,0"
+                                                   TextTrimming="CharacterEllipsis" MaxWidth="420"/>
+                                        <Button Content="打开" Style="{StaticResource LinkButton}"
+                                                Command="{Binding OpenProjectLinkCommand}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorder}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="首次运行引导" Foreground="{StaticResource Fg}"
+                                               FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeBody}"/>
+                                    <TextBlock Text="重新走一遍账户密码（TPM 封装）与摄像头检查。"
+                                               Style="{StaticResource HintText}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="重新运行引导"
+                                        Style="{StaticResource SecondaryButton}"
+                                        VerticalAlignment="Center"
+                                        Command="{Binding OpenSetupCommand}"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
 
         <!-- 页脚 -->
         <Grid Grid.Row="2" Margin="0,18,0,0">

@@ -19,17 +19,24 @@
 ## 2. ViewModel 一览
 
 ### SettingsViewModel
-- 字段：`CameraIndexText` / `CameraUrl` / `LeaveTimeoutText` / `IdentityEnabled` / `ThresholdText` /
+- 视图按 **TabControl 四组**（判定 / 锁屏 / 杂项 / 关于）呈现，Tab 是自绘胶囊选择器（`PillTabItem`），不是系统默认外观。
+- 字段：`CameraDevices` / `SelectedCameraDevice` / `CameraIndexText`（兜底手填） / `CameraEnumerationSucceeded` /
+  `CameraSelectionNote` / `CameraUrl` / `LeaveTimeoutText` / `IdentityEnabled` / `ThresholdText` /
   `EscapeSequenceText` / `FailTimesText` / `UpgradeMinutesText` / `TurnOffDisplay` /
-  `PauseMinutesText` / `SafeMode` / `StatusText` / `StatusIsError`
-- 命令：`SaveCommand`（校验 + 写盘 + `ISettingsApplier.ApplySettings()`）、`CancelCommand`、`OpenSetupCommand`（重跑引导）
-- 校验文案与重构前逐条一致（"摄像头序号无效""离开判定至少 3 秒"……）。
+  `PauseMinutesText` / `SafeMode` / `RunAtLogin` / `LogLevel` / `LogKeepDaysText` /
+  `AppVersion` / `ProjectLinkText` / `StatusText` / `StatusIsError`
+- 命令：`SaveCommand`（校验 + 写盘 + `ISettingsApplier.ApplySettings()`）、`CancelCommand`、
+  `OpenSetupCommand`（重跑引导）、`OpenDataDirectoryCommand`、`OpenProjectLinkCommand`
+- 校验文案与重构前逐条一致（"摄像头序号无效""离开判定至少 3 秒"……），新增字段追加在末尾（"日志保留天数至少 1 天"）。
 
 ### EnrollViewModel
 - 抓帧不在 VM 里：`ICameraPreviewService` 负责打开摄像头、80ms 推送预览帧、检测人脸、取 SFace 特征。
 - 字段：`PreviewImage` / `ProgressText` / `ProgressPercent` / `HintText`
-- 命令：`CaptureCommand`（采集一张，上限 10 张）、`SaveCommand`（少于 5 张拒绝保存）
-- 事件：`CloseRequested`（保存成功后关窗）
+- 命令：`CaptureCommand`（采集一张，上限 10 张）、`SaveCommand`（少于 5 张拒绝保存）、
+  `CancelCommand`（取消：**不写任何数据**，已有模板不受影响；有未保存样本时第一次点击变成"确认放弃"）、
+  `ClearSavedCommand`（危险色按钮，二次确认后调 `TemplateStore.Clear()`）
+- 状态：`TemplateStatusText`（"已保存人脸模板（N 张样本）" / "未录入人脸"）、`CancelButtonText`、`ClearButtonText`
+- 事件：`CloseRequested`（保存成功或取消后关窗）；清除已保存的人脸时会调用 `onSaved` 让宿主重新加载模板（此时为空）。
 
 ### SetupViewModel（首次运行引导）
 - 四步：`Welcome` → `Password` → `Camera` → `Done`，`StepIndicator` / `StepProgress` / `AtXxx` 控制 UI
@@ -85,10 +92,30 @@ App.OnStartup
   → 向上 6 层找 `artifacts\cp-test\TpmSeal.exe`（开发目录）
 - 缺工具 / 非管理员都会在密码页明说；缺工具时自动勾选"跳过"，引导不会卡住。
 
+## 4.1 摄像头设备枚举（DirectShow，手写 COM interop）
+
+`Services/CameraDeviceService.cs`，无第三方库：
+
+```text
+Type.GetTypeFromCLSID(CLSID_SystemDeviceEnum) → ICreateDevEnum
+  → CreateClassEnumerator(CLSID_VideoInputDeviceCategory) → IEnumMoniker
+  → IMoniker::BindToStorage(IID_IPropertyBag) → IPropertyBag::Read("FriendlyName")
+```
+
+- **GUID 族必须是 `-00A0C911CE86`**（devenum 的设备类族）：`CLSID_SystemDeviceEnum = 62BE5D10-60EB-11D0-BD3B-00A0C911CE86`、
+  `IID_ICreateDevEnum = 29840822-5B84-11D0-BD3B-00A0C911CE86`、
+  `CLSID_VideoInputDeviceCategory = 860BB310-5D01-11D0-BD3B-00A0C911CE86`。
+  用错成 MIT 家族的 `…8E1B` 会 `REGDB_E_CLASSNOTREG`（枚举恒为空，而且错了会被 catch 吞掉）。
+- `IMoniker` 只声明到 `BindToStorage` 为止，但**必须保留 vtable 前段**（IPersist::GetClassID + IPersistStream 四个方法）。
+- 枚举顺序 = DSHOW 索引；MSMF 后端顺序可能不同，界面上已注明。
+- 枚举失败时不阻塞：`ICameraDeviceProvider.LastError` 会显示在 "摄像头设备" 下方，输入控件自动退回"手填序号"。
+
 ## 5. 样式约定
 
 - 语义色：`Bg` `Card` `Fg` `Muted` `Accent` `Line`（沿用）+ `AccentHover` `Danger` `Success` `Warning` `Border`（新增）
 - token：`UiFont`、`FontSizeCaption/Small/Body/Subtitle/Title/Display`、`RadiusSm/Md/Lg/Pill`、`SpaceSm/Md/Lg`
 - 控件样式键：`PrimaryButton` / `SecondaryButton` / `GhostButton` / `DangerButton` / `LinkButton` / `FieldBox` /
-  `CardBorder` / `SectionTitle` / `FieldLabel` / `HintText` / `ChromeCaptionButton` / `ChromeCaptionCloseButton`
+  `CardBorder` / `SectionTitle` / `FieldLabel` / `HintText` / `PillTabItem`（+ 隐式 `TabControl`/TabItem`） /
+  `ChromeCaptionButton` / `ChromeCaptionCloseButton`
+- 托盘右键菜单是全不透明底色（`{StaticResource Card}`），不再用 94% 透明。
 - 新增窗口/控件时：优先用上面的样式键，不要写死颜色和字号。

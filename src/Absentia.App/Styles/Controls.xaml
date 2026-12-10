@@ -338,7 +338,80 @@
     </Style>
 
     <!-- ==================================================================
-         ComboBox（当前视图未使用，保留完整自绘模板备用）
+         TabControl / TabItem：胶囊选择器（深色自绘，不用系统默认外观）
+         ================================================================== -->
+    <Style x:Key="PillTabItem" TargetType="TabItem">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+        <Setter Property="FontSize" Value="{StaticResource FontSizeBody}"/>
+        <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Margin" Value="0,0,6,0"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabItem">
+                    <Border x:Name="Bd" Background="Transparent"
+                            CornerRadius="{StaticResource RadiusMd}"
+                            Padding="16,8">
+                        <ContentPresenter ContentSource="Header"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverOverlay}"/>
+                            <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource Accent}"/>
+                            <Setter Property="Foreground" Value="#0B0D10"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="TabItem" BasedOn="{StaticResource PillTabItem}"/>
+
+    <Style TargetType="TabControl">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabControl">
+                    <Grid Background="{TemplateBinding Background}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- 胶囊选择器：底色块 + TabPanel -->
+                        <Border Grid.Row="0" HorizontalAlignment="Left"
+                                Background="{StaticResource SurfaceAlt}"
+                                BorderBrush="{StaticResource Line}"
+                                BorderThickness="1"
+                                CornerRadius="{StaticResource RadiusLg}"
+                                Padding="6">
+                            <TabPanel IsItemsHost="True" Background="Transparent"/>
+                        </Border>
+
+                        <ContentPresenter Grid.Row="1" x:Name="PART_SelectedContentHost"
+                                          Margin="0,16,0,0"
+                                          ContentSource="SelectedContent"/>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================================================================
+         ComboBox（设置页用于选择摄像头设备）
          ================================================================== -->
     <ControlTemplate x:Key="ComboToggleTemplate" TargetType="ToggleButton">
         <Border x:Name="Bd" Background="Transparent"/>
@@ -684,8 +757,8 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="#F21A1E24" BorderBrush="{StaticResource Line}"
-                            BorderThickness="1" CornerRadius="10" Padding="0,5"
+                    <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Border}"
+                            BorderThickness="1" CornerRadius="{StaticResource RadiusLg}" Padding="0,5"
                             ClipToBounds="True">
                         <StackPanel IsItemsHost="True" HorizontalAlignment="Stretch"/>
                     </Border>
