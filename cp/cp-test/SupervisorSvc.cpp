@@ -13,8 +13,17 @@
 #pragma comment(lib, "advapi32.lib")
 
 static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
-static const wchar_t* SUPERVISOR_EXE = L"C:\\Absentia\\cp-test\\Supervisor.exe";
-static const wchar_t* OVERLAY_EXE = L"C:\\Absentia\\cp-test\\Overlay.exe";
+static std::wstring GetExeDir()
+{
+    wchar_t path[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return L".";
+    std::wstring s(path);
+    const auto pos = s.find_last_of(L'\\');
+    return pos == std::wstring::npos ? std::wstring(L".") : s.substr(0, pos);
+}
+
+static std::wstring SupervisorExe() { return GetExeDir() + L"\\Supervisor.exe"; }
+static std::wstring OverlayExe() { return GetExeDir() + L"\\Overlay.exe"; }
 
 struct Shared
 {
@@ -47,7 +56,7 @@ static void StartOverlay()
         g_overlayPid = 0;
     }
 
-    std::wstring cmd = std::wstring(L"\"") + SUPERVISOR_EXE + L"\" \"" + OVERLAY_EXE + L"\"";
+    std::wstring cmd = std::wstring(L"\"") + SupervisorExe() + L"\" \"" + OverlayExe() + L"\"";
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
