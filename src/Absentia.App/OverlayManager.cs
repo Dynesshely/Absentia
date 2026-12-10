@@ -4,7 +4,7 @@ using Absentia.Interop;
 
 namespace Absentia.App;
 
-/// <summary>每块显示器一个全屏遮罩窗口。</summary>
+/// <summary>每块显示器一个全屏遮罩窗口。任务栏本身也是 Topmost，必须显式藏掉，否则会浮在遮罩之上。</summary>
 public sealed class OverlayManager
 {
     private readonly List<OverlayWindow> _windows = [];
@@ -32,6 +32,7 @@ public sealed class OverlayManager
             _windows.Add(win);
         }
 
+        SetTaskbarVisible(false);
         Log.Info($"遮罩已显示，共 {_windows.Count} 块屏");
     }
 
@@ -50,6 +51,31 @@ public sealed class OverlayManager
         }
 
         _windows.Clear();
+        SetTaskbarVisible(true);
+    }
+
+    private static void SetTaskbarVisible(bool visible)
+    {
+        var names = new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" };
+        foreach (var name in names)
+        {
+            var direct = NativeMethods.FindWindow(name, null);
+            if (direct != IntPtr.Zero)
+                NativeMethods.ShowWindow(direct, visible ? NativeMethods.SW_SHOW : NativeMethods.SW_HIDE);
+        }
+
+        // 副屏任务栏可能有多个，用 EnumWindows 补齐
+        NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            var sb = new System.Text.StringBuilder(256);
+            if (NativeMethods.GetClassName(hwnd, sb, sb.Capacity) > 0)
+            {
+                var cls = sb.ToString();
+                if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd")
+                    NativeMethods.ShowWindow(hwnd, visible ? NativeMethods.SW_SHOW : NativeMethods.SW_HIDE);
+            }
+            return true;
+        }, IntPtr.Zero);
     }
 
     /// <summary>显示器插拔后重建，避免分辨率变化留下半屏遮罩。</summary>
