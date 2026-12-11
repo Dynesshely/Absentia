@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Absentia · 锁屏磁贴图标 v2-A「人脸 + 挂锁」
+     语言：单色细线、圆头圆角，线宽 1.5（32px 基准）
+     相对 v1 的改动：线宽 1.8→1.5、脸缩小让出呼吸、眼距/眼位按人脸比例重算、
+     锁按真实挂锁比例重画（梁高 ≈ 锁体高的 0.37、梁宽 ≈ 锁体宽的 0.54）、bbox 精确居中 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <g transform="translate(-1.15,0.2)">
+    <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <!-- 头部轮廓：略高于宽的椭圆 -->
+      <ellipse cx="12.6" cy="11.5" rx="6.6" ry="7.4"/>
+      <!-- 嘴：深度仅 1.0 的浅弧，去掉"笑"的表情强度 -->
+      <path d="M10.8 14.6Q12.6 15.6 14.4 14.6"/>
+      <!-- 锁梁 -->
+      <path d="M20.3 19.9V17.9A2.8 2.8 0 0 1 25.9 17.9V19.9"/>
+      <!-- 锁体 -->
+      <rect x="17.9" y="19.9" width="10.4" height="7.6" rx="2"/>
+    </g>
+    <!-- 眼睛：距中线 2.8，位于脸高的 45% 处 -->
+    <g fill="#FFFFFF">
+      <circle cx="9.8" cy="10.8" r="0.95"/>
+      <circle cx="15.4" cy="10.8" r="0.95"/>
+    </g>
+  </g>
+</svg>

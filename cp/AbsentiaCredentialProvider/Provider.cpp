@@ -596,10 +596,17 @@ static bool SplitAccount(PCWSTR sidString, std::wstring& domain, std::wstring& u
 // 锁屏磁贴图标（CPFT_TILE_IMAGE）：PNG 字节数组 -> WIC 解码 -> 32bpp PBGRA 的
 // HBITMAP。LogonUI 用 AlphaBlend 绘制磁贴图标，所以必须是预乘 alpha，
 // 否则线条边缘会出现黑边/白边。
+// 磁贴图标的目标尺寸必须与 LogonUI 实际绘制的尺寸一致，否则它会缩放位图；
+// 而 GDI 的 SRCCOPY 缩放路径（StretchBlt）不识别 alpha 通道，透明背景会被画成
+// 黑色方块 —— 这正是锁屏上"图标带黑底"的根因。实测对照：
+//   AlphaBlend(AC_SRC_ALPHA) 1:1  -> 透明正确
+//   StretchBlt 32->48 (SRCCOPY)   -> 背景变黑
+//   BitBlt 1:1 (SRCCOPY)          -> 背景变黑
+// Win10/11 的 V2 磁贴图标基准是 48x48（Credential Provider Technical Reference），
+// 所以 100% DPI 给 48x48，200%/300% 给 96/144 保持 1:1。
 static UINT TilePngTargetSize()
 {
-    // 高 DPI 用 48px 档，否则 32px 档。GetDpiForSystem 走 GetProcAddress，
-    // 避免在不支持的 Windows 版本上因导入表缺失而加载失败。
+    // GetDpiForSystem 走 GetProcAddress，避免旧系统因导入表缺失而加载失败。
     typedef UINT (WINAPI* GetDpiForSystemFn)();
     static GetDpiForSystemFn getDpi = reinterpret_cast<GetDpiForSystemFn>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
@@ -617,7 +624,10 @@ static UINT TilePngTargetSize()
         }
     }
     if (dpi == 0) dpi = 96;
-    return dpi >= 144 ? 48 : 32;
+
+    if (dpi <= 120) return 48;
+    if (dpi <= 216) return 96;
+    return 144;
 }
 
 static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
@@ -659,6 +669,7 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB;
+            bmi.bmiHeader.biSizeImage = w * h * 4;
 
             void* bits = nullptr;
             result = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
@@ -669,6 +680,21 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
                 {
                     DeleteObject(result);
                     result = nullptr;
+                }
+                else
+                {
+                    // 自检 alpha：0..255 才是带透明的位图；若全是 255 说明透明信息在
+                    // 某一步丢了，锁屏上会渲染成实心方块（黑底/白底）。日志在
+                    // ProgramData\Absentia\cp.log 里可查。
+                    BYTE minA = 255, maxA = 0;
+                    const BYTE* p = static_cast<const BYTE*>(bits);
+                    for (UINT i = 0; i < w * h; ++i)
+                    {
+                        const BYTE a = p[i * 4 + 3];
+                        if (a < minA) minA = a;
+                        if (a > maxA) maxA = a;
+                    }
+                    LogLine("tile image %ux%u alpha=[%u,%u]", w, h, (unsigned)minA, (unsigned)maxA);
                 }
             }
             else if (result)
@@ -804,10 +830,20 @@ public:
         {
             _tileBmpTried = true;
             const UINT pngSize = TilePngTargetSize();
-            _hTileBmp = (pngSize == 48)
-                ? DecodePngToBitmap(kTilePng48, (DWORD)sizeof(kTilePng48))
-                : DecodePngToBitmap(kTilePng32, (DWORD)sizeof(kTilePng32));
-            LogLine("GetBitmapValue tile png=%u hbmp=%p", pngSize, (void*)_hTileBmp);
+            const unsigned char* png = kTilePng48;
+            DWORD cbPng = (DWORD)sizeof(kTilePng48);
+            if (pngSize == 144)
+            {
+                png = kTilePng144;
+                cbPng = (DWORD)sizeof(kTilePng144);
+            }
+            else if (pngSize == 96)
+            {
+                png = kTilePng96;
+                cbPng = (DWORD)sizeof(kTilePng96);
+            }
+            _hTileBmp = DecodePngToBitmap(png, cbPng);
+            LogLine("GetBitmapValue tile png=%u bytes=%u hbmp=%p", pngSize, (unsigned)cbPng, (void*)_hTileBmp);
         }
 
         *phbmp = _hTileBmp;

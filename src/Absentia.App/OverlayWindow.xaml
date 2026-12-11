@@ -11,80 +11,66 @@
         Background="{StaticResource OverlayBg}"
         Cursor="None">
     <Grid>
-        <!-- 顶部品牌 -->
+        <!-- 靠左布局：与 Winlogon overlay 一致 -->
         <TextBlock Text="ABSENTIA"
                    Foreground="{StaticResource Muted}"
                    FontFamily="{StaticResource UiFont}"
                    FontSize="{StaticResource FontSizeCaption}"
-                   HorizontalAlignment="Center"
+                   HorizontalAlignment="Left"
                    VerticalAlignment="Top"
-                   Margin="0,28,0,0">
-            <TextBlock.LayoutTransform>
-                <ScaleTransform ScaleX="1" ScaleY="1"/>
-            </TextBlock.LayoutTransform>
-        </TextBlock>
+                   Margin="64,56,0,0"/>
 
-        <!-- 中部：时间 / 日期 / 状态 -->
-        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Left" Margin="64,0,0,0">
             <TextBlock Text="{Binding TimeText}"
                        Foreground="{StaticResource Fg}"
                        FontFamily="{StaticResource UiFont}"
                        FontSize="64"
-                       FontWeight="Light"
-                       HorizontalAlignment="Center"/>
+                       FontWeight="Light"/>
             <TextBlock Text="{Binding DateText}"
                        Foreground="{StaticResource Muted}"
                        FontFamily="{StaticResource UiFont}"
                        FontSize="{StaticResource FontSizeBody}"
-                       HorizontalAlignment="Center"
-                       Margin="0,2,0,34"/>
+                       Margin="2,2,0,40"/>
 
             <TextBlock Text="{Binding Title}"
                        Foreground="{StaticResource Fg}"
                        FontFamily="{StaticResource UiFont}"
-                       FontSize="30"
-                       FontWeight="Light"
-                       HorizontalAlignment="Center"
-                       Margin="0,0,0,8"/>
+                       FontSize="32"
+                       FontWeight="Light"/>
             <TextBlock Text="{Binding Subtitle}"
                        Foreground="{StaticResource Muted}"
                        FontFamily="{StaticResource UiFont}"
                        FontSize="{StaticResource FontSizeBody}"
-                       HorizontalAlignment="Center"
-                       Margin="0,0,0,30"/>
+                       Margin="1,8,0,32"/>
 
             <Border Background="{StaticResource Card}"
                     BorderBrush="{StaticResource Line}" BorderThickness="1"
-                    CornerRadius="10" Padding="22,16" MaxWidth="560">
+                    CornerRadius="10" Padding="22,16" HorizontalAlignment="Left" MaxWidth="560">
                 <StackPanel>
                     <TextBlock Text="{Binding HelpTitle}"
                                Foreground="{StaticResource Muted}"
                                FontFamily="{StaticResource UiFont}"
                                FontSize="{StaticResource FontSizeSmall}"
-                               HorizontalAlignment="Center"
                                Margin="0,0,0,8"/>
                     <TextBlock Text="{Binding EscapeHint}"
                                Foreground="{StaticResource Accent}"
                                FontFamily="{StaticResource UiFont}"
-                               FontSize="14"
-                               HorizontalAlignment="Center"/>
+                               FontSize="14"/>
                     <TextBlock Text="{Binding Footnote}"
                                Foreground="{StaticResource Muted}"
                                FontFamily="{StaticResource UiFont}"
                                FontSize="{StaticResource FontSizeCaption}"
-                               HorizontalAlignment="Center"
                                Margin="0,6,0,0"/>
                 </StackPanel>
             </Border>
         </StackPanel>
 
-        <!-- 底部：当前形态说明 -->
         <TextBlock Text="{Binding ModeLabel}"
                    Foreground="{StaticResource Muted}"
                    FontFamily="{StaticResource UiFont}"
                    FontSize="{StaticResource FontSizeCaption}"
-                   HorizontalAlignment="Center"
+                   HorizontalAlignment="Left"
                    VerticalAlignment="Bottom"
-                   Margin="0,0,0,22"/>
+                   Margin="64,0,0,40"/>
     </Grid>
 </Window>

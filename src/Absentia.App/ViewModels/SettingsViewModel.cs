@@ -177,9 +177,9 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>锁屏形态的可选项。</summary>
     public IReadOnlyList<LockModeOption> LockModeOptions { get; } =
     [
-        new(LockScreenMode.Topmost, "仅 Topmost 遮罩", "普通桌面全屏窗口，键鼠钩子拦截，不触发系统锁屏"),
-        new(LockScreenMode.WinlogonOverlay, "直接进入 Winlogon overlay", "立刻拉起系统锁屏，由安全桌面上的全屏界面接管"),
-        new(LockScreenMode.TopmostThenOverlay, "Topmost 后切换 Winlogon overlay", "先显示遮罩，若干秒后升级为系统锁屏"),
+        new(LockScreenMode.Topmost, "轻量遮罩（不锁屏）", "在你自己的桌面上盖一层全屏界面，拦截键盘鼠标；系统不会真的锁屏"),
+        new(LockScreenMode.WinlogonOverlay, "系统锁屏（全屏接管）", "立刻锁定电脑，用 Absentia 的界面替换系统锁屏画面"),
+        new(LockScreenMode.TopmostThenOverlay, "先遮罩，稍后锁定（推荐）", "先显示遮罩让你察觉，若干秒后自动升级为系统锁屏"),
     ];
 
     private LockScreenMode _selectedLockMode = LockScreenMode.TopmostThenOverlay;

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Absentia · 锁屏磁贴图标 v2-B「生物识别取景框 + 锁」
+     语言：四角括号（Win11 生物识别最通用语汇）+ 中心挂锁，单色细线 1.7
+     语义：取景框 = 对准/识别，锁 = 解锁 —— "被识别扫描的那把锁"就是人脸解锁
+     圆角用 Q 二次贝塞尔（控制点在矩形角点上），凸向无歧义 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <g stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- 四角取景括号 -->
+    <path d="M3.6 9.4V5.9Q3.6 3.6 5.9 3.6H9.4"/>
+    <path d="M22.6 3.6H26.1Q28.4 3.6 28.4 5.9V9.4"/>
+    <path d="M3.6 22.6V26.1Q3.6 28.4 5.9 28.4H9.4"/>
+    <path d="M22.6 28.4H26.1Q28.4 28.4 28.4 26.1V22.6"/>
+    <!-- 中心挂锁 -->
+    <path d="M12.4 14.2V11.4A3.6 3.6 0 0 1 19.6 11.4V14.2"/>
+    <rect x="9.4" y="14.2" width="13.2" height="9.4" rx="2.6"/>
+  </g>
+</svg>

@@ -63,6 +63,29 @@ Type: filesandordirs; Name: "{app}"
 var
   ResultCode: Integer;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExePath: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    ExePath := ExpandConstant('{app}\cp\SupervisorSvc.exe');
+    Log('Creating scheduled task for: ' + ExePath);
+
+    if not Exec('schtasks.exe',
+      '/create /tn {#TaskName} /tr "' + ExePath + '" /sc onstart /ru SYSTEM /rl HIGHEST /f',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('schtasks create failed to launch, code=' + IntToStr(ResultCode))
+    else
+      Log('schtasks create exit=' + IntToStr(ResultCode));
+
+    if not Exec('schtasks.exe', '/run /tn {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('schtasks run failed to launch')
+    else
+      Log('schtasks run exit=' + IntToStr(ResultCode));
+  end;
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   // 卸载前结束本产品进程，避免文件占用
