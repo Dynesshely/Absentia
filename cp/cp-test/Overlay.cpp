@@ -150,6 +150,31 @@ static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
     return true;
 }
 
+// LogonUI 有两层：锁屏第一屏（壁纸+时间，点一下才进凭据页）和凭据界面。
+// 第一屏是独立窗口，仅靠 Topmost 压不住，需要显式隐藏它。
+static void HideLockScreenWindow()
+{
+    EnumWindows([](HWND h, LPARAM) -> BOOL
+    {
+        if (!IsWindowVisible(h))
+            return TRUE;
+
+        wchar_t cls[256] = {};
+        if (GetClassNameW(h, cls, 256) <= 0)
+            return TRUE;
+
+        // 已知会挡住 overlay 的锁屏层类名
+        if (_wcsicmp(cls, L"LockScreen") == 0 ||
+            _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+            _wcsicmp(cls, L"Windows.UI.Composition.DesktopWindowContentBridge") == 0)
+        {
+            Log("hiding lock screen layer class=%ls hwnd=%p", cls, h);
+            ShowWindow(h, SW_HIDE);
+        }
+        return TRUE;
+    }, 0);
+}
+
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
@@ -265,6 +290,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
 
     // LogonUI 同样是 Topmost：只靠 WS_EX_TOPMOST 创建顺序压不住它，
     // 必须显式 SetWindowPos + 抢前台，否则要用户点一下屏幕才会浮上来。
+    HideLockScreenWindow();
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
@@ -294,6 +320,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             lastRaise = nowTick;
             if (GetForegroundWindow() != hwnd)
             {
+                HideLockScreenWindow();
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 SetForegroundWindow(hwnd);
