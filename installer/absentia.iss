@@ -2,7 +2,7 @@
 ; 用法：ISCC.exe absentia.iss
 
 #define MyAppName "Absentia"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "Dynesshely"
 #define MyAppExeName "Absentia.exe"
 #define CP_CLSID "{{8E4B2A1F-3C5D-4E6A-9B7F-1D2C3A4B5E6F}"
