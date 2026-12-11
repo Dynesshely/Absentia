@@ -11,12 +11,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- NativeAOT：启动从 ~180ms 降到 ~5ms（实测），产物是单文件原生 exe -->
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+    <DebugType>none</DebugType>
+    <SelfContained>true</SelfContained>
     <!-- 和 Overlay.exe 放到同一个目录：Overlay 会按"自身目录\HidPoke.exe"查找并调用 -->
     <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\..\artifacts\cp-test\hidpoke\</BaseOutputPath>
   </PropertyGroup>
 
-  <!-- 编译后把可部署文件复制到 artifacts\cp-test\，和 Overlay.exe 放在一起 -->
-  <Target Name="CopyToArtifacts" AfterTargets="Build">
+  <!-- 编译后把可部署文件复制到 artifacts\cp-test\，和 Overlay.exe 放在一起。
+       做 R2R / NativeAOT 等发布实验时用 -p:SkipArtifactsCopy=true 跳过，避免覆盖产品产物。 -->
+  <Target Name="CopyToArtifacts" AfterTargets="Build" Condition="'$(SkipArtifactsCopy)' != 'true'">
     <ItemGroup>
       <HidPokePayload Include="$(TargetDir)HidPoke.exe" />
       <HidPokePayload Include="$(TargetDir)HidPoke.dll" />
