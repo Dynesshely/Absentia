@@ -262,6 +262,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     if (!hwnd) { Log("CreateWindowEx failed %lu", GetLastError()); return 1; }
     g_hwnd = hwnd;
     Log("window created visible=%d %dx%d", (int)IsWindowVisible(hwnd), w, h);
+
+    // LogonUI 同样是 Topmost：只靠 WS_EX_TOPMOST 创建顺序压不住它，
+    // 必须显式 SetWindowPos + 抢前台，否则要用户点一下屏幕才会浮上来。
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    BringWindowToTop(hwnd);
+    Log("raised: fg=%d", (int)(GetForegroundWindow() == hwnd));
+
     SetTimer(hwnd, 1, 1000, nullptr);
     UpdateWindow(hwnd);
 
@@ -276,6 +285,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
         RefreshState();
         InvalidateRect(hwnd, nullptr, FALSE);
         UpdateWindow(hwnd);
+
+        // LogonUI 偶尔会重新激活自己把 overlay 压下去，这里持续把窗口顶回去
+        static ULONGLONG lastRaise = 0;
+        const ULONGLONG nowTick = GetTickCount64();
+        if (nowTick - lastRaise > 800)
+        {
+            lastRaise = nowTick;
+            if (GetForegroundWindow() != hwnd)
+            {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetForegroundWindow(hwnd);
+            }
+        }
 
         const int elapsed = (int)(GetTickCount64() - start);
         if (elapsed >= shotIndex * 5000 + 1000 && shotIndex < 3)
