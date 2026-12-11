@@ -16,6 +16,8 @@ static bool g_held[256] = {};
 static const int g_escapeSeq[] = { VK_RSHIFT, VK_RSHIFT, VK_ESCAPE, VK_ESCAPE, VK_ESCAPE };
 static const int g_escapeLen = 5;
 
+static void RestoreLogonUI();
+
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
     if (nCode == HC_ACTION)
@@ -35,6 +37,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                     if (g_escapeIdx >= g_escapeLen)
                     {
                         Log("escape sequence matched, closing overlay");
+                        RestoreLogonUI();
                         g_escapeIdx = 0;
                         if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
                     }
@@ -150,9 +153,12 @@ static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
     return true;
 }
 
-// LogonUI 有两层：锁屏第一屏（壁纸+时间，点一下才进凭据页）和凭据界面。
-// 第一屏是独立窗口，仅靠 Topmost 压不住，需要显式隐藏它。
-static void HideLockScreenWindow()
+// LogonUI 把壁纸/第一屏/凭据界面全画在同一个窗口（类名 "LogonUI Logon Window"）里，
+// 没有可单独隐藏的子层。所以 overlay 显示时直接把 LogonUI 主窗口藏起来，
+// 用户按 escape 退出 overlay 时再恢复它（否则就没人能看到登录界面了）。
+static HWND g_logonUiHwnd = nullptr;
+
+static void HideLogonUI()
 {
     EnumWindows([](HWND h, LPARAM) -> BOOL
     {
@@ -163,16 +169,23 @@ static void HideLockScreenWindow()
         if (GetClassNameW(h, cls, 256) <= 0)
             return TRUE;
 
-        // 已知会挡住 overlay 的锁屏层类名
-        if (_wcsicmp(cls, L"LockScreen") == 0 ||
-            _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
-            _wcsicmp(cls, L"Windows.UI.Composition.DesktopWindowContentBridge") == 0)
+        if (_wcsicmp(cls, L"LogonUI Logon Window") == 0)
         {
-            Log("hiding lock screen layer class=%ls hwnd=%p", cls, h);
+            g_logonUiHwnd = h;
             ShowWindow(h, SW_HIDE);
+            Log("hid LogonUI hwnd=%p", h);
         }
         return TRUE;
     }, 0);
+}
+
+static void RestoreLogonUI()
+{
+    if (g_logonUiHwnd && IsWindow(g_logonUiHwnd))
+    {
+        ShowWindow(g_logonUiHwnd, SW_SHOW);
+        Log("restored LogonUI hwnd=%p", g_logonUiHwnd);
+    }
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -290,7 +303,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
 
     // LogonUI 同样是 Topmost：只靠 WS_EX_TOPMOST 创建顺序压不住它，
     // 必须显式 SetWindowPos + 抢前台，否则要用户点一下屏幕才会浮上来。
-    HideLockScreenWindow();
+    HideLogonUI();
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
@@ -320,7 +333,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             lastRaise = nowTick;
             if (GetForegroundWindow() != hwnd)
             {
-                HideLockScreenWindow();
+                HideLogonUI();
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 SetForegroundWindow(hwnd);
@@ -343,6 +356,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             if (msg.message == WM_CLOSE || msg.message == WM_QUIT)
             {
                 Log("exit requested");
+                RestoreLogonUI();
                 if (hook) UnhookWindowsHookEx(hook);
                 DestroyWindow(hwnd);
                 return 0;
