@@ -13,6 +13,7 @@
 #include <sspi.h>
 #include <wincred.h>
 #include <sddl.h>
+#include <wincodec.h>
 #include <new>
 #include <cstdio>
 #include <cstdarg>
@@ -21,7 +22,12 @@
 #include <thread>
 #include <atomic>
 
+// 磁贴图标：PNG 以 C 数组编进 DLL（TileImageData.h 由 assets/render-icons.py 生成），
+// 运行时用 WIC 解码，不依赖 Shell API、不读外部文件。
+#include "TileImageData.h"
+
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "ncrypt.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -37,13 +43,16 @@ static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
 static const wchar_t* TPM_KEY_NAME = L"AbsentiaPwd";
 static const wchar_t* PWD_FILE = L"C:\\ProgramData\\Absentia\\pwd.bin";
 
-enum FIELD_ID { FI_USERNAME = 0, FI_STATUS, FI_SUBMIT, FI_COUNT };
+// FI_TILE_IMAGE 追加在末尾：LogonUI 按字段类型把 CPFT_TILE_IMAGE 画在磁贴图标位，
+// 与它在描述符里的下标无关，所以不动已有字段的序号更安全。
+enum FIELD_ID { FI_USERNAME = 0, FI_STATUS, FI_SUBMIT, FI_TILE_IMAGE, FI_COUNT };
 
 static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR g_fieldDescriptors[FI_COUNT] =
 {
-    { FI_USERNAME, CPFT_EDIT_TEXT,     L"UserName" },
-    { FI_STATUS,   CPFT_LARGE_TEXT,    L"Status"   },
-    { FI_SUBMIT,   CPFT_SUBMIT_BUTTON, L"Submit"   },
+    { FI_USERNAME,   CPFT_EDIT_TEXT,     L"UserName"   },
+    { FI_STATUS,     CPFT_LARGE_TEXT,    L"Status"     },
+    { FI_SUBMIT,     CPFT_SUBMIT_BUTTON, L"Submit"     },
+    { FI_TILE_IMAGE, CPFT_TILE_IMAGE,    L"Tile image" },
 };
 
 static void LogLine(const char* fmt, ...)
@@ -583,11 +592,123 @@ static bool SplitAccount(PCWSTR sidString, std::wstring& domain, std::wstring& u
     return !user.empty();
 }
 
+// ---------------------------------------------------------------- tile image
+// 锁屏磁贴图标（CPFT_TILE_IMAGE）：PNG 字节数组 -> WIC 解码 -> 32bpp PBGRA 的
+// HBITMAP。LogonUI 用 AlphaBlend 绘制磁贴图标，所以必须是预乘 alpha，
+// 否则线条边缘会出现黑边/白边。
+static UINT TilePngTargetSize()
+{
+    // 高 DPI 用 48px 档，否则 32px 档。GetDpiForSystem 走 GetProcAddress，
+    // 避免在不支持的 Windows 版本上因导入表缺失而加载失败。
+    typedef UINT (WINAPI* GetDpiForSystemFn)();
+    static GetDpiForSystemFn getDpi = reinterpret_cast<GetDpiForSystemFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+
+    UINT dpi = 0;
+    if (getDpi)
+        dpi = getDpi();
+    else
+    {
+        HDC dc = GetDC(nullptr);
+        if (dc)
+        {
+            dpi = (UINT)GetDeviceCaps(dc, LOGPIXELSX);
+            ReleaseDC(nullptr, dc);
+        }
+    }
+    if (dpi == 0) dpi = 96;
+    return dpi >= 144 ? 48 : 32;
+}
+
+static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
+{
+    if (!data || size == 0) return nullptr;
+
+    // LogonUI 本身是 STA 且已初始化 COM；这里做防御性初始化，失败不算致命
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = (hrInit == S_OK || hrInit == S_FALSE);
+
+    IWICImagingFactory* factory = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* converter = nullptr;
+    HBITMAP result = nullptr;
+
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
+    if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(const_cast<BYTE*>(data), size);
+    if (SUCCEEDED(hr))
+        hr = factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+    if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
+    if (SUCCEEDED(hr))
+        hr = converter->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+            nullptr, 0.0, WICBitmapPaletteTypeMedianCut);
+
+    if (SUCCEEDED(hr))
+    {
+        UINT w = 0, h = 0;
+        if (SUCCEEDED(converter->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 256 && h <= 256)
+        {
+            BITMAPINFO bmi = {};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = (LONG)w;
+            bmi.bmiHeader.biHeight = -(LONG)h;   // top-down，与 WIC 的行序一致，省一次翻转
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            void* bits = nullptr;
+            result = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (result && bits)
+            {
+                hr = converter->CopyPixels(nullptr, w * 4, w * h * 4, static_cast<BYTE*>(bits));
+                if (FAILED(hr))
+                {
+                    DeleteObject(result);
+                    result = nullptr;
+                }
+            }
+            else if (result)
+            {
+                DeleteObject(result);
+                result = nullptr;
+            }
+        }
+        else
+        {
+            hr = E_FAIL;
+        }
+    }
+
+    if (converter) converter->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (stream) stream->Release();
+    if (factory) factory->Release();
+    if (needUninit) CoUninitialize();
+
+    LogLine("tile image decode hr=0x%08X hbmp=%p size=%u", (unsigned)hr, (void*)result, (unsigned)size);
+    return result;
+}
+
 // ------------------------------------------------------------------ Credential
 class CCredential : public ICredentialProviderCredential2
 {
 public:
-    CCredential() : _cRef(1), _pcpce(nullptr), _unlock(false) {}
+    CCredential() : _cRef(1), _pcpce(nullptr), _unlock(false), _hTileBmp(nullptr), _tileBmpTried(false) {}
+
+    ~CCredential()
+    {
+        // 磁贴图标位图归本对象所有（LogonUI 只借用、不负责释放），随对象销毁
+        if (_hTileBmp)
+        {
+            DeleteObject(_hTileBmp);
+            _hTileBmp = nullptr;
+        }
+    }
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
@@ -645,6 +766,9 @@ public:
         {
         case FI_SUBMIT: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
         case FI_STATUS: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
+        // 图标必须在「未选中磁贴」上也可见，否则锁屏上仍是一块空白磁贴，
+        // 所以用 CPFS_DISPLAY_IN_BOTH 而不是 IN_SELECTED_TILE。
+        case FI_TILE_IMAGE: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
         default:        *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
         }
         return S_OK;
@@ -668,10 +792,26 @@ public:
         }
     }
 
-    IFACEMETHODIMP GetBitmapValue(DWORD, HBITMAP* phbmp) override
+    IFACEMETHODIMP GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp) override
     {
-        if (phbmp) *phbmp = nullptr;
-        return E_NOTIMPL;
+        if (!phbmp) return E_INVALIDARG;
+        *phbmp = nullptr;
+        if (dwFieldID != FI_TILE_IMAGE) return E_INVALIDARG;
+
+        // 懒创建 + 缓存：LogonUI 在一次磁贴生命周期里可能反复调这里，
+        // 每次都新建位图既泄漏又闪烁。
+        if (!_hTileBmp && !_tileBmpTried)
+        {
+            _tileBmpTried = true;
+            const UINT pngSize = TilePngTargetSize();
+            _hTileBmp = (pngSize == 48)
+                ? DecodePngToBitmap(kTilePng48, (DWORD)sizeof(kTilePng48))
+                : DecodePngToBitmap(kTilePng32, (DWORD)sizeof(kTilePng32));
+            LogLine("GetBitmapValue tile png=%u hbmp=%p", pngSize, (void*)_hTileBmp);
+        }
+
+        *phbmp = _hTileBmp;
+        return _hTileBmp ? S_OK : E_FAIL;
     }
 
     IFACEMETHODIMP GetCheckboxValue(DWORD, BOOL* pbChecked, PWSTR* ppszLabel) override
@@ -770,6 +910,8 @@ private:
     ICredentialProviderCredentialEvents* _pcpce;
     std::wstring _userSid;
     bool _unlock;
+    HBITMAP _hTileBmp;      // 懒创建的磁贴图标，析构时 DeleteObject
+    bool _tileBmpTried;     // 解码失败后不再重试，避免每次调用都撞 WIC
 };
 
 // ------------------------------------------------------------------- Provider

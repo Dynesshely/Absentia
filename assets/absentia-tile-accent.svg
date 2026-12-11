@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Absentia · 锁屏磁贴图标「人脸 + 锁」
+     坐标系：32x32（100% DPI 基准），线宽 1.8 单位 ≈ Win11 系统图标在 32px 下的 1.5~2px
+     单色 #5AA0FF + 透明背景，由 LogonUI 按系统主题着色；语义：一张脸 + 一把锁 = 人脸解锁 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <g transform="translate(-0.9,-0.1)" stroke="#5AA0FF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 头部轮廓：正椭圆，略高于宽，避免看成"球" -->
+    <ellipse cx="12.2" cy="11.7" rx="7.2" ry="8.1"/>
+    <!-- 嘴：一条浅弧，让轮廓一眼读作"脸"而不是"圆" -->
+    <path d="M9.6 13.7Q12.2 15.9 14.8 13.7"/>
+    <!-- 锁梁：半圆弧 + 两条直腿 -->
+    <path d="M20.3 20.6V18.4A3 3 0 0 1 26.3 18.4V20.6"/>
+    <!-- 锁体：圆角矩形 -->
+    <rect x="17.5" y="20.6" width="11.6" height="8.2" rx="2.3"/>
+  </g>
+  <!-- 眼睛：实心小圆点，32px 下仍可辨 -->
+  <g transform="translate(-0.9,-0.1)" fill="#5AA0FF">
+    <circle cx="9.3" cy="11.4" r="1.15"/>
+    <circle cx="15.1" cy="11.4" r="1.15"/>
+  </g>
+</svg>
