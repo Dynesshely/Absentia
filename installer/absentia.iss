@@ -30,6 +30,12 @@ DisableWelcomePage=no
 
 [Tasks]
 Name: "autostart"; Description: "开机自动启动 Absentia"; GroupDescription: "启动选项:"
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标:"
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "在场检测 · 缺席锁屏"
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Files]
 Source: "..\\artifacts\\publish\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -87,26 +93,6 @@ begin
   Sleep(2000);
 
   Result := '';
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  ExePath: String;
-begin
-  if CurStep = ssPostInstall then
-  begin
-    ExePath := ExpandConstant('{app}\cp\SupervisorSvc.exe');
-    Log('Creating scheduled task for: ' + ExePath);
-
-    // 改用 PowerShell 跑 fix-supervisor-task.ps1：
-    // 这个脚本已被用户手动验证过能成功创建任务，比在 Inno 里直接 Exec schtasks 可靠得多。
-    if not Exec('powershell.exe',
-      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\cp\fix-supervisor-task.ps1') + '"',
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      Log('fix-supervisor-task launch failed, code=' + IntToStr(ResultCode))
-    else
-      Log('fix-supervisor-task exit=' + IntToStr(ResultCode));
-  end;
 end;
 
 function InitializeUninstall(): Boolean;
