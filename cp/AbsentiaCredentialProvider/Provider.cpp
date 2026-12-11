@@ -57,6 +57,12 @@ static void LogLine(const char* fmt, ...)
 }
 
 // ---------------------------------------------------------------- supervisor
+static bool HasSealedPassword()
+{
+    const DWORD attr = GetFileAttributesW(L"C:\\ProgramData\\Absentia\\pwd.bin");
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static std::string QuerySupervisorState()
 {
     HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -620,7 +626,11 @@ public:
 
     IFACEMETHODIMP SetSelected(BOOL* pbAutoLogon) override
     {
-        if (pbAutoLogon) *pbAutoLogon = TRUE;
+        // 关键：只有「主人在场」且「确实封装过密码」时才自动提交。
+        // 否则锁屏界面会被我们的磁贴独占，用户连密码/PIN 都输不了。
+        const bool canAuto = HasSealedPassword() && QuerySupervisorState() == "present";
+        if (pbAutoLogon) *pbAutoLogon = canAuto ? TRUE : FALSE;
+        LogLine("SetSelected autoLogon=%d (sealed=%d)", (int)canAuto, (int)HasSealedPassword());
         return S_OK;
     }
 
@@ -847,7 +857,13 @@ public:
         LogLine("GetCredentialCount called");
         *pdwCount = 1;
         *pdwDefault = 0;
-        *pbAutoLogonWithDefault = TRUE;
+
+        // 只在「已封装密码 + 主人在场」时把自己设为默认并自动提交。
+        // 其他情况（没配密码 / 人不在）必须把默认磁贴让给系统密码/PIN，
+        // 否则锁屏界面会被我们独占到无法用密码登录。
+        const bool autoLogon = HasSealedPassword() && QuerySupervisorState() == "present";
+        *pbAutoLogonWithDefault = autoLogon ? TRUE : FALSE;
+        LogLine("GetCredentialCount autoLogonWithDefault=%d", (int)autoLogon);
         return S_OK;
     }
 
