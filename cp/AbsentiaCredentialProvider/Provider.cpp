@@ -49,8 +49,14 @@ enum FIELD_ID { FI_USERNAME = 0, FI_STATUS, FI_SUBMIT, FI_TILE_IMAGE, FI_COUNT }
 
 static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR g_fieldDescriptors[FI_COUNT] =
 {
-    { FI_USERNAME,   CPFT_EDIT_TEXT,     L"UserName"   },
-    { FI_STATUS,     CPFT_LARGE_TEXT,    L"Status"     },
+    // 字段类型决定 LogonUI 的排版：
+    //   LARGE_TEXT 是磁贴主标题，与右侧 CPFT_SUBMIT_BUTTON 同为垂直居中 ->
+    //     两者才会落在同一条水平线上；
+    //   EDIT_TEXT 会渲染成可输入的编辑框（位置固定在标题上方），
+    //     和按钮必然错位 —— 而且我们本来就不允许编辑（SetStringValue 是 E_NOTIMPL），
+    //     留着输入框只会让用户点进去发现打不了字。所以改成两个只读文本。
+    { FI_USERNAME,   CPFT_LARGE_TEXT,    L"UserName"   },
+    { FI_STATUS,     CPFT_SMALL_TEXT,    L"Status"     },
     { FI_SUBMIT,     CPFT_SUBMIT_BUTTON, L"Submit"     },
     { FI_TILE_IMAGE, CPFT_TILE_IMAGE,    L"Tile image" },
 };
@@ -654,7 +660,10 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
     if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
     if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
     if (SUCCEEDED(hr))
-        hr = converter->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+        // 解成「非预乘」BGRA：PNG 里 alpha=0 的像素带着磁贴底色 #1A1E24，
+        // 预乘转换会把它们乘成 0（又变回黑块），所以这里必须走非预乘，
+        // 再在下面手工预乘、并特意跳过 alpha==0 的像素。
+        hr = converter->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
             nullptr, 0.0, WICBitmapPaletteTypeMedianCut);
 
     if (SUCCEEDED(hr))
@@ -683,18 +692,28 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
                 }
                 else
                 {
-                    // 自检 alpha：0..255 才是带透明的位图；若全是 255 说明透明信息在
-                    // 某一步丢了，锁屏上会渲染成实心方块（黑底/白底）。日志在
-                    // ProgramData\Absentia\cp.log 里可查。
+                    // WIC 给的是非预乘 BGRA，这里手工转预乘：
+                    //   alpha > 0  -> rgb *= a / 255（AlphaBlend 要求预乘）
+                    //   alpha == 0 -> 原样保留 PNG 带来的磁贴底色 (26,30,36)，
+                    //                LogonUI 走 SRCCOPY 时靠它避免黑方块
+                    BYTE* px = static_cast<BYTE*>(bits);
                     BYTE minA = 255, maxA = 0;
-                    const BYTE* p = static_cast<const BYTE*>(bits);
                     for (UINT i = 0; i < w * h; ++i)
                     {
-                        const BYTE a = p[i * 4 + 3];
+                        BYTE* p = px + i * 4;
+                        const BYTE a = p[3];
                         if (a < minA) minA = a;
                         if (a > maxA) maxA = a;
+                        if (a == 0) continue;
+                        p[0] = (BYTE)((p[0] * a + 127) / 255);
+                        p[1] = (BYTE)((p[1] * a + 127) / 255);
+                        p[2] = (BYTE)((p[2] * a + 127) / 255);
                     }
-                    LogLine("tile image %ux%u alpha=[%u,%u]", w, h, (unsigned)minA, (unsigned)maxA);
+                    // 顺便把透明区实际颜色也记下来，真机排查看日志就知道底色对不对
+                    const BYTE* c = px;
+                    LogLine("tile image %ux%u alpha=[%u,%u] transparentRGB=(%u,%u,%u)",
+                        w, h, (unsigned)minA, (unsigned)maxA,
+                        (unsigned)c[2], (unsigned)c[1], (unsigned)c[0]);
                 }
             }
             else if (result)
@@ -790,8 +809,11 @@ public:
         *pcpfis = CPFIS_NONE;
         switch (dwFieldID)
         {
+        // 主标题：未选中磁贴（tile view）上也要显示，否则只有图标没有名字
+        case FI_USERNAME: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
+        // 副标题：只在展开后的详细视图里显示，避免 tile view 一行挤两个字
+        case FI_STATUS: *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
         case FI_SUBMIT: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
-        case FI_STATUS: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
         // 图标必须在「未选中磁贴」上也可见，否则锁屏上仍是一块空白磁贴，
         // 所以用 CPFS_DISPLAY_IN_BOTH 而不是 IN_SELECTED_TILE。
         case FI_TILE_IMAGE: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;

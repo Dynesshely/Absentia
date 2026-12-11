@@ -51,6 +51,38 @@ def render(svg_path, out_path, size):
     subprocess.run(cmd, check=True, capture_output=True)
 
 
+# ---------------------------------------------------------------------------
+# 透明像素的 RGB 底色
+#
+# LogonUI 画 CPFT_TILE_IMAGE 走的是 SRCCOPY（真机日志已确认：alpha 通道完好，
+# 但位图被原样拷贝），所以 alpha=0 的像素会连同 RGB 一起贴到屏幕上。
+# 如果透明像素的 RGB 是 0，锁屏上就是一个黑色方块。
+#
+# 因此把 alpha=0 的像素 RGB 统一刷成磁贴底色 #1A1E24 (26,30,36)：
+#   - SRCCOPY 路径：显示为深灰底，不再是黑块
+#   - AlphaBlend 路径：alpha 仍然是 0，但预乘混合会把它算成 "Src.RGB + Dst"，
+#     会略微提亮背景（这是预乘语义的固有限制，无法同时完美兼容两条路径）
+# ---------------------------------------------------------------------------
+TRANSPARENT_RGB = (26, 30, 36)
+
+
+def flatten_transparent(path, bg=TRANSPARENT_RGB):
+    """把 alpha==0 的像素 RGB 设为磁贴底色，alpha 保持 0。"""
+    img = Image.open(path).convert("RGBA")
+    px = img.load()
+    w, h = img.size
+    changed = 0
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a == 0 and (r, g, b) != bg:
+                px[x, y] = (bg[0], bg[1], bg[2], 0)
+                changed += 1
+    if changed:
+        img.save(path)
+    return changed
+
+
 def render_set(svg_name, prefix, sizes, flat=False):
     svg_path = os.path.join(ASSETS, svg_name)
     result = {}
@@ -58,6 +90,7 @@ def render_set(svg_name, prefix, sizes, flat=False):
         name = (prefix + ".png") if flat else ("%s-%d.png" % (prefix, s))
         out = os.path.join(ASSETS, name)
         render(svg_path, out, s)
+        flatten_transparent(out)
         result[s] = out
     return result
 
@@ -148,28 +181,63 @@ def verify(path, size=None):
           % (os.path.basename(path), img.size[0], img.size[1], os.path.getsize(path), covered))
 
 
+def _srccopy_view(im, bg):
+    """模拟 LogonUI 的 SRCCOPY 绘制：alpha 被忽略，位图的 RGB 原样贴上去。
+
+    CP 端解码后的位图里，alpha==0 的像素 RGB 已被填成磁贴底色，
+    其余像素是预乘后的值；这里按同样规则还原，放大后重采样会破坏透明区
+    RGB（Pillow 会把 alpha=0 的 RGB 清零），所以每个像素都重算一遍。
+    """
+    img = im.copy()
+    px = img.load()
+    w, h = img.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a == 0:
+                px[x, y] = (bg[0], bg[1], bg[2], 255)
+            elif a == 255:
+                px[x, y] = (r, g, b, 255)
+            else:
+                px[x, y] = ((r * a + 127) // 255, (g * a + 127) // 255, (b * a + 127) // 255, 255)
+    return img
+
+
 def build_preview(mono, prefix):
-    """深色底总览图：1x 实际尺寸（上排）+ 2x 放大（下排）。"""
-    bg = (26, 26, 28, 255)
-    canvas = Image.new("RGBA", (640, 320), bg)
+    """三联预览：
+    上   深色底 + AlphaBlend 合成  -> 透明路径下锁屏应看到的样子
+    中   深色底 + SRCCOPY 直贴    -> 当前真机实际走的样子（透明区=#1A1E24）
+    下   浅色底 + SRCCOPY 直贴    -> 极端情况：壁纸很亮时能不能看
+    """
+    W = 660
+    canvas = Image.new("RGBA", (W, 430), (26, 26, 28, 255))
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(canvas)
 
-    # 上排：1x 实际尺寸，模拟锁屏/资源管理器里的真实观感
-    x = 20
-    for s in (16, 24, 32, 48, 64):
-        im = Image.open(mono[s]).convert("RGBA")
-        canvas.alpha_composite(im, (x, 32))
-        x += s + 14
+    def strip(y, bg_color, mode, label):
+        pad = Image.new("RGBA", (W, 96), bg_color + (255,))
+        x = 20
+        for s in (16, 24, 32, 48, 64):
+            im = Image.open(mono[s]).convert("RGBA")
+            pad.alpha_composite(im if mode == "blend" else _srccopy_view(im, bg_color), (x, 22))
+            x += s + 14
+        # 右侧 2x 放大
+        im48 = Image.open(mono[48]).convert("RGBA").resize((96, 96), Image.LANCZOS)
+        im96 = Image.open(mono[96]).convert("RGBA").resize((96, 96), Image.LANCZOS)
+        for i, im in enumerate((im48, im96)):
+            pad.alpha_composite(im if mode == "blend" else _srccopy_view(im, bg_color),
+                                (330 + i * 110, 0))
+        canvas.alpha_composite(pad, (0, y))
+        d.text((20, y + 4), label, fill=(150, 200, 255, 255))
 
-    # 下排：2x 放大，看线条与圆角的细节
-    for i, s in enumerate((48, 96)):
-        im = Image.open(mono[s]).convert("RGBA")
-        big = im.resize((s * 2, s * 2), Image.LANCZOS)
-        canvas.alpha_composite(big, (20 + i * 200, 110))
+    strip(18, (26, 30, 36), "blend", "A  AlphaBlend 路径（透明区完全透明，理想情况）")
+    strip(140, (26, 30, 36), "srccopy", "B  SRCCOPY 路径（真机现状：透明区显 #1A1E24）")
+    strip(262, (208, 208, 214), "srccopy", "C  SRCCOPY + 浅色底（最坏情况参考）")
 
     out = os.path.join(ASSETS, prefix + "-preview.png")
     canvas.save(out)
-    print("  OK %-28s %dx%d %6dB" % (prefix + "-preview.png", canvas.size[0], canvas.size[1],
-                                      os.path.getsize(out)))
+    print("  OK %-28s %dx%d %6dB（AlphaBlend / SRCCOPY / 浅底 三联）"
+          % (prefix + "-preview.png", canvas.size[0], canvas.size[1], os.path.getsize(out)))
 
 
 def main():

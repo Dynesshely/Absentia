@@ -17,7 +17,10 @@ internal static class SupervisorClient
         var wire = state switch
         {
             PresenceState.Present => "present",
+            // 系统已锁屏：对 supervisor 来说等价于「人不在」，绝不能报 unknown，
+            // 否则 overlay 会显示「未连接」、CP 也永远等不到 present。
             PresenceState.Absent => "absent",
+            PresenceState.SafeLocked => "absent",
             _ => "unknown",
         };
 

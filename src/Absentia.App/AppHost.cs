@@ -140,6 +140,11 @@ public sealed class AppHost : IDisposable, ISettingsApplier
 
         var idle = InputIdleSeconds();
         _lastSimilarity = obs.Similarity;
+
+        // 系统锁屏期间状态机停在 SafeLocked，不会自己回到 Present。
+        // 但 CP 需要 present 才会自动解锁，所以这里在识别到主人时直接上报。
+        if (_state.State == PresenceState.SafeLocked && obs.HasFace && obs.IsOwner)
+            SupervisorClient.Report(PresenceState.Present, obs.Similarity);
         _state.Update(new FaceObservation(obs.HasFace, obs.IsOwner, obs.Similarity, obs.FaceCount), idle, now);
     }
 
