@@ -39,6 +39,7 @@ Source: "..\\artifacts\\cp-test\\Overlay.exe"; DestDir: "{app}\\cp"; Flags: igno
 Source: "..\\artifacts\\cp-test\\SupervisorSvc.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\artifacts\\cp-test\\TpmSeal.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\tools\\setup-unlock-password.ps1"; DestDir: "{app}\\cp"; Flags: ignoreversion
+Source: "..\\tools\\fix-supervisor-task.ps1"; DestDir: "{app}\\cp"; Flags: ignoreversion
 
 [Registry]
 ; Credential Provider 注册（64 位视图由 ArchitecturesInstallIn64BitMode 保证）
@@ -47,14 +48,14 @@ Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; Val
 Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 
 [Run]
-; 状态中枢：开机以 SYSTEM 启动
-Filename: "schtasks.exe"; Parameters: "/create /tn {#TaskName} /tr ""{app}\\cp\\SupervisorSvc.exe"" /sc onstart /ru SYSTEM /rl HIGHEST /f"; Flags: runhidden waituntilterminated
-Filename: "schtasks.exe"; Parameters: "/run /tn {#TaskName}"; Flags: runhidden waituntilterminated
-Filename: "{app}\\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; 以 Windows 服务方式注册并启动状态中枢（sc.exe 走 SCM，比 schtasks 可靠）
+Filename: "{sys}\sc.exe"; Parameters: "create {#TaskName} binPath= ""{app}\cp\SupervisorSvc.exe"" start= auto obj= LocalSystem DisplayName= ""Absentia Supervisor"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\sc.exe"; Parameters: "start {#TaskName}"; Flags: runhidden waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "schtasks.exe"; Parameters: "/end /tn {#TaskName}"; Flags: runhidden
-Filename: "schtasks.exe"; Parameters: "/delete /tn {#TaskName} /f"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "stop {#TaskName}"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "delete {#TaskName}"; Flags: runhidden
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
@@ -62,6 +63,23 @@ Type: filesandordirs; Name: "{app}"
 [Code]
 var
   ResultCode: Integer;
+
+// 安装器以管理员运行，必须在复制文件前结束旧实例，
+// 否则 SupervisorSvc.exe（SYSTEM 进程）被占用会报 DeleteFile failed; code 5。
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  // 清掉历史版本用 schtasks 建的同名任务，以及可能残留的服务注册
+  Exec('schtasks.exe', '/delete /tn {#TaskName} /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('sc.exe', 'stop {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('sc.exe', 'delete {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM {#MyAppExeName} /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM Overlay.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM Supervisor.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('sc.exe', 'stop {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM SupervisorSvc.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
+  Result := '';
+end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -72,17 +90,14 @@ begin
     ExePath := ExpandConstant('{app}\cp\SupervisorSvc.exe');
     Log('Creating scheduled task for: ' + ExePath);
 
-    if not Exec('schtasks.exe',
-      '/create /tn {#TaskName} /tr "' + ExePath + '" /sc onstart /ru SYSTEM /rl HIGHEST /f',
+    // 改用 PowerShell 跑 fix-supervisor-task.ps1：
+    // 这个脚本已被用户手动验证过能成功创建任务，比在 Inno 里直接 Exec schtasks 可靠得多。
+    if not Exec('powershell.exe',
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\cp\fix-supervisor-task.ps1') + '"',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      Log('schtasks create failed to launch, code=' + IntToStr(ResultCode))
+      Log('fix-supervisor-task launch failed, code=' + IntToStr(ResultCode))
     else
-      Log('schtasks create exit=' + IntToStr(ResultCode));
-
-    if not Exec('schtasks.exe', '/run /tn {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      Log('schtasks run failed to launch')
-    else
-      Log('schtasks run exit=' + IntToStr(ResultCode));
+      Log('fix-supervisor-task exit=' + IntToStr(ResultCode));
   end;
 end;
 

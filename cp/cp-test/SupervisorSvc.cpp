@@ -257,11 +257,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
+static SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
+static SERVICE_STATUS g_status = {};
+static volatile bool g_stopRequested = false;
+
+static DWORD WINAPI RunServiceBody(LPVOID)
 {
     InitializeCriticalSection(&g.cs);
-    Log("supervisor service start");
+    Log("supervisor service body start");
 
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
@@ -282,13 +287,86 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     if (watchThread) CloseHandle(watchThread);
 
     MSG msg = {};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    while (!g_stopRequested)
     {
+        const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
+        if (got <= 0) break;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     WTSUnRegisterSessionNotification(g_hwnd);
-    Log("supervisor service stop");
+    Log("supervisor service body stop");
+    return 0;
+}
+
+static void WINAPI ServiceCtrlHandler(DWORD ctrl)
+{
+    switch (ctrl)
+    {
+    case SERVICE_CONTROL_STOP:
+    case SERVICE_CONTROL_SHUTDOWN:
+        Log("service stop requested (ctrl=%lu)", (unsigned long)ctrl);
+        g_status.dwCurrentState = SERVICE_STOP_PENDING;
+        SetServiceStatus(g_statusHandle, &g_status);
+        g_stopRequested = true;
+        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+        break;
+    case SERVICE_CONTROL_INTERROGATE:
+        SetServiceStatus(g_statusHandle, &g_status);
+        break;
+    default:
+        SetServiceStatus(g_statusHandle, &g_status);
+        break;
+    }
+}
+
+static void WINAPI ServiceMain(DWORD, LPWSTR*)
+{
+    g_statusHandle = RegisterServiceCtrlHandlerW(L"AbsentiaSupervisor", ServiceCtrlHandler);
+    if (!g_statusHandle)
+    {
+        Log("RegisterServiceCtrlHandler failed %lu", GetLastError());
+        return;
+    }
+
+    g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    g_status.dwCurrentState = SERVICE_START_PENDING;
+    g_status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
+    g_status.dwWin32ExitCode = NO_ERROR;
+    SetServiceStatus(g_statusHandle, &g_status);
+
+    HANDLE body = CreateThread(nullptr, 0, RunServiceBody, nullptr, 0, nullptr);
+    if (body) CloseHandle(body);
+
+    g_status.dwCurrentState = SERVICE_RUNNING;
+    SetServiceStatus(g_statusHandle, &g_status);
+
+    // 等待主体线程结束（stop 时 g_stopRequested 置位）
+    while (!g_stopRequested)
+        Sleep(200);
+
+    g_status.dwCurrentState = SERVICE_STOPPED;
+    SetServiceStatus(g_statusHandle, &g_status);
+    Log("service stopped");
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
+{
+    // 优先按 Windows 服务启动（sc create / SCM）
+    SERVICE_TABLE_ENTRYW table[] =
+    {
+        { const_cast<LPWSTR>(L"AbsentiaSupervisor"), (LPSERVICE_MAIN_FUNCTIONW)ServiceMain },
+        { nullptr, nullptr }
+    };
+
+    if (!StartServiceCtrlDispatcherW(table))
+    {
+        // 不是由 SCM 启动（手动运行 / 调试）：直接跑主体
+        Log("not started by SCM (err=%lu), running standalone", GetLastError());
+        HANDLE body = CreateThread(nullptr, 0, RunServiceBody, nullptr, 0, nullptr);
+        if (body) CloseHandle(body);
+        while (!g_stopRequested) Sleep(300);
+    }
     return 0;
 }
