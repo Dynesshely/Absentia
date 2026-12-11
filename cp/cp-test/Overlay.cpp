@@ -17,6 +17,186 @@ static const int g_escapeSeq[] = { VK_RSHIFT, VK_RSHIFT, VK_ESCAPE, VK_ESCAPE, V
 static const int g_escapeLen = 5;
 
 static void RestoreLogonUI();
+static void ForceForeground(HWND hwnd);
+
+// ---- HidPoke（HIDMaestro 虚拟鼠标）-------------------------------------------------
+// 安全桌面上，用户真实交互之前的 SendInput 会被系统丢弃（UIPI + 安全桌面门控）。
+// HIDMaestro 的虚拟鼠标是真正的 HID 设备，注入走的是硬件输入栈，不受这条门控约束。
+// HidPoke.exe 是同目录下的独立小工具：HidPoke.exe click -> 移光标到屏幕中心并左键单击。
+static bool FindHidPoke(std::wstring& outPath)
+{
+    wchar_t self[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH))
+        return false;
+
+    std::wstring dir(self);
+    const size_t slash = dir.find_last_of(L'\\');
+    if (slash == std::wstring::npos)
+        return false;
+    dir.resize(slash + 1);
+
+    const std::wstring candidates[] = {
+        dir + L"HidPoke.exe",
+        L"C:\\ProgramData\\Absentia\\HidPoke.exe",
+        dir + L"..\\HidPoke\\HidPoke.exe",
+    };
+
+    for (const auto& c : candidates)
+    {
+        const DWORD attr = GetFileAttributesW(c.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            outPath = c;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool PokeWithHidPoke(int timeoutMs)
+{
+    std::wstring exe;
+    if (!FindHidPoke(exe))
+    {
+        Log("HidPoke: not found, fallback to SendInput");
+        return false;
+    }
+
+    std::wstring cmd = L"\"" + exe + L"\" click";
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    {
+        Log("HidPoke: CreateProcess failed %lu", GetLastError());
+        return false;
+    }
+
+    const DWORD wait = WaitForSingleObject(pi.hProcess, (DWORD)timeoutMs);
+    DWORD code = (DWORD)-1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    Log("HidPoke: exe=%ls wait=%lu exit=%lu", exe.c_str(), wait, code);
+    return wait == WAIT_OBJECT_0 && code == 0;
+}
+
+// 用户明确授权：用一次点击让 LogonUI 从「锁屏第一屏」切到凭据界面。
+// 实测点一下之后 overlay 就能稳定显示，所以这里把它自动化。
+// 优先走 HidPoke（虚拟 HID 鼠标，内核输入栈级别），不可用时回退 SendInput。
+static void PokeLogonUI()
+{
+    // 刚锁屏那一瞬间 LogonUI 可能还没建出窗口，直接回退 SendInput 会因为
+    // 安全桌面的输入门控而无效，还会让我们提前显示、造成"闪一下 overlay"。
+    // 所以先等 LogonUI 出现（最多 6 秒）。
+    HWND logonUi = nullptr;
+    for (int i = 0; i < 60; ++i)
+    {
+        logonUi = FindWindowW(L"LogonUI Logon Window", nullptr);
+        if (logonUi) break;
+        Sleep(100);
+    }
+
+    if (!logonUi)
+    {
+        Log("PokeLogonUI: LogonUI never appeared");
+        return;
+    }
+
+    Log("PokeLogonUI: LogonUI ready hwnd=%p, sending click", logonUi);
+
+    if (PokeWithHidPoke(15000))
+    {
+        Log("PokeLogonUI: virtual HID click sent via HidPoke");
+        return;
+    }
+
+    // 驱动不可用时才回退（结果可能无效，但至少保留原行为）
+    Log("PokeLogonUI: HidPoke unavailable, fallback to SendInput");
+    SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
+    INPUT down = {};
+    down.type = INPUT_MOUSE;
+    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    SendInput(1, &down, sizeof(INPUT));
+    Sleep(60);
+    INPUT up = {};
+    up.type = INPUT_MOUSE;
+    up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    SendInput(1, &up, sizeof(INPUT));
+}
+
+// 独立桌面：overlay 跑在这里，LogonUI 在 Winlogon 桌面上完全不可见，
+// 也就不存在「它抢焦点」的问题。
+static HDESK g_winlogonDesk = nullptr;
+static HDESK g_lockDesk = nullptr;
+
+static bool EnterLockDesktop()
+{
+    g_winlogonDesk = GetThreadDesktop(GetCurrentThreadId());
+
+    g_lockDesk = CreateDesktopW(L"AbsentiaLock", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    if (!g_lockDesk)
+    {
+        Log("CreateDesktop failed %lu", GetLastError());
+        return false;
+    }
+
+    if (!SetThreadDesktop(g_lockDesk))
+    {
+        Log("SetThreadDesktop failed %lu", GetLastError());
+        return false;
+    }
+
+    if (!SwitchDesktop(g_lockDesk))
+    {
+        Log("SwitchDesktop failed %lu", GetLastError());
+        return false;
+    }
+
+    Log("entered lock desktop");
+    return true;
+}
+
+static void LeaveLockDesktop()
+{
+    if (g_winlogonDesk)
+    {
+        SwitchDesktop(g_winlogonDesk);
+        SetThreadDesktop(g_winlogonDesk);
+        Log("left lock desktop");
+    }
+}
+
+// 单纯 SetForegroundWindow 会被系统拒绝（前台锁定）。
+// AttachThreadInput 把我们的输入队列挂到前台线程上，之后抢前台才会生效。
+static void ForceForeground(HWND hwnd)
+{
+    if (!hwnd) return;
+    if (GetForegroundWindow() == hwnd) return;
+
+    const DWORD fgThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const DWORD myThread = GetCurrentThreadId();
+
+    if (fgThread != 0 && fgThread != myThread)
+    {
+        AttachThreadInput(myThread, fgThread, TRUE);
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+        SetFocus(hwnd);
+        AttachThreadInput(myThread, fgThread, FALSE);
+    }
+    else
+    {
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+        SetFocus(hwnd);
+    }
+    Log("force foreground: fg=%d", (int)(GetForegroundWindow() == hwnd));
+}
 
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
@@ -160,8 +340,13 @@ static HWND g_logonUiHwnd = nullptr;
 
 static void HideLogonUI()
 {
-    EnumWindows([](HWND h, LPARAM) -> BOOL
+    // 注意：不能 ShowWindow(SW_HIDE)——系统会立刻把它重新显示出来。
+    // 正确做法是把它压到 overlay 之后（z-order 更低），这样既不会触发系统重建，
+    // overlay 也稳定在上面。
+    EnumWindows([](HWND h, LPARAM lParam) -> BOOL
     {
+        const HWND overlay = (HWND)lParam;
+
         if (!IsWindowVisible(h))
             return TRUE;
 
@@ -172,11 +357,12 @@ static void HideLogonUI()
         if (_wcsicmp(cls, L"LogonUI Logon Window") == 0)
         {
             g_logonUiHwnd = h;
-            ShowWindow(h, SW_HIDE);
-            Log("hid LogonUI hwnd=%p", h);
+            SetWindowPos(h, overlay, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            Log("pushed LogonUI below overlay hwnd=%p", h);
         }
         return TRUE;
-    }, 0);
+    }, (LPARAM)g_hwnd);
 }
 
 static void RestoreLogonUI()
@@ -279,6 +465,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
 {
     Log("overlay demo start");
+    // 注意：Winlogon 是安全桌面，SwitchDesktop 会被系统拒绝（183），
+    // 所以 overlay 必须留在 Winlogon 桌面上，靠抢前台与 z-order 对抗 LogonUI。
+    const bool onLockDesktop = false;
     HDESK desk = GetThreadDesktop(GetCurrentThreadId());
     wchar_t deskName[256] = {};
     DWORD needed = 0;
@@ -296,19 +485,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     const int h = GetSystemMetrics(SM_CYSCREEN);
     HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         L"AbsentiaOverlayDemo", L"Absentia",
-        WS_POPUP | WS_VISIBLE, 0, 0, w, h, nullptr, nullptr, hInst, nullptr);
+        WS_POPUP, 0, 0, w, h, nullptr, nullptr, hInst, nullptr);
     if (!hwnd) { Log("CreateWindowEx failed %lu", GetLastError()); return 1; }
     g_hwnd = hwnd;
     Log("window created visible=%d %dx%d", (int)IsWindowVisible(hwnd), w, h);
 
     // LogonUI 同样是 Topmost：只靠 WS_EX_TOPMOST 创建顺序压不住它，
     // 必须显式 SetWindowPos + 抢前台，否则要用户点一下屏幕才会浮上来。
+    PokeLogonUI();
     HideLogonUI();
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
     ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    BringWindowToTop(hwnd);
-    Log("raised: fg=%d", (int)(GetForegroundWindow() == hwnd));
+    ForceForeground(hwnd);
 
     SetTimer(hwnd, 1, 1000, nullptr);
     UpdateWindow(hwnd);
@@ -325,19 +513,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
         InvalidateRect(hwnd, nullptr, FALSE);
         UpdateWindow(hwnd);
 
-        // LogonUI 偶尔会重新激活自己把 overlay 压下去，这里持续把窗口顶回去
+        // LogonUI 会在我们不注意时把自己重新显示出来（系统会重建它），
+        // 所以每轮都检查一次：只要它可见就藏掉，同时把 overlay 顶回最前。
         static ULONGLONG lastRaise = 0;
         const ULONGLONG nowTick = GetTickCount64();
-        if (nowTick - lastRaise > 800)
+        if (nowTick - lastRaise > 500)
         {
             lastRaise = nowTick;
-            if (GetForegroundWindow() != hwnd)
-            {
-                HideLogonUI();
-                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                SetForegroundWindow(hwnd);
-            }
+
+            // 重新枚举：LogonUI 被系统重建过，重新把它压到下面
+            HideLogonUI();
+
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            ForceForeground(hwnd);
         }
 
         const int elapsed = (int)(GetTickCount64() - start);
@@ -357,6 +546,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             {
                 Log("exit requested");
                 RestoreLogonUI();
+                if (onLockDesktop) LeaveLockDesktop();
                 if (hook) UnhookWindowsHookEx(hook);
                 DestroyWindow(hwnd);
                 return 0;

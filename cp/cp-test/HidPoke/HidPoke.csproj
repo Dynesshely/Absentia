@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>HidPoke</AssemblyName>
+    <RootNamespace>HidPoke</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- 和 Overlay.exe 放到同一个目录：Overlay 会按"自身目录\HidPoke.exe"查找并调用 -->
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\..\artifacts\cp-test\hidpoke\</BaseOutputPath>
+  </PropertyGroup>
+
+  <!-- 编译后把可部署文件复制到 artifacts\cp-test\，和 Overlay.exe 放在一起 -->
+  <Target Name="CopyToArtifacts" AfterTargets="Build">
+    <ItemGroup>
+      <HidPokePayload Include="$(TargetDir)HidPoke.exe" />
+      <HidPokePayload Include="$(TargetDir)HidPoke.dll" />
+      <HidPokePayload Include="$(TargetDir)HidPoke.deps.json" />
+      <HidPokePayload Include="$(TargetDir)HidPoke.runtimeconfig.json" />
+      <HidPokePayload Include="$(TargetDir)HIDMaestro.Core.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(HidPokePayload)" DestinationFolder="$(MSBuildThisFileDirectory)..\..\..\artifacts\cp-test\" SkipUnchangedFiles="true" />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="HIDMaestro.Core">
+      <HintPath>..\..\third_party\hidmaestro\HIDMaestro.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

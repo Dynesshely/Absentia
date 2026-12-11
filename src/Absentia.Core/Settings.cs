@@ -64,6 +64,14 @@ public sealed class LockSettings
 
     /// <summary>TopmostThenOverlay 模式下，等待多少秒切换到系统锁屏。</summary>
     public int OverlaySwitchSec { get; set; } = 8;
+
+    /// <summary>
+    /// 锁屏点击用的虚拟 HID 鼠标 profile id（HIDMaestro 目录里的键，如 <c>logitech-g502-hero</c>）。
+    /// 保存设置时会把该 profile 的原始 JSON 导出到
+    /// <see cref="HidProfileCatalog.ProfilesDirectory"/>，HidPoke 点击时只从那个目录加载，
+    /// 不再解析全部 344 个内嵌 profile。
+    /// </summary>
+    public string HidMouseProfile { get; set; } = HidProfileCatalog.DefaultMouseProfileId;
 }
 
 public sealed class PauseSettings

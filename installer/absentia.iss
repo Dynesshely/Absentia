@@ -44,6 +44,11 @@ Source: "..\\artifacts\\cp-test\\Supervisor.exe"; DestDir: "{app}\\cp"; Flags: i
 Source: "..\\artifacts\\cp-test\\Overlay.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\artifacts\\cp-test\\SupervisorSvc.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\artifacts\\cp-test\\TpmSeal.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
+Source: "..\\artifacts\\cp-test\\HidPoke.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
+Source: "..\\artifacts\\cp-test\\HidPoke.dll"; DestDir: "{app}\\cp"; Flags: ignoreversion
+Source: "..\\artifacts\\cp-test\\HidPoke.deps.json"; DestDir: "{app}\\cp"; Flags: ignoreversion
+Source: "..\\artifacts\\cp-test\\HidPoke.runtimeconfig.json"; DestDir: "{app}\\cp"; Flags: ignoreversion
+Source: "..\\artifacts\\cp-test\\HIDMaestro.Core.dll"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\tools\\setup-unlock-password.ps1"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\tools\\fix-supervisor-task.ps1"; DestDir: "{app}\\cp"; Flags: ignoreversion
 

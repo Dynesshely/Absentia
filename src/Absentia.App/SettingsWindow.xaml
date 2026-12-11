@@ -184,6 +184,51 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
+
+                        <!-- 虚拟 HID 设备：锁屏点击用哪一个 HIDMaestro 鼠标 profile，导出到哪个目录 -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
+                            <StackPanel>
+                                <TextBlock Text="虚拟 HID 设备" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="虚拟鼠标" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,12">
+                                        <ComboBox ItemsSource="{Binding HidMouseProfiles}"
+                                                  DisplayMemberPath="DisplayName"
+                                                  SelectedItem="{Binding SelectedHidProfile, Mode=TwoWay}"
+                                                  IsEnabled="{Binding HidProfilesAvailable}"
+                                                  MaxWidth="460" HorizontalAlignment="Left"/>
+                                        <TextBlock Text="{Binding HidProfilesNote}"
+                                                   Style="{StaticResource HintText}"
+                                                   TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="导出目录" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,12">
+                                        <TextBlock Text="{Binding HidProfilesDirectory}"
+                                                   Foreground="{StaticResource Muted}" FontFamily="{StaticResource UiFont}"
+                                                   FontSize="{StaticResource FontSizeSmall}"
+                                                   VerticalAlignment="Center" Margin="0,0,12,0"
+                                                   TextTrimming="CharacterEllipsis" MaxWidth="380"/>
+                                        <Button Content="打开" Style="{StaticResource LinkButton}"
+                                                Command="{Binding OpenHidProfilesDirectoryCommand}"/>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="1"
+                                               Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                               Text="保存设置时会把选中的 profile 导出成该目录下的一个 .json；锁屏点击只从这个目录加载，不再每次解析 DLL 内嵌的全部 344 个 profile。目录里没有可用 profile 时自动回退到内嵌目录。"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

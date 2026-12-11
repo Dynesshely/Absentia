@@ -52,6 +52,8 @@ public sealed class SettingsViewModel : ObservableObject
     private string _logKeepDaysText = string.Empty;
     private string _statusText = string.Empty;
     private bool _statusIsError;
+    private HidProfileInfo? _selectedHidProfile;
+    private string _hidProfilesNote = string.Empty;
 
     public SettingsViewModel(
         Settings settings,
@@ -71,10 +73,12 @@ public sealed class SettingsViewModel : ObservableObject
         OpenSetupCommand = new RelayCommand(() => _openSetup?.Invoke(), () => _openSetup is not null);
         OpenProjectLinkCommand = new RelayCommand(OpenProjectLink, () => ProjectLinkTarget is not null);
         OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory);
+        OpenHidProfilesDirectoryCommand = new RelayCommand(OpenHidProfilesDirectory);
 
         AppVersion = FormatVersion();
         LoadFromSettings();
         LoadCameraDevices();
+        LoadHidProfiles();
     }
 
     /// <summary>请求宿主窗口关闭（保存不关窗，保持原有行为）。</summary>
@@ -85,6 +89,7 @@ public sealed class SettingsViewModel : ObservableObject
     public RelayCommand OpenSetupCommand { get; }
     public RelayCommand OpenProjectLinkCommand { get; }
     public RelayCommand OpenDataDirectoryCommand { get; }
+    public RelayCommand OpenHidProfilesDirectoryCommand { get; }
 
     // ---------------- 判定 ----------------
 
@@ -234,6 +239,33 @@ public sealed class SettingsViewModel : ObservableObject
     {
         get => _turnOffDisplay;
         set => SetProperty(ref _turnOffDisplay, value);
+    }
+
+    // ---------------- 虚拟 HID 设备 ----------------
+
+    /// <summary>
+    /// 可选的鼠标类 profile（HIDMaestro 的 52 个 mouse profile，直接读 .dll 内嵌资源，
+    /// 不解析 profile 本身）。默认选中 <see cref="HidProfileCatalog.DefaultMouseProfileId"/>。
+    /// </summary>
+    public ObservableCollection<HidProfileInfo> HidMouseProfiles { get; } = [];
+
+    public HidProfileInfo? SelectedHidProfile
+    {
+        get => _selectedHidProfile;
+        set => SetProperty(ref _selectedHidProfile, value);
+    }
+
+    /// <summary>没读到 profile 时下拉框置灰、只保留提示。</summary>
+    public bool HidProfilesAvailable => HidMouseProfiles.Count > 0;
+
+    /// <summary>导出目录：HidPoke 锁屏点击时只从这里加载。</summary>
+    public string HidProfilesDirectory => HidProfileCatalog.ProfilesDirectory;
+
+    /// <summary>profile 列表状态 / 上次导出结果。</summary>
+    public string HidProfilesNote
+    {
+        get => _hidProfilesNote;
+        private set => SetProperty(ref _hidProfilesNote, value);
     }
 
     // ---------------- 杂项 ----------------
@@ -392,6 +424,85 @@ public sealed class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ProjectLinkText));
     }
 
+    /// <summary>
+    /// 读 HIDMaestro.Core.dll 的内嵌 profile 元数据，填下拉框。
+    /// 只解析每个 JSON 的 id/name/vendor/type，不构造 HMProfile，几十毫秒量级（设置页不是热路径）。
+    /// </summary>
+    private void LoadHidProfiles()
+    {
+        try
+        {
+            var library = HidProfileCatalog.FindLibrary();
+            if (library is null)
+            {
+                HidProfilesNote =
+                    $"未找到 {HidProfileCatalog.LibraryFileName}，无法列出虚拟设备；" +
+                    $"将沿用设置里已保存的 profile id（{_settings.Lock.HidMouseProfile}）。";
+                OnPropertyChanged(nameof(HidProfilesAvailable));
+                return;
+            }
+
+            foreach (var profile in HidProfileCatalog.ListMice(library))
+                HidMouseProfiles.Add(profile);
+
+            OnPropertyChanged(nameof(HidProfilesAvailable));
+
+            if (HidMouseProfiles.Count == 0)
+            {
+                HidProfilesNote = $"{HidProfileCatalog.LibraryFileName} 里没有鼠标类 profile。";
+                return;
+            }
+
+            SelectedHidProfile =
+                HidMouseProfiles.FirstOrDefault(p => p.Id == _settings.Lock.HidMouseProfile)
+                ?? HidMouseProfiles.FirstOrDefault(p => p.Id == HidProfileCatalog.DefaultMouseProfileId)
+                ?? HidMouseProfiles[0];
+
+            HidProfilesNote =
+                $"共 {HidMouseProfiles.Count} 个鼠标类 profile（来自 {library}）。" +
+                $"保存后只把这一个导出到 {HidProfilesDirectory}，锁屏点击时从该目录加载。";
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取 HIDMaestro profile 目录失败：" + ex.Message);
+            HidProfilesNote = "读取 profile 目录失败：" + ex.Message;
+            OnPropertyChanged(nameof(HidProfilesAvailable));
+        }
+    }
+
+    private void OpenHidProfilesDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(HidProfilesDirectory);
+            Process.Start(new ProcessStartInfo(HidProfilesDirectory) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Fail("打开虚拟设备目录失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>把选中的 profile 原始 JSON 写到导出目录。</summary>
+    private static bool TryExportHidProfile(string profileId, out string message)
+    {
+        var library = HidProfileCatalog.FindLibrary();
+        if (library is null)
+        {
+            message = $"未找到 {HidProfileCatalog.LibraryFileName}，无法导出虚拟鼠标 profile";
+            return false;
+        }
+
+        if (!HidProfileCatalog.TryExport(library, profileId, null, out var written, out var error))
+        {
+            message = "导出虚拟鼠标 profile 失败：" + error;
+            return false;
+        }
+
+        message = $"已导出虚拟鼠标 {profileId} -> {written}";
+        return true;
+    }
+
     private void SyncSelectionFromIndexText()
     {
         if (!int.TryParse(_cameraIndexText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index))
@@ -527,6 +638,18 @@ public sealed class SettingsViewModel : ObservableObject
         _settings.Startup.RunAtLogin = RunAtLogin;
         _settings.Logging.Level = Levels.Contains(LogLevel) ? LogLevel : "info";
         _settings.Logging.KeepDays = keepDays;
+
+        if (SelectedHidProfile is { } hidProfile)
+        {
+            if (!TryExportHidProfile(hidProfile.Id, out var hidMessage))
+            {
+                Fail(hidMessage);
+                return;
+            }
+
+            _settings.Lock.HidMouseProfile = hidProfile.Id;
+            HidProfilesNote = hidMessage;
+        }
 
         _store.Save(_settings);
         _applier.ApplySettings();
