@@ -12,7 +12,7 @@ public sealed class OverlayManager
 
     public bool IsShowing => _windows.Count > 0;
 
-    public void ShowAll(string escapeHint)
+    public void ShowAll(string escapeHint, string modeLabel = "")
     {
         if (_windows.Count > 0)
             return;
@@ -28,7 +28,7 @@ public sealed class OverlayManager
         {
             var win = new OverlayWindow
             {
-                DataContext = OverlayViewModel.CreateAbsent(escapeHint),
+                DataContext = OverlayViewModel.CreateAbsent(escapeHint, modeLabel),
             };
             win.Show();
             win.PlaceOn(monitor.Bounds);

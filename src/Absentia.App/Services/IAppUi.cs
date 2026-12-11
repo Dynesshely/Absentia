@@ -12,7 +12,7 @@ public interface IAppUi
 {
     void ShowToast(string title, string body, int seconds = 6);
 
-    void ShowOverlay(string escapeHint);
+    void ShowOverlay(string escapeHint, string modeLabel = "");
 
     void HideOverlay();
 
@@ -49,7 +49,7 @@ public sealed class AppUiService : IAppUi
 
     public void ShowToast(string title, string body, int seconds = 6) => _toast.Show(title, body, seconds);
 
-    public void ShowOverlay(string escapeHint) => _overlay.ShowAll(escapeHint);
+    public void ShowOverlay(string escapeHint, string modeLabel = "") => _overlay.ShowAll(escapeHint, modeLabel);
 
     public void HideOverlay() => _overlay.HideAll();
 

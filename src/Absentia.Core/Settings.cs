@@ -33,6 +33,21 @@ public enum InputMode
     BlockInput,
 }
 
+/// <summary>
+/// 缺席时用哪种锁屏形态。
+/// </summary>
+public enum LockScreenMode
+{
+    /// <summary>只用 Topmost 全屏遮罩（普通桌面窗口，键鼠钩子拦截）。</summary>
+    Topmost = 0,
+
+    /// <summary>直接把系统锁屏拉起来，由 Winlogon 桌面上的 overlay 接管界面。</summary>
+    WinlogonOverlay = 1,
+
+    /// <summary>先显示 Topmost 遮罩，若干秒后升级为系统锁屏交给 Winlogon overlay。</summary>
+    TopmostThenOverlay = 2,
+}
+
 public sealed class LockSettings
 {
     public bool TurnOffDisplay { get; set; }
@@ -43,6 +58,12 @@ public sealed class LockSettings
     public string[] EscapeSequence { get; set; } = ["RightShift", "RightShift", "Esc", "Esc", "Esc"];
 
     public int UpgradeToSystemLockAfterMin { get; set; } = 10;
+
+    /// <summary>锁屏形态，见 <see cref="LockScreenMode"/>。默认「Topmost 数秒后升级」。</summary>
+    public LockScreenMode Mode { get; set; } = LockScreenMode.TopmostThenOverlay;
+
+    /// <summary>TopmostThenOverlay 模式下，等待多少秒切换到系统锁屏。</summary>
+    public int OverlaySwitchSec { get; set; } = 8;
 }
 
 public sealed class PauseSettings

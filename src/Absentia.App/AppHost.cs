@@ -29,6 +29,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     private TrayHost? _tray;
     private DispatcherTimer? _heartbeatTimer;
     private DispatcherTimer? _upgradeTimer;
+    private DispatcherTimer? _overlaySwitchTimer;
     private System.Threading.Timer? _watchdog;
     private DateTime _heartbeatUtc = DateTime.UtcNow;
     private bool _disposed;
@@ -179,8 +180,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
                     return;
                 }
 
-                _ui.ShowOverlay(FormatEscapeHint());
-                _blocker.Activate(ParseEscapeSequence(), _settings.Lock.InputMode == InputMode.BlockInput);
+                ApplyLockMode();
                 _tray?.SetState("Absentia · 主人不在");
                 if (_settings.Lock.TurnOffDisplay)
                     ScreenPower.TurnOff();
@@ -189,6 +189,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
 
             case PresenceState.Present:
                 StopUpgradeTimer();
+                StopOverlaySwitchTimer();
                 _ui.HideOverlay();
                 _blocker.Deactivate();
                 _tray?.SetState("Absentia · 在场");
@@ -228,6 +229,61 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     {
         var names = string.Join(" ", _settings.Lock.EscapeSequence);
         return $"按 {names} 进入系统锁屏";
+    }
+
+    private void ApplyLockMode()
+    {
+        switch (_settings.Lock.Mode)
+        {
+            case LockScreenMode.Topmost:
+                Log.Info("锁屏模式：Topmost 遮罩");
+                _ui.ShowOverlay(FormatEscapeHint(), "Topmost 遮罩");
+                _blocker.Activate(ParseEscapeSequence(), _settings.Lock.InputMode == InputMode.BlockInput);
+                break;
+
+            case LockScreenMode.WinlogonOverlay:
+                Log.Info("锁屏模式：直接进入系统锁屏（Winlogon overlay）");
+                _ui.HideOverlay();
+                _blocker.Deactivate();
+                NativeMethods.LockWorkStation();
+                _state.MarkSystemLocked();
+                break;
+
+            case LockScreenMode.TopmostThenOverlay:
+                {
+                    var seconds = Math.Max(1, _settings.Lock.OverlaySwitchSec);
+                    Log.Info($"锁屏模式：Topmost {seconds} 秒后切换 Winlogon overlay");
+                    _ui.ShowOverlay(FormatEscapeHint());
+                    _blocker.Activate(ParseEscapeSequence(), _settings.Lock.InputMode == InputMode.BlockInput);
+                    StartOverlaySwitchTimer(seconds);
+                    break;
+                }
+        }
+    }
+
+    private void StartOverlaySwitchTimer(int seconds)
+    {
+        StopOverlaySwitchTimer();
+        _overlaySwitchTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        _overlaySwitchTimer.Tick += (_, _) =>
+        {
+            StopOverlaySwitchTimer();
+            if (_state.State != PresenceState.Absent)
+                return;
+
+            Log.Info($"Topmost 已显示 {seconds} 秒，升级为系统锁屏，交给 Winlogon overlay");
+            _ui.HideOverlay();
+            _blocker.Deactivate();
+            NativeMethods.LockWorkStation();
+            _state.MarkSystemLocked();
+        };
+        _overlaySwitchTimer.Start();
+    }
+
+    private void StopOverlaySwitchTimer()
+    {
+        _overlaySwitchTimer?.Stop();
+        _overlaySwitchTimer = null;
     }
 
     private void StartUpgradeTimer()

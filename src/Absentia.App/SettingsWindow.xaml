@@ -111,6 +111,42 @@
             <TabItem Header="锁屏">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
                     <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="锁屏形态" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="220"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="缺席时使用" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,12">
+                                        <ComboBox ItemsSource="{Binding LockModeOptions}"
+                                                  DisplayMemberPath="Label"
+                                                  SelectedValuePath="Value"
+                                                  SelectedValue="{Binding SelectedLockMode, Mode=TwoWay}"
+                                                  MaxWidth="420" HorizontalAlignment="Left"/>
+                                        <TextBlock Text="{Binding SelectedLockModeDescription}"
+                                                   Style="{StaticResource HintText}"
+                                                   TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Topmost 显示多少秒后切换" Style="{StaticResource FieldLabel}"/>
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
+                                        <TextBox Width="100" IsEnabled="{Binding SwitchSecondsEnabled}"
+                                                 Tag="8"
+                                                 Text="{Binding OverlaySwitchText, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBlock Text="秒" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <Border Style="{StaticResource CardBorder}">
                             <StackPanel>
                                 <TextBlock Text="锁屏与遮罩" Style="{StaticResource SectionTitle}"/>

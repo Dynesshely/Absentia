@@ -153,6 +153,7 @@ static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (m == WM_TIMER) { InvalidateRect(h, nullptr, FALSE); return 0; }
 
     if (m == WM_PAINT)
     {
@@ -166,48 +167,77 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         DeleteObject(bg);
 
         SetBkMode(dc, TRANSPARENT);
+        SetTextAlign(dc, TA_CENTER);
 
-        // 顶部品牌
-        SetTextColor(dc, RGB(140, 150, 160));
-        HFONT fontBrand = CreateFontW(22, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        const int cx = (rc.right - rc.left) / 2;
+        const int cy = (rc.bottom - rc.top) / 2;
+
+        // 顶部品牌（与 WPF 遮罩一致）
+        HFONT fontBrand = CreateFontW(18, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
         HGDIOBJ oldFont = SelectObject(dc, fontBrand);
-        const wchar_t* brand = L"ABSENTIA";
-        TextOutW(dc, 60, 50, brand, (int)wcslen(brand));
+        SetTextColor(dc, RGB(140, 150, 160));
+        TextOutW(dc, cx, 26, L"ABSENTIA", 8);
 
-        // 主标题（跟随 supervisor 状态）
+        // 系统时间（大号，与 WPF 一致）
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        wchar_t timeText[16];
+        swprintf_s(timeText, L"%02d:%02d", st.wHour, st.wMinute);
+
+        HFONT fTime = CreateFontW(64, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, fTime);
+        SetTextColor(dc, RGB(231, 233, 236));
+        TextOutW(dc, cx, cy - 150, timeText, (int)wcslen(timeText));
+
+        // 日期
+        wchar_t dateText[64];
+        swprintf_s(dateText, L"%d年%d月%d日", st.wYear, st.wMonth, st.wDay);
+        HFONT fDate = CreateFontW(20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, fDate);
+        SetTextColor(dc, RGB(150, 160, 172));
+        TextOutW(dc, cx, cy - 78, dateText, (int)wcslen(dateText));
+
+        // 状态标题
         const bool present = strcmp(g_state, "present") == 0;
         const bool absent = strcmp(g_state, "absent") == 0;
         const wchar_t* title = present ? L"检测到主人" : absent ? L"主人不在" : L"正在等待状态";
-        const COLORREF color = present ? RGB(90, 220, 140) : absent ? RGB(230, 120, 120) : RGB(200, 200, 200);
+        const COLORREF color = present ? RGB(90, 220, 140) : absent ? RGB(231, 233, 236) : RGB(200, 200, 200);
 
-        HFONT big = CreateFontW(72, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
-        SelectObject(dc, big);
+        HFONT fTitle = CreateFontW(34, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, fTitle);
         SetTextColor(dc, color);
-        TextOutW(dc, 60, 110, title, (int)wcslen(title));
+        TextOutW(dc, cx, cy - 20, title, (int)wcslen(title));
 
         // 副标题
         wchar_t sub[256];
         if (present)
             swprintf_s(sub, L"相似度 %.3f · 正在验证", g_sim);
         else if (absent)
-            swprintf_s(sub, L"离开后自动锁定 · 回到位置即恢复");
+            swprintf_s(sub, L"检测到人脸后自动恢复");
         else
             swprintf_s(sub, L"supervisor 未连接");
 
-        HFONT mid = CreateFontW(28, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
-        SelectObject(dc, mid);
+        HFONT fSub = CreateFontW(20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, fSub);
         SetTextColor(dc, RGB(150, 160, 172));
-        TextOutW(dc, 60, 200, sub, (int)wcslen(sub));
+        TextOutW(dc, cx, cy + 22, sub, (int)wcslen(sub));
 
-        // 底部提示
-        HFONT foot = CreateFontW(20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
-        SelectObject(dc, foot);
+        // 底部提示（与 WPF 文案一致）
+        HFONT fFoot = CreateFontW(17, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, fFoot);
         SetTextColor(dc, RGB(110, 118, 128));
         const wchar_t* hint = L"按 右Shift 右Shift Esc Esc Esc 进入系统密码登录";
-        TextOutW(dc, 60, rc.bottom - 90, hint, (int)wcslen(hint));
+        TextOutW(dc, cx, rc.bottom - 84, hint, (int)wcslen(hint));
+
+        // 当前形态小字（与 WPF 的 ModeLabel 对应）
+        HFONT fMode = CreateFontW(15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+        SelectObject(dc, fMode);
+        SetTextColor(dc, RGB(92, 101, 112));
+        TextOutW(dc, cx, rc.bottom - 44, L"Winlogon overlay", 16);
 
         SelectObject(dc, oldFont);
-        DeleteObject(fontBrand); DeleteObject(big); DeleteObject(mid); DeleteObject(foot);
+        DeleteObject(fontBrand); DeleteObject(fTime); DeleteObject(fDate);
+        DeleteObject(fTitle); DeleteObject(fSub); DeleteObject(fFoot); DeleteObject(fMode);
 
         EndPaint(h, &ps);
         return 0;
@@ -240,6 +270,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     if (!hwnd) { Log("CreateWindowEx failed %lu", GetLastError()); return 1; }
     g_hwnd = hwnd;
     Log("window created visible=%d %dx%d", (int)IsWindowVisible(hwnd), w, h);
+    SetTimer(hwnd, 1, 1000, nullptr);
     UpdateWindow(hwnd);
 
     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);

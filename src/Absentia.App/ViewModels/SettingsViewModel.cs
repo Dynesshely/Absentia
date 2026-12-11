@@ -10,6 +10,9 @@ using Absentia.Core;
 
 namespace Absentia.App.ViewModels;
 
+/// <summary>设置页里的锁屏形态下拉项。</summary>
+public sealed record LockModeOption(LockScreenMode Value, string Label, string Description);
+
 /// <summary>宿主里能接收配置变更的接口（由 AppHost 实现）。</summary>
 public interface ISettingsApplier
 {
@@ -171,6 +174,44 @@ public sealed class SettingsViewModel : ObservableObject
 
     // ---------------- 锁屏 ----------------
 
+    /// <summary>锁屏形态的可选项。</summary>
+    public IReadOnlyList<LockModeOption> LockModeOptions { get; } =
+    [
+        new(LockScreenMode.Topmost, "仅 Topmost 遮罩", "普通桌面全屏窗口，键鼠钩子拦截，不触发系统锁屏"),
+        new(LockScreenMode.WinlogonOverlay, "直接进入 Winlogon overlay", "立刻拉起系统锁屏，由安全桌面上的全屏界面接管"),
+        new(LockScreenMode.TopmostThenOverlay, "Topmost 后切换 Winlogon overlay", "先显示遮罩，若干秒后升级为系统锁屏"),
+    ];
+
+    private LockScreenMode _selectedLockMode = LockScreenMode.TopmostThenOverlay;
+
+    public LockScreenMode SelectedLockMode
+    {
+        get => _selectedLockMode;
+        set
+        {
+            if (SetProperty(ref _selectedLockMode, value))
+            {
+                OnPropertyChanged(nameof(SwitchSecondsEnabled));
+                OnPropertyChanged(nameof(SelectedLockModeDescription));
+            }
+        }
+    }
+
+    public bool SwitchSecondsEnabled => _selectedLockMode == LockScreenMode.TopmostThenOverlay;
+
+    /// <summary>当前选中锁屏形态的说明文字。</summary>
+    public string SelectedLockModeDescription =>
+        LockModeOptions.FirstOrDefault(o => o.Value == _selectedLockMode)?.Description ?? string.Empty;
+
+    private string _overlaySwitchText = "8";
+
+    /// <summary>TopmostThenOverlay 模式下等多少秒切换。</summary>
+    public string OverlaySwitchText
+    {
+        get => _overlaySwitchText;
+        set => SetProperty(ref _overlaySwitchText, value);
+    }
+
     public string EscapeSequenceText
     {
         get => _escapeSequenceText;
@@ -311,6 +352,8 @@ public sealed class SettingsViewModel : ObservableObject
         IdentityEnabled = _settings.Identity.Enabled;
         ThresholdText = _settings.Identity.Threshold.ToString("0.###", CultureInfo.InvariantCulture);
         EscapeSequenceText = string.Join(", ", _settings.Lock.EscapeSequence);
+        SelectedLockMode = _settings.Lock.Mode;
+        OverlaySwitchText = _settings.Lock.OverlaySwitchSec.ToString(CultureInfo.InvariantCulture);
         FailTimesText = _settings.Lock.OnFaceFailTimes.ToString(CultureInfo.InvariantCulture);
         UpgradeMinutesText = _settings.Lock.UpgradeToSystemLockAfterMin.ToString(CultureInfo.InvariantCulture);
         TurnOffDisplay = _settings.Lock.TurnOffDisplay;
@@ -465,6 +508,17 @@ public sealed class SettingsViewModel : ObservableObject
         _settings.Identity.Enabled = IdentityEnabled;
         _settings.Identity.Threshold = threshold;
         _settings.Lock.EscapeSequence = sequence;
+        _settings.Lock.Mode = SelectedLockMode;
+
+        if (SelectedLockMode == LockScreenMode.TopmostThenOverlay)
+        {
+            if (!int.TryParse(OverlaySwitchText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var switchSec) || switchSec < 1)
+            {
+                Fail("切换秒数至少为 1 秒");
+                return;
+            }
+            _settings.Lock.OverlaySwitchSec = switchSec;
+        }
         _settings.Lock.OnFaceFailTimes = failTimes;
         _settings.Lock.UpgradeToSystemLockAfterMin = upgrade;
         _settings.Lock.TurnOffDisplay = TurnOffDisplay;
