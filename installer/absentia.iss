@@ -68,16 +68,24 @@ var
 // 否则 SupervisorSvc.exe（SYSTEM 进程）被占用会报 DeleteFile failed; code 5。
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  // 清掉历史版本用 schtasks 建的同名任务，以及可能残留的服务注册
+  // 关键：sc stop 是异步的，服务没停完会重新拉起 overlay，导致 Overlay.exe 被占用、
+  // 复制文件时报 DeleteFile failed; code 5。所以每一步之间都要等。
   Exec('schtasks.exe', '/delete /tn {#TaskName} /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
   Exec('sc.exe', 'stop {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(2500);
+
   Exec('sc.exe', 'delete {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(800);
+
   Exec('taskkill.exe', '/IM {#MyAppExeName} /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM Overlay.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM Supervisor.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('sc.exe', 'stop {#TaskName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM SupervisorSvc.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(600);
+  // CP DLL 被 LogonUI 加载着，不结束它就无法替换（DeleteFile failed; code 5）
+  Exec('taskkill.exe', '/IM LogonUI.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(2000);
+
   Result := '';
 end;
 
