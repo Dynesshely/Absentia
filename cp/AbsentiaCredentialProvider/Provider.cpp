@@ -599,20 +599,38 @@ static bool SplitAccount(PCWSTR sidString, std::wstring& domain, std::wstring& u
 }
 
 // ---------------------------------------------------------------- tile image
-// 锁屏磁贴图标（CPFT_TILE_IMAGE）：PNG 字节数组 -> WIC 解码 -> 32bpp PBGRA 的
-// HBITMAP。LogonUI 用 AlphaBlend 绘制磁贴图标，所以必须是预乘 alpha，
-// 否则线条边缘会出现黑边/白边。
-// 磁贴图标的目标尺寸必须与 LogonUI 实际绘制的尺寸一致，否则它会缩放位图；
-// 而 GDI 的 SRCCOPY 缩放路径（StretchBlt）不识别 alpha 通道，透明背景会被画成
-// 黑色方块 —— 这正是锁屏上"图标带黑底"的根因。实测对照：
-//   AlphaBlend(AC_SRC_ALPHA) 1:1  -> 透明正确
-//   StretchBlt 32->48 (SRCCOPY)   -> 背景变黑
-//   BitBlt 1:1 (SRCCOPY)          -> 背景变黑
-// Win10/11 的 V2 磁贴图标基准是 48x48（Credential Provider Technical Reference），
-// 所以 100% DPI 给 48x48，200%/300% 给 96/144 保持 1:1。
-static UINT TilePngTargetSize()
+// 锁屏磁贴图标（CPFT_TILE_IMAGE）的现状与结论（2026-12 复查）：
+//
+// 1) 尺寸是宿主定的，CP 不能指定。Credential Provider Technical Reference 写明
+//    V2 磁贴图标是 48x48 @100% DPI，即 48 DIP -> 实际像素 = 48 * dpi / 96。
+//    （Babkin 的复刻文档也强调「the size of such image is defined by the host」）
+//    之前按 48/96/144 三档粗筛：本机是 150% DPI（144 dpi），宿主想要 72 而我们
+//    给 96 —— 必然触发宿主缩放；GDI 的 SRCCOPY 缩放路径不认 alpha，透明区于是
+//    变成黑方块。这是「修了一轮还是黑底」的直接原因之一。
+//
+// 2) 老接口 ICredentialProviderCredential::GetBitmapValue 只收 HBITMAP，LogonUI
+//    用它绘制时 alpha 不参与合成（社区与真机都是黑底），所以那条路只能兜底：
+//    把 alpha==0 的像素 RGB 填成 kTileTransparentFillBgr（图形本体的预乘平均色），
+//    让方块和图形颜色一致，至少不像一块突兀的黑底。
+//
+// 3) Win10 起还有一个未公开的 ICredentialProviderCredential3
+//    （IID 64a5010e-4363-41f8-9738-19045c20dabc），多出来的
+//    GetBitmapBufferValue(dwFieldID, size, buffer) 可以直接交一段
+//    「BITMAPINFOHEADER + 32bpp 像素」（CoTaskMemAlloc 分配，宿主释放）。
+//    这条路径是 Windows Hello / 生物识别磁贴动画用的，alpha 会被正常合成；
+//    本机 System32 里 BioCredProv / ngccredprov / facecredentialprovider /
+//    fidocredprov / credprovhost 都带这个 IID（OS build 26200），确认存在。
+//    宿主不支持时会自己回退到 GetBitmapValue。
+//
+// 所以：首选 V3 缓冲区路径（预乘 alpha、按 DPI 精确选档），老 HBITMAP 路径保留为
+// 兜底。若真机上缓冲区路径表现异常，往 C:\ProgramData\Absentia\ 放一个空的
+// tile-legacy.flag 即可强制回退到老路径，不用重装 DLL。
+
+static UINT SystemDpi()
 {
     // GetDpiForSystem 走 GetProcAddress，避免旧系统因导入表缺失而加载失败。
+    // 注意：它返回的是「当前进程 DPI 感知上下文」下的系统 DPI —— CP 跑在
+    // LogonUI 里，LogonUI 是 DPI 感知的，所以拿到的是真实系统 DPI（本机 144）。
     typedef UINT (WINAPI* GetDpiForSystemFn)();
     static GetDpiForSystemFn getDpi = reinterpret_cast<GetDpiForSystemFn>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
@@ -630,15 +648,46 @@ static UINT TilePngTargetSize()
         }
     }
     if (dpi == 0) dpi = 96;
-
-    if (dpi <= 120) return 48;
-    if (dpi <= 216) return 96;
-    return 144;
+    return dpi;
 }
 
-static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
+// 48 DIP 的磁贴图标在某个 DPI 下的像素边长（四舍五入）。
+static UINT TileTargetPixelSize()
 {
-    if (!data || size == 0) return nullptr;
+    const UINT px = (48 * SystemDpi() + 48) / 96;
+    return px < 16 ? 16 : (px > 256 ? 256 : px);
+}
+
+// 精确匹配优先；没有精确档就取「比目标大的最小一档」；都比目标小就取最大档。
+static const TilePngAsset& PickTileAsset(UINT targetPx)
+{
+    const TilePngAsset* smallestFit = nullptr;
+    const TilePngAsset* largest = &kTilePngAssets[0];
+    for (unsigned i = 0; i < kTilePngAssetCount; ++i)
+    {
+        const TilePngAsset& a = kTilePngAssets[i];
+        if (a.size == targetPx) return a;
+        if (a.size > targetPx && (!smallestFit || a.size < smallestFit->size)) smallestFit = &a;
+        if (a.size > largest->size) largest = &a;
+    }
+    return smallestFit ? *smallestFit : *largest;
+}
+
+// 老 HBITMAP 路径兜底时，alpha==0 的像素填什么颜色由 TileImageData.h 给出
+// （kTileTransparentFillBgr = 图形本体的预乘平均色，由 assets/render-icons.py 算好）。
+// 之前固定填 #1A1E24：纯线稿还行，换成圆角卡片后会在卡片外侧留下一圈更亮的方框。
+
+struct TilePixels
+{
+    UINT width = 0;
+    UINT height = 0;
+    std::vector<BYTE> bgra;     // 自上而下，非预乘
+};
+
+// PNG 字节 -> 32bpp BGRA（非预乘）。
+static bool DecodeTilePng(const TilePngAsset& asset, TilePixels& out)
+{
+    if (!asset.data || asset.length == 0) return false;
 
     // LogonUI 本身是 STA 且已初始化 COM；这里做防御性初始化，失败不算致命
     const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -649,20 +698,16 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
     IWICBitmapDecoder* decoder = nullptr;
     IWICBitmapFrameDecode* frame = nullptr;
     IWICFormatConverter* converter = nullptr;
-    HBITMAP result = nullptr;
 
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&factory));
     if (SUCCEEDED(hr)) hr = factory->CreateStream(&stream);
-    if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(const_cast<BYTE*>(data), size);
+    if (SUCCEEDED(hr)) hr = stream->InitializeFromMemory(const_cast<BYTE*>(asset.data), asset.length);
     if (SUCCEEDED(hr))
         hr = factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
     if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
     if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
     if (SUCCEEDED(hr))
-        // 解成「非预乘」BGRA：PNG 里 alpha=0 的像素带着磁贴底色 #1A1E24，
-        // 预乘转换会把它们乘成 0（又变回黑块），所以这里必须走非预乘，
-        // 再在下面手工预乘、并特意跳过 alpha==0 的像素。
         hr = converter->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
             nullptr, 0.0, WICBitmapPaletteTypeMedianCut);
 
@@ -671,55 +716,14 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
         UINT w = 0, h = 0;
         if (SUCCEEDED(converter->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 256 && h <= 256)
         {
-            BITMAPINFO bmi = {};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = (LONG)w;
-            bmi.bmiHeader.biHeight = -(LONG)h;   // top-down，与 WIC 的行序一致，省一次翻转
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            bmi.bmiHeader.biSizeImage = w * h * 4;
-
-            void* bits = nullptr;
-            result = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (result && bits)
+            out.width = w;
+            out.height = h;
+            out.bgra.resize((size_t)w * h * 4);
+            hr = converter->CopyPixels(nullptr, w * 4, w * 4 * h, out.bgra.data());
+            if (FAILED(hr))
             {
-                hr = converter->CopyPixels(nullptr, w * 4, w * h * 4, static_cast<BYTE*>(bits));
-                if (FAILED(hr))
-                {
-                    DeleteObject(result);
-                    result = nullptr;
-                }
-                else
-                {
-                    // WIC 给的是非预乘 BGRA，这里手工转预乘：
-                    //   alpha > 0  -> rgb *= a / 255（AlphaBlend 要求预乘）
-                    //   alpha == 0 -> 原样保留 PNG 带来的磁贴底色 (26,30,36)，
-                    //                LogonUI 走 SRCCOPY 时靠它避免黑方块
-                    BYTE* px = static_cast<BYTE*>(bits);
-                    BYTE minA = 255, maxA = 0;
-                    for (UINT i = 0; i < w * h; ++i)
-                    {
-                        BYTE* p = px + i * 4;
-                        const BYTE a = p[3];
-                        if (a < minA) minA = a;
-                        if (a > maxA) maxA = a;
-                        if (a == 0) continue;
-                        p[0] = (BYTE)((p[0] * a + 127) / 255);
-                        p[1] = (BYTE)((p[1] * a + 127) / 255);
-                        p[2] = (BYTE)((p[2] * a + 127) / 255);
-                    }
-                    // 顺便把透明区实际颜色也记下来，真机排查看日志就知道底色对不对
-                    const BYTE* c = px;
-                    LogLine("tile image %ux%u alpha=[%u,%u] transparentRGB=(%u,%u,%u)",
-                        w, h, (unsigned)minA, (unsigned)maxA,
-                        (unsigned)c[2], (unsigned)c[1], (unsigned)c[0]);
-                }
-            }
-            else if (result)
-            {
-                DeleteObject(result);
-                result = nullptr;
+                out.bgra.clear();
+                out.width = out.height = 0;
             }
         }
         else
@@ -735,12 +739,197 @@ static HBITMAP DecodePngToBitmap(const unsigned char* data, DWORD size)
     if (factory) factory->Release();
     if (needUninit) CoUninitialize();
 
-    LogLine("tile image decode hr=0x%08X hbmp=%p size=%u", (unsigned)hr, (void*)result, (unsigned)size);
-    return result;
+    if (FAILED(hr)) LogLine("tile png decode hr=0x%08X size=%u", (unsigned)hr, asset.size);
+    return SUCCEEDED(hr);
 }
 
+static void ExtendEdgesIntoTransparent(TilePixels& pixels);   // 定义在下面（老路径兜底用）
+
+// 非预乘 BGRA -> 预乘 BGRA。
+//   opaqueFallback = true  ：alpha==0 的像素用边缘扩散色填满（老 SRCCOPY 路径的兜底）
+//   opaqueFallback = false ：alpha==0 的像素 RGB 清零 —— AlphaBlend 语义下必须这样，
+//                            否则 dst = src + dst*(1-a) 会把透明区背景整体提亮
+static void PremultiplyTilePixels(TilePixels& pixels, bool opaqueFallback)
+{
+    BYTE* px = pixels.bgra.data();
+    const size_t count = (size_t)pixels.width * pixels.height;
+    BYTE minA = 255, maxA = 0;
+
+    for (size_t i = 0; i < count; ++i)
+    {
+        BYTE* p = px + i * 4;
+        const BYTE a = p[3];
+        if (a < minA) minA = a;
+        if (a > maxA) maxA = a;
+        if (a == 0)
+        {
+            if (!opaqueFallback) p[0] = p[1] = p[2] = 0;
+            continue;
+        }
+        p[0] = (BYTE)((p[0] * a + 127) / 255);
+        p[1] = (BYTE)((p[1] * a + 127) / 255);
+        p[2] = (BYTE)((p[2] * a + 127) / 255);
+    }
+
+    // 老路径兜底：透明区的颜色由边缘向外扩散填满（见 ExtendEdgesIntoTransparent），
+    // 这样 SRCCOPY 丢掉 alpha 之后也不会出现「卡片套在另一个颜色的方框里」的接缝。
+    if (opaqueFallback)
+        ExtendEdgesIntoTransparent(pixels);
+
+    LogLine("tile pixels %ux%u alpha=[%u,%u] fallback=%d fill=#%02X%02X%02X",
+        pixels.width, pixels.height, (unsigned)minA, (unsigned)maxA, (int)opaqueFallback,
+        (unsigned)kTileTransparentFillBgr[2], (unsigned)kTileTransparentFillBgr[1],
+        (unsigned)kTileTransparentFillBgr[0]);
+}
+
+// 老路径（SRCCOPY，alpha 被丢弃）用：把不透明像素的颜色向透明区扩散。
+// 圆角卡片外侧于是会得到与卡片边缘一致的渐变，丢弃 alpha 后看到的是「一直铺到
+// 方块边缘的卡片」，而不是「卡片外面套一圈别的颜色」；纯线稿（v3）则会得到
+// 一圈向外延伸的线条颜色，等价于原来的纯色填充。
+static void ExtendEdgesIntoTransparent(TilePixels& pixels)
+{
+    const UINT w = pixels.width, h = pixels.height;
+    if (!w || !h) return;
+    BYTE* px = pixels.bgra.data();
+    // 只把「够实」的像素当颜色源：抗锯齿边缘那些 alpha 只有几点的像素
+    // 预乘后 RGB 接近 0，拿它们做种子会把外圈染成黑色。
+    std::vector<BYTE> known((size_t)w * h, 0);
+    for (size_t i = 0, n = (size_t)w * h; i < n; ++i)
+        known[i] = px[i * 4 + 3] >= 64 ? 1 : 0;
+
+    auto takeFrom = [&](size_t dst, size_t src)
+    {
+        if (known[dst] || !known[src]) return;
+        memcpy(px + dst * 4, px + src * 4, 3);   // 只拷 BGR，alpha 保持 0
+        known[dst] = 1;
+    };
+
+    for (UINT y = 0; y < h; ++y)             // 正向：取左边 / 上面
+        for (UINT x = 0; x < w; ++x)
+        {
+            const size_t i = (size_t)y * w + x;
+            if (known[i]) continue;
+            if (x > 0) takeFrom(i, i - 1);
+            if (!known[i] && y > 0) takeFrom(i, i - w);
+        }
+
+    for (int y = (int)h - 1; y >= 0; --y)    // 反向：取右边 / 下面
+        for (int x = (int)w - 1; x >= 0; --x)
+        {
+            const size_t i = (size_t)y * w + (size_t)x;
+            if (known[i]) continue;
+            if (x + 1 < (int)w) takeFrom(i, i + 1);
+            if (!known[i] && y + 1 < (int)h) takeFrom(i, i + w);
+        }
+
+    // 整幅都透明之类的极端情况：退回生成期给定色
+    for (size_t i = 0, n = (size_t)w * h; i < n; ++i)
+    {
+        if (known[i]) continue;
+        px[i * 4 + 0] = kTileTransparentFillBgr[0];
+        px[i * 4 + 1] = kTileTransparentFillBgr[1];
+        px[i * 4 + 2] = kTileTransparentFillBgr[2];
+    }
+}
+
+// 老接口：32bpp DIB section（top-down），透明区用边缘扩散色填满。
+static HBITMAP CreateLegacyTileBitmap()
+{
+    const UINT target = TileTargetPixelSize();
+    const TilePngAsset& asset = PickTileAsset(target);
+    TilePixels pixels;
+    if (!DecodeTilePng(asset, pixels)) return nullptr;
+    PremultiplyTilePixels(pixels, true);
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = (LONG)pixels.width;
+    bmi.bmiHeader.biHeight = -(LONG)pixels.height;   // top-down，省一次翻转
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    bmi.bmiHeader.biSizeImage = pixels.width * pixels.height * 4;
+
+    void* bits = nullptr;
+    HBITMAP hbmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (hbmp && bits)
+    {
+        memcpy(bits, pixels.bgra.data(), pixels.bgra.size());
+    }
+    else if (hbmp)
+    {
+        DeleteObject(hbmp);
+        hbmp = nullptr;
+    }
+
+    LogLine("tile(hbmp) dpi=%u target=%u asset=%u hbmp=%p",
+        SystemDpi(), target, asset.size, (void*)hbmp);
+    return hbmp;
+}
+
+// 未公开的 ICredentialProviderCredential3 要的缓冲区内容：
+//   BITMAPINFOHEADER + 32bpp 像素，行序自下而上（biHeight 为正），预乘 alpha。
+// 这里先拼进缓存，真正交给宿主时再 CoTaskMemAlloc 一份副本 —— 缓冲区所有权
+// 转移给 LogonUI（它用 CoTaskMemFree 释放），所以不能把缓存指针直接递出去；
+// 而 PNG 解码结果缓存下来，避免它每次重绘都重新解一遍 WIC。
+static bool BuildTileBufferBytes(std::vector<BYTE>& out)
+{
+    out.clear();
+
+    const UINT target = TileTargetPixelSize();
+    const TilePngAsset& asset = PickTileAsset(target);
+    TilePixels pixels;
+    if (!DecodeTilePng(asset, pixels)) return false;
+    PremultiplyTilePixels(pixels, false);
+
+    const DWORD stride = pixels.width * 4;
+    const DWORD imageBytes = stride * pixels.height;
+    const DWORD total = (DWORD)sizeof(BITMAPINFOHEADER) + imageBytes;
+
+    out.resize(total);
+    BITMAPINFOHEADER* header = (BITMAPINFOHEADER*)out.data();
+    header->biSize = sizeof(BITMAPINFOHEADER);
+    header->biWidth = (LONG)pixels.width;
+    header->biHeight = (LONG)pixels.height;    // 正数 = 自下而上
+    header->biPlanes = 1;
+    header->biBitCount = 32;
+    header->biCompression = BI_RGB;
+    header->biSizeImage = imageBytes;
+
+    BYTE* dst = out.data() + sizeof(BITMAPINFOHEADER);
+    for (UINT y = 0; y < pixels.height; ++y)
+        memcpy(dst + (size_t)(pixels.height - 1 - y) * stride,
+               pixels.bgra.data() + (size_t)y * stride, stride);
+
+    LogLine("tile(buffer) dpi=%u target=%u asset=%u bytes=%u",
+        SystemDpi(), target, asset.size, (unsigned)total);
+    return true;
+}
+
+// 真机排障开关：C:\ProgramData\Absentia\tile-legacy.flag 存在时强制走老接口
+// （不用重装 DLL；LogonUI 每次锁屏都是新进程，下次锁屏即生效）。
+static bool TileLegacyModeRequested()
+{
+    return GetFileAttributesW(L"C:\\ProgramData\\Absentia\\tile-legacy.flag")
+        != INVALID_FILE_ATTRIBUTES;
+}
+
+// 未公开接口声明：放在这里而不是文件头，避免和 SDK 将来正式发布的定义冲突。
+struct ICredentialProviderCredential3Absentia : public ICredentialProviderCredential2
+{
+    virtual HRESULT STDMETHODCALLTYPE GetBitmapBufferValue(
+        DWORD dwFieldID, DWORD* pImageBufferSize, BYTE** ppImageBuffer) = 0;
+};
+
+// {64A5010E-4363-41F8-9738-19045C20DABC}
+static const IID IID_ICredentialProviderCredential3Absentia =
+{ 0x64a5010e, 0x4363, 0x41f8, { 0x97, 0x38, 0x19, 0x04, 0x5c, 0x20, 0xda, 0xbc } };
+
 // ------------------------------------------------------------------ Credential
-class CCredential : public ICredentialProviderCredential2
+// 继承的是「ICredentialProviderCredential2 + 一个未公开虚函数」的本地声明，
+// 这样 LogonUI 对 ICredentialProviderCredential3 做 QueryInterface 时拿到的
+// 虚表布局与它期望的一致（Credential3 = Credential2 + GetBitmapBufferValue）。
+class CCredential : public ICredentialProviderCredential3Absentia
 {
 public:
     CCredential() : _cRef(1), _pcpce(nullptr), _unlock(false), _hTileBmp(nullptr), _tileBmpTried(false) {}
@@ -762,6 +951,13 @@ public:
         if (riid == IID_IUnknown || riid == IID_ICredentialProviderCredential || riid == IID_ICredentialProviderCredential2)
         {
             *ppv = static_cast<ICredentialProviderCredential2*>(this);
+            AddRef();
+            return S_OK;
+        }
+        // 未公开的 V3：查到了就走 GetBitmapBufferValue（alpha 能保留）
+        if (riid == IID_ICredentialProviderCredential3Absentia)
+        {
+            *ppv = static_cast<ICredentialProviderCredential3Absentia*>(this);
             AddRef();
             return S_OK;
         }
@@ -840,6 +1036,8 @@ public:
         }
     }
 
+    // 老接口（有文档）：HBITMAP。LogonUI 用它绘制时 alpha 不参与合成，
+    // 透明区会连同 RGB 一起贴出来，所以位图里 alpha==0 的像素特意填了 #1A1E24。
     IFACEMETHODIMP GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp) override
     {
         if (!phbmp) return E_INVALIDARG;
@@ -851,25 +1049,48 @@ public:
         if (!_hTileBmp && !_tileBmpTried)
         {
             _tileBmpTried = true;
-            const UINT pngSize = TilePngTargetSize();
-            const unsigned char* png = kTilePng48;
-            DWORD cbPng = (DWORD)sizeof(kTilePng48);
-            if (pngSize == 144)
-            {
-                png = kTilePng144;
-                cbPng = (DWORD)sizeof(kTilePng144);
-            }
-            else if (pngSize == 96)
-            {
-                png = kTilePng96;
-                cbPng = (DWORD)sizeof(kTilePng96);
-            }
-            _hTileBmp = DecodePngToBitmap(png, cbPng);
-            LogLine("GetBitmapValue tile png=%u bytes=%u hbmp=%p", pngSize, (unsigned)cbPng, (void*)_hTileBmp);
+            _hTileBmp = CreateLegacyTileBitmap();
         }
 
         *phbmp = _hTileBmp;
         return _hTileBmp ? S_OK : E_FAIL;
+    }
+
+    // 未公开接口 ICredentialProviderCredential3：直接交 BITMAPINFOHEADER + 预乘
+    // alpha 的 32bpp 像素。这条路径 alpha 会被合成，锁屏上才是真透明。
+    // 返回失败码时 LogonUI 会自己回退到上面的 GetBitmapValue。
+    IFACEMETHODIMP GetBitmapBufferValue(DWORD dwFieldID, DWORD* pImageBufferSize,
+        BYTE** ppImageBuffer) override
+    {
+        if (!pImageBufferSize || !ppImageBuffer) return E_INVALIDARG;
+        *pImageBufferSize = 0;
+        *ppImageBuffer = nullptr;
+        if (dwFieldID != FI_TILE_IMAGE) return E_NOTIMPL;
+
+        if (TileLegacyModeRequested())
+        {
+            LogLine("GetBitmapBufferValue: tile-legacy.flag 存在，回退 GetBitmapValue");
+            return E_FAIL;
+        }
+
+        // 懒构建 + 缓存，每次调用只做一次 CoTaskMemAlloc + memcpy
+        if (!_tileBufferTried)
+        {
+            _tileBufferTried = true;
+            if (!BuildTileBufferBytes(_tileBufferBytes))
+                _tileBufferBytes.clear();
+        }
+        if (_tileBufferBytes.empty()) return E_FAIL;
+
+        const DWORD total = (DWORD)_tileBufferBytes.size();
+        BYTE* buffer = (BYTE*)CoTaskMemAlloc(total);
+        if (!buffer) return E_OUTOFMEMORY;
+        memcpy(buffer, _tileBufferBytes.data(), total);
+
+        *pImageBufferSize = total;
+        *ppImageBuffer = buffer;
+        LogLine("GetBitmapBufferValue ok bytes=%u", (unsigned)total);
+        return S_OK;
     }
 
     IFACEMETHODIMP GetCheckboxValue(DWORD, BOOL* pbChecked, PWSTR* ppszLabel) override
@@ -968,8 +1189,10 @@ private:
     ICredentialProviderCredentialEvents* _pcpce;
     std::wstring _userSid;
     bool _unlock;
-    HBITMAP _hTileBmp;      // 懒创建的磁贴图标，析构时 DeleteObject
-    bool _tileBmpTried;     // 解码失败后不再重试，避免每次调用都撞 WIC
+    HBITMAP _hTileBmp;              // 懒创建的老接口位图，析构时 DeleteObject
+    bool _tileBmpTried;             // 解码失败后不再重试，避免每次调用都撞 WIC
+    std::vector<BYTE> _tileBufferBytes;  // V3 缓冲区模板（BITMAPINFOHEADER + 像素）
+    bool _tileBufferTried = false;       // 同上，构建失败不重试
 };
 
 // ------------------------------------------------------------------- Provider

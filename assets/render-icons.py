@@ -3,7 +3,8 @@
 """Absentia 锁屏磁贴图标 —— 资产生成脚本（可重跑，输出确定）
 
 源文件（纯手工矢量，无外部素材）：
-  absentia-tile-v3.svg       v3  扫描框 + 五官（当前 CP 内嵌版本）
+  absentia-tile-v4.svg       v4  圆角卡片 + 扫描框 + 五官（当前 CP 内嵌版本）
+  absentia-tile-v3.svg       v3  扫描框 + 五官（纯线稿，无卡片）
   absentia-tile.svg          v1  脸轮廓 + 锁
   absentia-tile-v2-a.svg     v2A 脸轮廓 + 锁（细线精修）
   absentia-tile-v2-b.svg     v2B 取景框 + 锁
@@ -13,10 +14,13 @@
 ICO：各尺寸独立渲染后手工打包，避免小尺寸重采样发糊
 C 数组：把内嵌版本的 48/96/144 三档 PNG 写进 TileImageData.h
 
-为什么是 48/96/144（而不是 32/48）：
-  LogonUI 的 V2 磁贴图标在 100% DPI 下就是 48x48。给 32x32 会被缩放，
-  而 GDI 的 SRCCOPY 缩放路径不认 alpha —— 透明区会渲染成黑色方块。
-  尺寸对齐后走的是 AlphaBlend，alpha 才生效。
+为什么是 48/60/72/84/96/120/144（7 档，而不是 48/96/144 三档）：
+  LogonUI 的 V2 磁贴图标是 48 DIP（100% DPI = 48x48，见 Credential Provider
+  Technical Reference），实际像素尺寸 = 48 * dpi / 96。给错尺寸会触发宿主自己
+  缩放，而 GDI 的 SRCCOPY 缩放路径不认 alpha —— 透明区会渲染成黑色方块。
+  所以这里按常见缩放比（100/125/150/175/200/250/300%）逐档矢量直出。
+  重要：150% DPI（144 dpi）要的是 48*1.5 = 72，不是 96 —— 旧的三档算法在
+  150% 下必然选错，这是锁屏黑底一直没修干净的直接原因之一。
 
 用法：python render-icons.py
 """
@@ -30,11 +34,12 @@ from PIL import Image
 ASSETS = os.path.dirname(os.path.abspath(__file__))
 INKSCAPE = r"C:\Program Files\Inkscape\bin\inkscape.com"
 ICO_SIZES = (16, 24, 32, 48, 64)
-# CP 内嵌档位：100% / 200% / 300% DPI
-CP_SIZES = (48, 96, 144)
+# CP 内嵌档位：48 DIP × 常见缩放比（100%/125%/150%/175%/200%/250%/300%）
+CP_SIZES = (48, 60, 72, 84, 96, 120, 144)
 ALL_SIZES = tuple(sorted(set(ICO_SIZES) | set(CP_SIZES)))
 
-CP_VARIANT = "absentia-tile-v3"
+# 当前 CP 内嵌版本：v4（圆角卡片；想退回纯线稿就把这里改成 absentia-tile-v3）
+CP_VARIANT = "absentia-tile-v4"
 
 CP_HEADER = os.path.join(
     os.path.dirname(ASSETS), "cp", "AbsentiaCredentialProvider", "TileImageData.h")
@@ -140,13 +145,49 @@ HEADER_PROLOG = """// TileImageData.h -- Absentia 锁屏磁贴图标（PNG 字�
 // 本文件由 assets/render-icons.py 自动生成，请勿手改。
 // 重新生成：cd assets && python render-icons.py
 //
-// 三档位图对应 LogonUI 的磁贴图标尺寸：100% DPI = 48x48（V2 磁贴图标的基准尺寸），
-// 200% = 96x96，300% = 144x144。尺寸必须与 LogonUI 的目标尺寸对齐，否则它会缩放位图，
-// 而 GDI 的 SRCCOPY 缩放路径不识别 alpha 通道，透明背景会被画成黑色方块。
-// Provider.cpp 里按系统 DPI 选一档，用 WIC 解码成 32bpp PBGRA 后交给 LogonUI。
+// 每一档都是「48 DIP 磁贴图标」在某个缩放比下的精确像素尺寸（48 * dpi / 96）：
+//   48 = 100%  60 = 125%  72 = 150%  84 = 175%  96 = 200%  120 = 250%  144 = 300%
+// 尺寸必须与 LogonUI 要的尺寸一致：对不上时宿主会缩放，而 GDI 的 SRCCOPY
+// 缩放路径不识别 alpha 通道，透明背景就变成黑色方块。
+// Provider.cpp 按系统 DPI 取一档，WIC 解码成 32bpp BGRA，再交给
+// ICredentialProviderCredential3::GetBitmapBufferValue（BITMAPINFO + 预乘 alpha）。
 #pragma once
 
+struct TilePngAsset
+{
+    unsigned size;               // 边长（像素），同时也是 48 * dpi / 96 的目标值
+    const unsigned char* data;   // PNG 字节
+    unsigned length;
+};
+
 """
+
+
+def transparent_fill_bgr(png_path):
+    """老 SRCCOPY 路径用的「透明区填充色」= 图形本体的预乘平均色。
+
+    只统计「半透明、且不是高亮图形」的像素：v4 的卡片本体（alpha≈209、深色）会命中，
+    纯线稿（v3，只有 alpha=0/部分/255 的白色线条）不命中，回落到 #1A1E24。
+    这样丢弃 alpha 时圆角外侧与卡片本体颜色接近，不会有「卡片套在方框里」的接缝。
+    """
+    img = Image.open(png_path).convert("RGBA")
+    px = img.load()
+    w, h = img.size
+    sb = sg = sr = n = 0
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a == 0 or a >= 250:
+                continue
+            if max(r, g, b) > 200:
+                continue
+            sb += b * a // 255
+            sg += g * a // 255
+            sr += r * a // 255
+            n += 1
+    if n == 0:
+        return None, 0
+    return (sr // n, sg // n, sb // n), n
 
 
 def write_cpp_header(png_by_size):
@@ -160,10 +201,30 @@ def write_cpp_header(png_by_size):
         for i in range(0, len(data), 20):
             parts.append("    " + "".join("0x%02X," % b for b in data[i:i + 20]) + "\n")
         parts.append("};\n\n")
+
+    fill, samples = transparent_fill_bgr(png_by_size[CP_SIZES[-1]])
+    if fill is None:
+        fill = TRANSPARENT_RGB
+    parts.append("// 老 HBITMAP 路径的透明区填充色（BGRA），= 图形本体的预乘平均色。\n")
+    parts.append("// 生成时取样 %d 个「半透明且非高亮」像素得到 RGB(%d,%d,%d)。\n"
+                 % (samples, fill[0], fill[1], fill[2]))
+    parts.append("static const unsigned char kTileTransparentFillBgr[3] = { %d, %d, %d };\n\n"
+                 % (fill[2], fill[1], fill[0]))
+
+    parts.append("// 按 DPI 选档时用这张表：先找精确匹配，找不到取比目标大的最小一档\n")
+    parts.append("static const TilePngAsset kTilePngAssets[] =\n{\n")
+    for size in CP_SIZES:
+        parts.append("    { %3d, kTilePng%-3d, sizeof(kTilePng%-3d) },\n" % (size, size, size))
+    parts.append("};\n\n")
+    parts.append("static const unsigned kTilePngAssetCount =\n")
+    parts.append("    (unsigned)(sizeof(kTilePngAssets) / sizeof(kTilePngAssets[0]));\n")
+
     with open(CP_HEADER, "w", encoding="utf-8", newline="\r\n") as f:
         f.write("".join(parts))
     print("  OK %s %dB" % (os.path.relpath(CP_HEADER, os.path.dirname(ASSETS)),
                            os.path.getsize(CP_HEADER)))
+    print("     透明区填充色（老路径兜底）RGB(%d,%d,%d)  取样=%d"
+          % (fill[0], fill[1], fill[2], samples))
 
 
 def verify(path, size=None):
@@ -181,12 +242,12 @@ def verify(path, size=None):
           % (os.path.basename(path), img.size[0], img.size[1], os.path.getsize(path), covered))
 
 
-def _srccopy_view(im, bg):
-    """模拟 LogonUI 的 SRCCOPY 绘制：alpha 被忽略，位图的 RGB 原样贴上去。
+def _srccopy_view(im, fill=TRANSPARENT_RGB):
+    """模拟「alpha 被丢弃」的绘制方式（GDI SRCCOPY / StretchBlt）。
 
-    CP 端解码后的位图里，alpha==0 的像素 RGB 已被填成磁贴底色，
-    其余像素是预乘后的值；这里按同样规则还原，放大后重采样会破坏透明区
-    RGB（Pillow 会把 alpha=0 的 RGB 清零），所以每个像素都重算一遍。
+    CP 交给老接口 GetBitmapValue 的位图里，alpha==0 的像素 RGB 已被填成
+    图形本体的平均色，其余像素是预乘后的值；丢弃 alpha 后就等于把这些 RGB
+    原样贴到屏幕上 —— 也就是老路径在锁屏上的样子。
     """
     img = im.copy()
     px = img.load()
@@ -195,7 +256,7 @@ def _srccopy_view(im, bg):
         for x in range(w):
             r, g, b, a = px[x, y]
             if a == 0:
-                px[x, y] = (bg[0], bg[1], bg[2], 255)
+                px[x, y] = (fill[0], fill[1], fill[2], 255)
             elif a == 255:
                 px[x, y] = (r, g, b, 255)
             else:
@@ -203,46 +264,77 @@ def _srccopy_view(im, bg):
     return img
 
 
-def build_preview(mono, prefix):
-    """三联预览：
-    上   深色底 + AlphaBlend 合成  -> 透明路径下锁屏应看到的样子
-    中   深色底 + SRCCOPY 直贴    -> 当前真机实际走的样子（透明区=#1A1E24）
-    下   浅色底 + SRCCOPY 直贴    -> 极端情况：壁纸很亮时能不能看
-    """
-    W = 660
-    canvas = Image.new("RGBA", (W, 430), (26, 26, 28, 255))
+def _gradient(size, top, bottom):
+    """竖向渐变墙纸，用来看透明区到底透没透。"""
     from PIL import ImageDraw
+    im = Image.new("RGBA", (size[0], size[1]), top + (255,))
+    d = ImageDraw.Draw(im)
+    for y in range(size[1]):
+        t = y / max(1, size[1] - 1)
+        c = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+        d.line([(0, y), (size[0], y)], fill=c + (255,))
+    return im
+
+
+def _label_font(px=14):
+    from PIL import ImageFont
+    for cand in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"):
+        try:
+            return ImageFont.truetype(cand, px)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def build_preview(mono, prefix, fill=None):
+    if fill is None:
+        fill = TRANSPARENT_RGB
+    """四联预览（每联都画 48/60/72/96 四档 + 72 与 96 的 2x 放大）：
+
+    A  深色墙纸 + alpha 合成   -> V3 缓冲区路径生效时锁屏上应看到的样子
+    B  浅色墙纸 + alpha 合成   -> 同上，浅色墙纸下的对照
+    C  浅色墙纸 + 丢弃 alpha   -> 老 GetBitmapValue 路径（透明区显 #1A1E24 方块）
+    D  深色墙纸 + 丢弃 alpha   -> 上一轮修复后的真机样子
+    """
+    from PIL import ImageDraw
+    W, STRIP = 800, 200
+    dark = ((24, 28, 34), (52, 60, 74))
+    light = ((226, 234, 246), (255, 255, 255))
+    canvas = Image.new("RGBA", (W, STRIP * 4), (18, 18, 20, 255))
     d = ImageDraw.Draw(canvas)
+    font = _label_font(15)
 
-    def strip(y, bg_color, mode, label):
-        pad = Image.new("RGBA", (W, 96), bg_color + (255,))
-        x = 20
-        for s in (16, 24, 32, 48, 64):
+    def strip(idx, wall, blend, label):
+        y0 = idx * STRIP
+        pad = _gradient((W, STRIP), wall[0], wall[1])
+        x = 24
+        for s in (48, 60, 72, 96):
             im = Image.open(mono[s]).convert("RGBA")
-            pad.alpha_composite(im if mode == "blend" else _srccopy_view(im, bg_color), (x, 22))
-            x += s + 14
-        # 右侧 2x 放大
-        im48 = Image.open(mono[48]).convert("RGBA").resize((96, 96), Image.LANCZOS)
-        im96 = Image.open(mono[96]).convert("RGBA").resize((96, 96), Image.LANCZOS)
-        for i, im in enumerate((im48, im96)):
-            pad.alpha_composite(im if mode == "blend" else _srccopy_view(im, bg_color),
-                                (330 + i * 110, 0))
-        canvas.alpha_composite(pad, (0, y))
-        d.text((20, y + 4), label, fill=(150, 200, 255, 255))
+            pad.alpha_composite(im if blend else _srccopy_view(im, fill), (x, (STRIP - s) // 2))
+            x += s + 16
+        # 右侧：72 与 96 各放大到 192 显示（strip 高 200，放得下）
+        for i, s in enumerate((72, 96)):
+            im = Image.open(mono[s]).convert("RGBA").resize((192, 192), Image.LANCZOS)
+            pad.alpha_composite(im if blend else _srccopy_view(im, fill), (392 + i * 204, 4))
+        canvas.alpha_composite(pad, (0, y0))
+        d.text((24, y0 + 8), label, fill=(255, 255, 255, 240), font=font)
 
-    strip(18, (26, 30, 36), "blend", "A  AlphaBlend 路径（透明区完全透明，理想情况）")
-    strip(140, (26, 30, 36), "srccopy", "B  SRCCOPY 路径（真机现状：透明区显 #1A1E24）")
-    strip(262, (208, 208, 214), "srccopy", "C  SRCCOPY + 浅色底（最坏情况参考）")
+    strip(0, dark, True, "A  深色墙纸 + 保留 alpha（V3 缓冲区路径，期望效果）")
+    strip(1, light, True, "B  浅色墙纸 + 保留 alpha（同上）")
+    strip(2, light, False, "C  浅色墙纸 + 丢弃 alpha（老 HBITMAP 路径：透明区 = #%02X%02X%02X 方块）"
+          % (fill[0], fill[1], fill[2]))
+    strip(3, dark, False, "D  深色墙纸 + 丢弃 alpha（上一轮修复后的真机表现）")
 
     out = os.path.join(ASSETS, prefix + "-preview.png")
     canvas.save(out)
-    print("  OK %-28s %dx%d %6dB（AlphaBlend / SRCCOPY / 浅底 三联）"
+    print("  OK %-28s %dx%d %6dB（alpha / 丢 alpha × 深/浅墙纸 四联）"
           % (prefix + "-preview.png", canvas.size[0], canvas.size[1], os.path.getsize(out)))
 
 
 def main():
     variants = [
-        ("absentia-tile-v3.svg", "absentia-tile-v3", True),
+        ("absentia-tile-v4.svg", "absentia-tile-v4", True),
+        ("absentia-tile-v3.svg", "absentia-tile-v3", False),
         ("absentia-tile.svg", "absentia-tile", False),
         ("absentia-tile-v2-a.svg", "absentia-tile-v2-a", False),
         ("absentia-tile-v2-b.svg", "absentia-tile-v2-b", False),
@@ -268,7 +360,8 @@ def main():
         verify(p, s)
 
     print("== 预览图 ==")
-    build_preview(maps["absentia-tile-v3"], "absentia-tile-v3")
+    preview_fill, _ = transparent_fill_bgr(maps[CP_VARIANT][CP_SIZES[-1]])
+    build_preview(maps[CP_VARIANT], CP_VARIANT, preview_fill)
 
     print("== 生成 C++ 字节数组（嵌入版本：%s） ==" % CP_VARIANT)
     write_cpp_header(maps[CP_VARIANT])

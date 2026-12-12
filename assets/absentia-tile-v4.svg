@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Absentia · 锁屏磁贴图标 v4「圆角卡片 + 扫描框 + 五官」
+     与 v3 的唯一区别：图形放进一块半透明圆角卡片里，其余几何完全沿用 v3。
+
+     为什么改：
+       v3 是「白色线条 + 完全透明背景」。锁屏宿主一旦丢弃 alpha（老 GetBitmapValue
+       路径就是），透明区会连同 CP 填进去的 #1A1E24 一起贴出来 —— 就是用户看到的黑方块；
+       而 alpha 真生效时，白线在浅色墙纸上又几乎看不见。两条路都不好看。
+       v4 把「背景」做进图里：卡片本体 88% 不透明的深色渐变 + 一圈极淡亮边，
+       任何墙纸上都读作「故意设计的圆角卡片」，同时四周仍是真透明：
+         - alpha 生效：卡片半透明，墙纸会透上来一点，圆角是真的圆角
+         - alpha 被丢弃：透明区填的 #1A1E24 与卡片最暗处 #161A21 接近，
+           看到的是一整块深色方块，不会出现「卡片套在更黑的方框里」的割裂感
+     几何：卡片 2..30（28 单位）、圆角 7、内缩亮边 0.5；图形沿用 v3（5.2..26.8）居中。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="card" x1="4" y1="3" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#333B47" stop-opacity="0.88"/>
+      <stop offset="0.55" stop-color="#20262F" stop-opacity="0.88"/>
+      <stop offset="1" stop-color="#161A21" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="4" y1="3" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 卡片：圆角 7（28 单位的 25%），半透明深色渐变 -->
+  <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#card)"/>
+  <!-- 内缩 0.5 的极淡亮边：让卡片在纯黑墙纸上也有轮廓 -->
+  <rect x="2.5" y="2.5" width="27" height="27" rx="6.6" fill="none"
+        stroke="url(#rim)" stroke-width="1"/>
+
+  <!-- 图形：与 v3 完全一致（四角扫描框 + 两圆点眼 + 嘴弧） -->
+  <g stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M5.2 11.2V7.2Q5.2 5.2 7.2 5.2H11.2"/>
+    <path d="M20.8 5.2H24.8Q26.8 5.2 26.8 7.2V11.2"/>
+    <path d="M5.2 20.8V24.8Q5.2 26.8 7.2 26.8H11.2"/>
+    <path d="M20.8 26.8H24.8Q26.8 26.8 26.8 24.8V20.8"/>
+    <path d="M12.8 18.4Q16 21.4 19.2 18.4"/>
+  </g>
+  <g fill="#FFFFFF">
+    <circle cx="12.8" cy="14.2" r="1.1"/>
+    <circle cx="19.2" cy="14.2" r="1.1"/>
+  </g>
+</svg>
