@@ -8,10 +8,15 @@
 // 定时刷新、状态管道、截图全部保持原样。
 #define NOMINMAX
 #include <windows.h>
+// GDI+ 只用来画 Hint 卡片的抗锯齿圆角（Gdiplus::GraphicsPath + SmoothingModeAntiAlias）。
+// 它是 Windows 自带组件，静态链 gdiplus.lib 即可，没有额外的运行时依赖。
+// 必须排在 windows.h 之后。
+#include <gdiplus.h>
 #include <cstdio>
 #include <cstring>
 #include <cstdarg>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include "../third_party/nlohmann/json.hpp"
@@ -19,6 +24,39 @@
 static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
 
 static void Log(const char* fmt, ...);
+
+// ---- GDI+ 生命周期 ---------------------------------------------------------
+// GDI 的 RoundRect 是整数像素填充，圆角处没有任何覆盖率混合，四个角只能是台阶；
+// GDI+ 的路径渲染自带覆盖率抗锯齿，正好用来做「WPF Border CornerRadius」那种圆角。
+static ULONG_PTR g_gdiplusToken = 0;
+static bool g_gdiplusReady = false;
+
+static bool InitGdiplus()
+{
+    Gdiplus::GdiplusStartupInput input;
+    input.GdiplusVersion = 1;
+    input.DebugEventCallback = nullptr;
+    input.SuppressBackgroundThread = FALSE;
+    input.SuppressExternalCodecs = TRUE;   // 只画矢量形状，不需要图像编解码器
+    g_gdiplusReady =
+        Gdiplus::GdiplusStartup(&g_gdiplusToken, &input, nullptr) == Gdiplus::Ok;
+    return g_gdiplusReady;
+}
+
+// 接管进程生命周期：wWinMain 里有多条 return，靠析构保证 GdiplusShutdown 一定被调用
+struct GdiplusLifetime
+{
+    bool ready = false;
+
+    GdiplusLifetime() { ready = InitGdiplus(); }
+
+    ~GdiplusLifetime()
+    {
+        if (ready && g_gdiplusToken)
+            Gdiplus::GdiplusShutdown(g_gdiplusToken);
+        g_gdiplusReady = false;
+    }
+};
 
 static HWND g_hwnd = nullptr;
 static int g_escapeIdx = 0;
@@ -262,23 +300,105 @@ static void Log(const char* fmt, ...)
     fputc('\n', f); fclose(f);
 }
 
+// 命名管道是主循环里唯一会阻塞的调用：服务端在、但暂时不回话时，同步 ReadFile 会一直等下去。
+// 一旦卡在这里，整个进程中唯一的信息泵停摆——键盘钩子的低级回调要经本线程的消息队列派发，
+// WM_PAINT 也不会被处理，秒刷新自然跟着停。所以这里改成 overlapped + 短超时（上限 50ms）。
+//
+// 两个超时点：
+//   * 连接：管道实例全忙时 CreateFileW 返回 ERROR_PIPE_BUSY，用 WaitNamedPipeW 限住这段等待；
+//   * 读写：WaitForSingleObject(hEvent, 50)，超时立刻 CancelIoEx 放弃，本轮按 offline 处理。
+// 读/写都完成后逾时也未完成时，会先 CancelIoEx 再关句柄，避免关句柄时顺手把挂起的 IO 卡住。
+static const DWORD PIPE_IO_TIMEOUT_MS = 50;
+static const DWORD PIPE_CONNECT_TIMEOUT_MS = 30;
+
+static HANDLE OpenStatePipe()
+{
+    const ULONGLONG deadline = GetTickCount64() + PIPE_CONNECT_TIMEOUT_MS;
+    for (;;)
+    {
+        HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE)
+            return pipe;
+
+        if (GetLastError() != ERROR_PIPE_BUSY)
+            return INVALID_HANDLE_VALUE;   // 服务端根本没起（或没权限），不必等
+
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+            return INVALID_HANDLE_VALUE;
+        if (!WaitNamedPipeW(PIPE_NAME, (DWORD)(deadline - now)))
+            return INVALID_HANDLE_VALUE;
+    }
+}
+
+// overlapped 版本的「同步」WriteFile：最多等 timeoutMs，超时 / 失败都返回 false
+static bool PipeWrite(HANDLE pipe, HANDLE evt, const void* data, DWORD bytes, DWORD timeoutMs)
+{
+    OVERLAPPED ov = {};
+    ov.hEvent = evt;
+    ResetEvent(evt);
+
+    DWORD done = 0;
+    if (WriteFile(pipe, data, bytes, &done, &ov))
+        return true;
+    if (GetLastError() != ERROR_IO_PENDING)
+        return false;
+    if (WaitForSingleObject(evt, timeoutMs) != WAIT_OBJECT_0)
+        return false;
+    return GetOverlappedResult(pipe, &ov, &done, FALSE) != FALSE;
+}
+
+static bool PipeRead(HANDLE pipe, HANDLE evt, void* data, DWORD bytes, DWORD* got, DWORD timeoutMs)
+{
+    OVERLAPPED ov = {};
+    ov.hEvent = evt;
+    ResetEvent(evt);
+
+    DWORD done = 0;
+    if (ReadFile(pipe, data, bytes, &done, &ov))
+    {
+        *got = done;
+        return true;
+    }
+    if (GetLastError() != ERROR_IO_PENDING)
+        return false;
+    if (WaitForSingleObject(evt, timeoutMs) != WAIT_OBJECT_0)
+        return false;
+    if (!GetOverlappedResult(pipe, &ov, &done, FALSE))
+        return false;
+    *got = done;
+    return true;
+}
+
 static std::string QuerySupervisor()
 {
-    HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-        OPEN_EXISTING, 0, nullptr);
+    std::string reply = "offline";
+
+    HANDLE pipe = OpenStatePipe();
     if (pipe == INVALID_HANDLE_VALUE)
-        return "offline";
+        return reply;
+
+    HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!evt)
+    {
+        CloseHandle(pipe);
+        return reply;
+    }
 
     const char* req = "QUERY\n";
-    DWORD written = 0;
-    WriteFile(pipe, req, (DWORD)strlen(req), &written, nullptr);
-    FlushFileBuffers(pipe);
-
     char buf[256] = {};
     DWORD got = 0;
-    std::string reply = "offline";
-    if (ReadFile(pipe, buf, sizeof(buf) - 1, &got, nullptr) && got > 0)
+
+    // 先写后读；写失败也要继续读（服务端可能已经在我们写之前就写好了回复）
+    if (!PipeWrite(pipe, evt, req, (DWORD)strlen(req), PIPE_IO_TIMEOUT_MS))
+        CancelIoEx(pipe, nullptr);
+    if (PipeRead(pipe, evt, buf, sizeof(buf) - 1, &got, PIPE_IO_TIMEOUT_MS) && got > 0)
         reply.assign(buf, got);
+
+    // 统一收尾：取消所有仍未完成的 IO，再关句柄
+    CancelIoEx(pipe, nullptr);
+    CloseHandle(evt);
     CloseHandle(pipe);
 
     while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n'))
@@ -584,6 +704,36 @@ static std::wstring FormatDateTime(const std::wstring& format, const SYSTEMTIME&
         }
     }
     return out;
+}
+
+// 格式串里是否用到了亚秒（f / ff / fff / ffff / fffff / fffffff）：
+// 引号 '...' / "..." 里的字面量与反斜杠转义不算。只有真的用到了才需要提高刷新频率。
+static bool FormatHasFractionalSeconds(const std::wstring& format)
+{
+    const size_t n = format.size();
+    for (size_t i = 0; i < n;)
+    {
+        const wchar_t c = format[i];
+        if (c == L'\'' || c == L'"')
+        {
+            const wchar_t quote = c;
+            ++i;
+            while (i < n && format[i] != quote)
+                ++i;
+            if (i < n)
+                ++i;
+            continue;
+        }
+        if (c == L'\\' && i + 1 < n)
+        {
+            i += 2;
+            continue;
+        }
+        if (c == L'f')
+            return true;
+        ++i;
+    }
+    return false;
 }
 
 // ---- 字体 ---------------------------------------------------------------
@@ -1036,6 +1186,55 @@ static bool MaybeReloadLayout()
     return true;
 }
 
+// ---- 时钟节拍 ------------------------------------------------------------
+// 秒刷新不再由 WM_TIMER 触发：WM_TIMER 是低优先级消息，系统会把积压的同类定时器消息合并，
+// 主循环里只要有一次阻塞（管道读超时、布局重载），消息泵就停住，恢复后那些被合并掉的
+// 定时器消息表现为「停 2~3 秒再连跳 2~3 秒」。现在改成主循环自己按 GetLocalTime 判断。
+
+// 「显示内容真正依赖的时间」的签名：时分秒（亚秒格式再并上毫秒）。
+// 只有签名变了才重画，所以秒刷新严格是每来一个新秒一次，不会多画也不会漏。
+static unsigned long long TimeSignature(const SYSTEMTIME& st, bool subSecond)
+{
+    unsigned long long key =
+        (unsigned long long)st.wHour * 3600ull +
+        (unsigned long long)st.wMinute * 60ull +
+        (unsigned long long)st.wSecond;
+    if (subSecond)
+        key = key * 1000ull + (unsigned long long)st.wMilliseconds;
+    return key;
+}
+
+// 布局里是否有可见的 Clock / Date 组件用了亚秒格式：有就按 ~60Hz 刷新，没有就按秒节拍。
+static bool LayoutUsesSubSecond()
+{
+    for (const auto& c : GetLayout().components)
+    {
+        if (!c.visible)
+            continue;
+        if (c.kind != CK_Clock && c.kind != CK_Date)
+            continue;
+        if (FormatHasFractionalSeconds(c.format))
+            return true;
+    }
+    return false;
+}
+
+// QPC 毫秒（自进程启动以来的绝对值没意义，这里只用差值）。
+// GetTickCount64 的分辨率约等于系统定时器粒度（15.6ms），量「秒间隔」会自带量化误差，
+// 所以验收日志用 QPC 计时。
+static double QpcNowMs()
+{
+    static LARGE_INTEGER freq = {};
+    if (freq.QuadPart == 0)
+        QueryPerformanceFrequency(&freq);
+
+    LARGE_INTEGER now = {};
+    QueryPerformanceCounter(&now);
+    if (freq.QuadPart == 0)
+        return 0.0;
+    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
 // ---- 绘制 ---------------------------------------------------------------
 
 static std::wstring ComponentText(const LayoutComponent& c, const SYSTEMTIME& st,
@@ -1100,6 +1299,89 @@ static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, i
     TextOutW(dc, dx, y, text.c_str(), (int)text.size());
 }
 
+// 一段圆角矩形的路径：四段 AddArc 拼起来，半径按像素取整，四角几何完全相同。
+static void AddRoundRectPath(Gdiplus::GraphicsPath& path,
+    float left, float top, float right, float bottom, float radius)
+{
+    float r = radius;
+    const float halfW = (right - left) * 0.5f;
+    const float halfH = (bottom - top) * 0.5f;
+    if (r > halfW) r = halfW;
+    if (r > halfH) r = halfH;
+    if (r < 0.0f) r = 0.0f;
+
+    const float d = r * 2.0f;
+    path.AddArc(left, top, d, d, 180.0f, 90.0f);            // 左上
+    path.AddArc(right - d, top, d, d, 270.0f, 90.0f);       // 右上
+    path.AddArc(right - d, bottom - d, d, d, 0.0f, 90.0f);  // 右下
+    path.AddArc(left, bottom - d, d, d, 90.0f, 90.0f);      // 左下
+    path.CloseFigure();
+}
+
+// 卡片本体的圆角：GDI+ 路径 + 抗锯齿。
+//
+// 为什么不用 GDI 的 RoundRect：
+//   * 它是整数像素填充，圆角弧线没有覆盖率混合，4 个角一律是台阶（1080p 下半径才 7px，锯齿非常显眼）；
+//   * 它的椭圆参数是「宽高」，半径只能落在整数像素上，填充与描边各算一遍内切椭圆，视觉半径不均匀。
+//
+// GDI+ 这边与 WPF Border.CornerRadius 是同一套几何：四段 AddArc，SmoothingModeAntiAlias 负责
+// 边缘覆盖率混合。实测两条要点（都在 Overlay.exe --render-hint 离屏自检里逐像素核对过）：
+//   1. 填充用「不透明色」是精确的；GDI+ 对半透明色的抗锯齿会重复混合（1px 的 0x2A 白线会画成
+//      两像素宽、亮度约 2 倍）。所以描边沿用原来的做法——先把 #2AFFFFFF 按背景混合成不透明色；
+//   2. GDI+ 的坐标是「像素中心在整数上」，路径取 [x-0.5, x+w-0.5] 才正好覆盖像素列 x..x+w-1
+//      （GDI 里 (x, x+w) 的语义），否则整张卡片会偏右/偏下一个像素。
+// 1px 描边用「外框路径 - 内缩 1px 的内框路径」的奇偶填充环来做，而不是 Pen：
+// Pen 的 1px 中轴落在像素边界上会被 AA 摊成两像素，环填充则严格只占最外一像素。
+static bool PaintRoundedCardGdiplus(HDC dc, int x, int y, int w, int h, int radius)
+{
+    if (!g_gdiplusReady || w <= 1 || h <= 1 || radius <= 0)
+        return false;
+
+    Gdiplus::Graphics gfx(dc);
+    if (gfx.GetLastStatus() != Gdiplus::Ok)
+        return false;
+
+    gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+    gfx.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+    gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
+
+    // 覆盖像素列 x..x+w-1、行 y..y+h-1（与 GDI 的 (x, y, x+w, y+h) 完全一致）
+    const float left = (float)x - 0.5f;
+    const float top = (float)y - 0.5f;
+    const float right = (float)(x + w) - 0.5f;
+    const float bottom = (float)(y + h) - 0.5f;
+
+    Gdiplus::GraphicsPath body;
+    AddRoundRectPath(body, left, top, right, bottom, (float)radius);
+    if (body.GetLastStatus() != Gdiplus::Ok)
+        return false;
+
+    const Gdiplus::SolidBrush fill(Gdiplus::Color(255,
+        (BYTE)GetRValue(CARD_BG),
+        (BYTE)GetGValue(CARD_BG),
+        (BYTE)GetBValue(CARD_BG)));
+    if (gfx.FillPath(&fill, &body) != Gdiplus::Ok)
+        return false;
+
+    // 描边：0x2AFFFFFF 与旧 GDI 代码一样先按背景混合（见上面第 1 点），再作为不透明 1px 环填充。
+    // 环的内框半径取 radius-1，保证四周环宽一致（WPF 的 BorderThickness=1 也是这个效果）。
+    Gdiplus::GraphicsPath inner;
+    AddRoundRectPath(inner, left + 1.0f, top + 1.0f, right - 1.0f, bottom - 1.0f,
+        (float)radius - 1.0f);
+
+    Gdiplus::GraphicsPath ring(Gdiplus::FillModeAlternate);
+    ring.AddPath(&body, FALSE);
+    ring.AddPath(&inner, FALSE);
+
+    const COLORREF line = BlendOnBg(CARD_LINE_ARGB, OVERLAY_BG);
+    const Gdiplus::SolidBrush ringBrush(Gdiplus::Color(255,
+        (BYTE)GetRValue(line), (BYTE)GetGValue(line), (BYTE)GetBValue(line)));
+    gfx.FillPath(&ringBrush, &ring);
+    gfx.Flush();   // 必须在交回 GDI（TextOut）之前把 GDI+ 缓冲冲掉
+    return true;
+}
+
 // 提示卡片：圆角矩形 + 三行文字（标题 / 按键序列 / 脚注），三行都不带括号
 static void PaintHintCard(HDC dc, const LayoutComponent& c, int x, int y, int w, int h, double scale)
 {
@@ -1108,16 +1390,28 @@ static void PaintHintCard(HDC dc, const LayoutComponent& c, int x, int y, int w,
 
     const int radius = (int)lround(HINT_RADIUS * scale);
 
+    // 单独取证（相机）：先画卡片本体，不要裁剪。
+    // 原来 SaveDC + IntersectClipRect(x+1, y+1, ...) 把 RoundRect 也一起裁了，
+    // 描边最外一像素被切掉半圈，四角看起来更不齐。
+    if (!PaintRoundedCardGdiplus(dc, x, y, w, h, radius))
+    {
+        // GDI+ 不可用（极端情况）时的退化路径：保持原来的整数像素 RoundRect。
+        // 注意先取回旧对象再删，别把新画刷/画笔留在 DC 里当悬垂句柄。
+        const HBRUSH fill = CreateSolidBrush(CARD_BG);
+        const HPEN pen = CreatePen(PS_SOLID, 1, BlendOnBg(CARD_LINE_ARGB, OVERLAY_BG));
+        const HGDIOBJ oldBrush = SelectObject(dc, fill);
+        const HGDIOBJ oldPen = SelectObject(dc, pen);
+        RoundRect(dc, x, y, x + w, y + h, radius * 2, radius * 2);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(fill);
+        DeleteObject(pen);
+    }
+
     // WPF 的 Border 会把超出卡片的内容裁掉（内层 TextBlock 只拿到卡片内宽），GDI 默认不裁，
-    // 所以这里 SaveDC + 裁剪到卡片内框，画完 RestoreDC；对象要先 RestoreDC 取消选中再删。
+    // 所以文字部分 SaveDC + 裁剪到卡片内框，画完 RestoreDC。
     const int saved = SaveDC(dc);
     IntersectClipRect(dc, x + 1, y + 1, x + w - 1, y + h - 1);
-
-    const HBRUSH fill = CreateSolidBrush(CARD_BG);
-    const HPEN pen = CreatePen(PS_SOLID, 1, BlendOnBg(CARD_LINE_ARGB, OVERLAY_BG));
-    SelectObject(dc, fill);
-    SelectObject(dc, pen);
-    RoundRect(dc, x, y, x + w, y + h, radius * 2, radius * 2);
 
     const int padX = (int)lround(HINT_PAD_X * scale);
     const int padY = (int)lround(HINT_PAD_Y * scale);
@@ -1150,8 +1444,132 @@ static void PaintHintCard(HDC dc, const LayoutComponent& c, int x, int y, int w,
 
     if (saved)
         RestoreDC(dc, saved);
-    DeleteObject(fill);
-    DeleteObject(pen);
+}
+
+// ---- 离屏自检 ------------------------------------------------------------
+// Overlay.exe --render-hint <输出.bmp> <缩放>
+//
+// 锁屏 overlay 只能在 Winlogon 安全桌面上显示，本机做交互式截图验证会打断用户，
+// 所以留一条「不开窗口、不切桌面、不碰 LogonUI」的离屏渲染入口：进程启动后直接把
+// Hint 卡片按给定缩放画进 32bpp 内存位图并写成 BMP，然后退出。
+// 验收（圆角抗锯齿）就靠这条路径取证。
+
+static std::vector<std::wstring> SplitCommandLine(const wchar_t* cmdLine)
+{
+    std::vector<std::wstring> out;
+    std::wstring cur;
+    bool inQuote = false;
+
+    for (const wchar_t* p = cmdLine; p && *p; ++p)
+    {
+        const wchar_t c = *p;
+        if (c == L'"')
+        {
+            inQuote = !inQuote;
+            continue;
+        }
+        if (!inQuote && (c == L' ' || c == L'\t'))
+        {
+            if (!cur.empty())
+            {
+                out.push_back(cur);
+                cur.clear();
+            }
+            continue;
+        }
+        cur.push_back(c);
+    }
+    if (!cur.empty())
+        out.push_back(cur);
+    return out;
+}
+
+// legacy = 强制走 GDI RoundRect 的退化路径，用来和 GDI+ 版本做同参数对照
+static int RenderHintCardToBmp(const std::wstring& path, double scale, bool legacy)
+{
+    if (!(scale > 0.05) || !(scale < 64.0))
+        scale = 1.0;
+
+    // 设计稿里 Hint 组件是 384×96，环绕 16 设计像素留白，方便看圆角与背景的过渡
+    const int cardW = (int)lround(384.0 * scale);
+    const int cardH = (int)lround(96.0 * scale);
+    const int margin = (int)lround(16.0 * scale) + 8;
+    const int imgW = cardW + margin * 2;
+    const int imgH = cardH + margin * 2;
+    if (imgW <= 0 || imgH <= 0)
+        return 1;
+
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = imgW;
+    bi.bmiHeader.biHeight = -imgH;   // 负高度 = 自上而下，写 BMP 时可整块输出
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!mem || !dib || !bits)
+    {
+        if (dib) DeleteObject(dib);
+        if (mem) DeleteDC(mem);
+        ReleaseDC(nullptr, screen);
+        Log("render-hint: CreateDIBSection failed %lu", GetLastError());
+        return 1;
+    }
+
+    const HGDIOBJ oldBmp = SelectObject(mem, dib);
+
+    HBRUSH bg = CreateSolidBrush(OVERLAY_BG);
+    RECT rc = { 0, 0, imgW, imgH };
+    FillRect(mem, &rc, bg);
+    DeleteObject(bg);
+
+    // 用内置默认布局（escapeHint 是钩子真正认的序列），不去读用户的 settings.json
+    g_layout = DefaultLayout();
+    g_layoutReady = true;
+
+    // PaintFrame 会先设 TRANSPARENT；这里单独走一遍，否则文字会带一块不透明底色
+    SetBkMode(mem, TRANSPARENT);
+    if (legacy)
+        g_gdiplusReady = false;   // 让 PaintHintCard 退回 GDI RoundRect 路径（仅自检用）
+
+    LayoutComponent card;
+    card.kind = CK_Hint;
+    card.fontSize = 11.5;
+    card.fontFamily = L"Microsoft YaHei UI, Segoe UI";
+    card.visible = true;
+    PaintHintCard(mem, card, margin, margin, cardW, cardH, scale);
+
+    SelectObject(mem, oldBmp);
+    GdiFlush();
+
+    BITMAPFILEHEADER bfh = {};
+    BITMAPINFOHEADER bih = bi.bmiHeader;
+    bih.biSizeImage = (DWORD)imgW * (DWORD)imgH * 4;
+    bfh.bfType = 0x4D42;
+    bfh.bfOffBits = sizeof(bfh) + sizeof(bih);
+    bfh.bfSize = bfh.bfOffBits + bih.biSizeImage;
+
+    bool ok = false;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") == 0 && f)
+    {
+        ok = fwrite(&bfh, 1, sizeof(bfh), f) == sizeof(bfh) &&
+             fwrite(&bih, 1, sizeof(bih), f) == sizeof(bih) &&
+             fwrite(bits, 1, bih.biSizeImage, f) == bih.biSizeImage;
+        fclose(f);
+    }
+
+    DeleteObject(dib);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+
+    Log("render-hint: %ls scale=%.4f card=%dx%d image=%dx%d ok=%d",
+        path.c_str(), scale, cardW, cardH, imgW, imgH, (int)ok);
+    return ok ? 0 : 1;
 }
 
 static void PaintFrame(HDC dc, const RECT& rc)
@@ -1298,6 +1716,7 @@ static void RestoreLogonUI()
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    // 只剩 5 秒一次的兜底刷新；秒刷新由主循环按 GetLocalTime 驱动，不再走这里。
     if (m == WM_TIMER) { InvalidateRect(h, nullptr, FALSE); return 0; }
 
     // 不擦背景：整窗都是我们自己画的，让系统擦会多一次填充、放大闪烁
@@ -1364,10 +1783,26 @@ static void EnableDpiAwareness()
     Log("dpi awareness: not enabled, metrics stay virtualized");
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
 {
     EnableDpiAwareness();
+    GdiplusLifetime gdiplus;   // 进程内第一个 GDI+ 对象之前必须完成 startup
     Log("overlay demo start");
+
+    // 离屏自检（不建窗口、不切桌面）：Overlay.exe --render-hint <out.bmp> [scale]
+    // 生产路径永远不会走到这里，命令行为空时行为与以前完全一致。
+    {
+        const std::vector<std::wstring> args = SplitCommandLine(lpCmdLine);
+        if (!args.empty() && args[0] == L"--render-hint")
+        {
+            const std::wstring out = args.size() > 1
+                ? args[1]
+                : std::wstring(L"C:\\ProgramData\\Absentia\\hint-card.bmp");
+            const double scale = args.size() > 2 ? wcstod(args[2].c_str(), nullptr) : 1.0;
+            const bool legacy = args.size() > 3 && args[3] == L"legacy";
+            return RenderHintCardToBmp(out, scale, legacy);
+        }
+    }
     // 注意：Winlogon 是安全桌面，SwitchDesktop 会被系统拒绝（183），
     // 所以 overlay 必须留在 Winlogon 桌面上，靠抢前台与 z-order 对抗 LogonUI。
     const bool onLockDesktop = false;
@@ -1401,33 +1836,98 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     ShowWindow(hwnd, SW_SHOW);
     ForceForeground(hwnd);
 
-    SetTimer(hwnd, 1, 1000, nullptr);
+    // 兜底刷新定时器：5 秒一次，只在主循环万一被外部长时间拖住时保证画面还会更新。
+    // 秒刷新不再依赖它——WM_TIMER 是低优先级消息，系统会把积压的同类消息合并，
+    // 主循环只要阻塞一次（管道读超时、布局重载），消息泵就停，恢复后那几秒的定时器消息
+    // 已经被合并掉，于是出现「某一秒停 2~3 秒、下一秒连跳 2~3 秒」。
+    // 现在时钟由主循环按 GetLocalTime 自己判断节拍（见下面的 tick 逻辑）。
+    SetTimer(hwnd, 1, 5000, nullptr);
     UpdateWindow(hwnd);
 
     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
     Log("keyboard hook installed=%d", hook != nullptr);
 
-    // 常驻：每 250ms 刷新状态，每 5 秒截一张图
+    // 常驻：主循环 tick 15ms（亚秒格式 8ms），状态管道每 200ms 一次，1s/6s/11s 各截一张图
     const ULONGLONG start = GetTickCount64();
     int shotIndex = 0;
+
+    // ---- 时钟节拍状态（取代 WM_TIMER）----
+    bool subSecond = LayoutUsesSubSecond();
+    bool haveTimeKey = false;
+    unsigned long long timeKey = 0;
+    std::string lastState(g_state);
+    double lastSim = g_sim;
+    ULONGLONG lastPaint = 0;
+    ULONGLONG lastStatePoll = 0;
+
+    // 秒变化间隔日志：默认只记异常拍（|Δ-1000ms| > 50ms），避免把 overlay.log 刷满；
+    // 需要完整分布时设 ABSENTIA_CLOCK_LOG=1，每一拍都记。
+    const bool logEveryBeat = EnvValue(L"ABSENTIA_CLOCK_LOG") == L"1";
+    int lastBeatSecond = -1;
+    double lastBeatAtMs = 0.0;
+
     while (true)
     {
-        RefreshState();
-        // 只在布局配置真的变了才主动重绘；时钟与状态刷新的显示由 WM_TIMER（每秒）驱动。
-        // 之前无条件每 250ms 重绘一次，整窗反复重画，看起来就是闪烁。
-        if (MaybeReloadLayout())
+        const ULONGLONG loopAt = GetTickCount64();
+
+        // 1) 状态管道：短超时（≤50ms）+ 200ms 节流。
+        //    supervisor 没起时 CreateFileW 立刻失败；起了但不回话时最多等 50ms，
+        //    消息泵与时钟不会再被它拖住。
+        if (loopAt - lastStatePoll >= 200)
         {
-            InvalidateRect(hwnd, nullptr, FALSE);
-            UpdateWindow(hwnd);
+            lastStatePoll = loopAt;
+            RefreshState();
         }
 
-        // LogonUI 会在我们不注意时把自己重新显示出来（系统会重建它），
-        // 所以每轮都检查一次：只要它可见就藏掉，同时把 overlay 顶回最前。
-        static ULONGLONG lastRaise = 0;
-        const ULONGLONG nowTick = GetTickCount64();
-        if (nowTick - lastRaise > 500)
+        // 2) 配置热重载（内部已限流到 3s 一次）；布局变了可能改变是否需要亚秒刷新
+        if (MaybeReloadLayout())
+            subSecond = LayoutUsesSubSecond();
+
+        // 3) 时钟：按「显示内容真正依赖的时间签名」判断要不要重画，不再等定时器消息
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        const unsigned long long key = TimeSignature(now, subSecond);
+        const bool timeChanged = !haveTimeKey || key != timeKey;
+        const bool stateChanged = strcmp(g_state, lastState.c_str()) != 0 || g_sim != lastSim;
+
+        // 亚秒格式下给一帧最小间隔 16ms（≈60Hz）；秒格式本来就是 1s 一次
+        const ULONGLONG minGap = subSecond ? 16 : 0;
+        if ((timeChanged || stateChanged) && loopAt - lastPaint >= minGap)
         {
-            lastRaise = nowTick;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);   // 立刻画，不等消息循环空闲，否则又变成「延迟一拍」
+            lastPaint = GetTickCount64();
+        }
+        if (timeChanged)
+        {
+            timeKey = key;
+            haveTimeKey = true;
+        }
+        lastState.assign(g_state);
+        lastSim = g_sim;
+
+        // 4) 秒变化间隔实测（QPC 计时）：主循环一旦被拖住，这里会直接暴露成 2000/3000ms
+        if (now.wSecond != lastBeatSecond)
+        {
+            const double atMs = QpcNowMs();
+            if (lastBeatSecond >= 0)
+            {
+                const double delta = atMs - lastBeatAtMs;
+                const double err = delta - 1000.0;
+                if (logEveryBeat || err > 50.0 || err < -50.0)
+                    Log("clock beat: second=%02u delta=%.1fms err=%+.1fms",
+                        (unsigned)now.wSecond, delta, err);
+            }
+            lastBeatSecond = (int)now.wSecond;
+            lastBeatAtMs = atMs;
+        }
+
+        // 5) LogonUI 会在我们不注意时把自己重新显示出来（系统会重建它），
+        //    所以每 500ms 检查一次：只要它可见就藏掉，同时把 overlay 顶回最前。
+        static ULONGLONG lastRaise = 0;
+        if (loopAt - lastRaise > 500)
+        {
+            lastRaise = loopAt;
 
             // 重新枚举：LogonUI 被系统重建过，重新把它压到下面
             HideLogonUI();
@@ -1437,6 +1937,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             ForceForeground(hwnd);
         }
 
+        // 6) 截图（保持原行为：1s / 6s / 11s）
         const int elapsed = (int)(GetTickCount64() - start);
         if (elapsed >= shotIndex * 5000 + 1000 && shotIndex < 3)
         {
@@ -1447,6 +1948,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             shotIndex++;
         }
 
+        // 7) 消息泵：低级键盘钩子的回调要走本线程消息队列派发，tick 越小触发越及时
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
@@ -1462,7 +1964,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        Sleep(250);
+
+        // 8) 小睡：15ms ≈ 系统定时器粒度（15.6ms），秒边界最晚约 16ms 后被发现；
+        //    亚秒格式用 8ms（实际同样被粒度抬到 ~15.6ms，约 64Hz）。绝不忙等。
+        Sleep(subSecond ? 8 : 15);
     }
 
     Log("overlay demo exit");
