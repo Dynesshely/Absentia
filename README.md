@@ -19,17 +19,20 @@
 Absentia.exe（用户会话）
   ├─ 摄像头抓帧 → YuNet 检测 + SFace 识别
   ├─ 状态机：Present / Absent / Paused / SafeLocked
-  └─ 缺席时按设置选择锁屏形态
+  ├─ 缺席时按设置选择锁屏形态
+  └─ 锁屏时把 Wallpaper Engine 实时画面经 \\.\pipe\AbsentiaWeFrame 推给服务
         │
         ▼
 SupervisorSvc.exe（Windows 服务，SYSTEM）
   ├─ 命名管道 \\.\pipe\AbsentiaState 汇总在场状态
   ├─ 轮询 LogonUI 判断锁屏 → 拉起 / 清理 Overlay
+  ├─ 把 WE 帧转存进 Global\AbsentiaWeFrame（只有 SYSTEM 建得出来，跨会话可见）
   └─ 转发状态给 Credential Provider
         │
         ▼
 Overlay.exe（Winlogon 安全桌面）
   ├─ 全屏遮罩界面（时间 / 日期 / 状态 / escape 提示）
+  ├─ 背景：纯色 / 静态图片 / Wallpaper Engine 实时帧（读共享内存，无帧 3 秒退回纯色）
   ├─ 低级键盘钩子：吞键 + escape 序列退出
   └─ 用 HidPoke.exe 注入一次驱动级点击，把 LogonUI 从锁屏第一屏切到凭据界面
         │

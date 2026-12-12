@@ -35,6 +35,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     private DispatcherTimer? _upgradeTimer;
     private DispatcherTimer? _overlaySwitchTimer;
     private System.Threading.Timer? _watchdog;
+
+    /// <summary>锁屏期间把 WE 实时画面推给 SupervisorSvc，最终由 Winlogon overlay 显示。</summary>
+    private WinlogonWeFramePump? _weFramePump;
     private DateTime _heartbeatUtc = DateTime.UtcNow;
     private bool _disposed;
 
@@ -392,16 +395,58 @@ public sealed class AppHost : IDisposable, ISettingsApplier
                     _ui.HideOverlay();
                     _blocker.Deactivate();
                     _state.MarkSystemLocked();
+
+                    // 锁屏后 Winlogon 桌面上会出现 Overlay.exe，它读的是 SupervisorSvc 转存的
+                    // Global 共享内存 —— 这里开始把 WPF 侧已经抓到的同一路 WE 画面推过去。
+                    StartWinlogonWeFramePump();
                 });
                 break;
 
             case SessionSwitchReason.SessionUnlock:
                 _dispatcher.BeginInvoke(() =>
                 {
+                    StopWinlogonWeFramePump();
                     _state.MarkSystemUnlocked(DateTime.UtcNow);
                     StartInputStateRestore();
                 });
                 break;
+        }
+    }
+
+    /// <summary>
+    /// 锁屏开始推帧：只有「锁屏布局的背景 = Wallpaper Engine」才有必要（其它背景 Overlay 自己会画）。
+    /// 捕获服务由 <see cref="WinlogonWeFramePump"/> 自己 Acquire/Release，锁屏期间遮罩已经收起，
+    /// 不额外引用的话捕获会停掉、Winlogon 那边就只能看到纯色。
+    /// </summary>
+    private void StartWinlogonWeFramePump()
+    {
+        try
+        {
+            var background = LockScreenBackground.Find(_settings.LockScreen);
+            if (background?.BackgroundMode != BackgroundMode.WallpaperEngine)
+            {
+                Log.Info("锁屏：背景不是 Wallpaper Engine，不向 Winlogon overlay 推帧");
+                return;
+            }
+
+            _weFramePump ??= new WinlogonWeFramePump();
+            _weFramePump.Start();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Winlogon 帧通道启动失败：" + ex);
+        }
+    }
+
+    private void StopWinlogonWeFramePump()
+    {
+        try
+        {
+            _weFramePump?.Stop();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Winlogon 帧通道停止失败：" + ex);
         }
     }
 
@@ -551,6 +596,15 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         catch
         {
         }
+
+        try
+        {
+            _weFramePump?.Dispose();
+        }
+        catch
+        {
+        }
+        _weFramePump = null;
 
         _watchdog?.Dispose();
         _heartbeatTimer?.Stop();

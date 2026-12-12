@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 static void Log(const char* fmt, ...)
@@ -99,8 +100,22 @@ int wmain(int argc, wchar_t** argv)
         si.lpDesktop = const_cast<LPWSTR>(L"winsta0\\Winlogon");
         PROCESS_INFORMATION pi = {};
 
+        // 路径之外的原样透传参数（跨会话自检用：Supervisor.exe Overlay.exe --probe-weframe 10）
+        std::wstring command = L"\"" + std::wstring(overlayPath) + L"\"";
+        for (int i = 2; i < argc; ++i)
+        {
+            command += L" \"";
+            command += argv[i];
+            command += L"\"";
+        }
+        if (command.size() >= 1024)
+        {
+            Log("  command line too long, truncated");
+            command.resize(1023);
+        }
+
         wchar_t cmd[1024];
-        swprintf_s(cmd, L"\"%ls\"", overlayPath);
+        wcscpy_s(cmd, command.c_str());
 
         const BOOL ok = CreateProcessAsUserW(
             primary, nullptr, cmd, nullptr, nullptr, FALSE,

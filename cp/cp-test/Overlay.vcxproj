@@ -33,7 +33,8 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <!-- gdiplus.lib：Hint 卡片的抗锯齿圆角（GDI+ GraphicsPath），Windows 内置，无额外运行时依赖 -->
-      <AdditionalDependencies>ole32.lib;user32.lib;gdi32.lib;gdiplus.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- msimg32.lib：壁纸帧按 backgroundOpacity < 1 混合时的 AlphaBlend -->
+      <AdditionalDependencies>ole32.lib;user32.lib;gdi32.lib;gdiplus.lib;advapi32.lib;msimg32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>

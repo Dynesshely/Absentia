@@ -93,6 +93,7 @@ public sealed class WallpaperCaptureService
     private long _lastAcceptedTicks;
     private long _droppedFrames;
     private long _deliveredFrames;
+    private readonly WallpaperFrameEventArgs _frameArgs = new();
 
     private WallpaperCaptureService()
     {
@@ -141,6 +142,12 @@ public sealed class WallpaperCaptureService
 
     /// <summary>新帧已写入 <see cref="Frame"/>（UI 线程）。</summary>
     public event EventHandler? FrameChanged;
+
+    /// <summary>
+    /// 新一帧的原始 BGRA32 像素（UI 线程）。给「推给 Winlogon overlay」那条通道用
+    /// （见 <c>WinlogonWeFramePump</c>）：载荷对象与像素缓冲都会被复用，回调里必须立刻拷走。
+    /// </summary>
+    public event EventHandler<WallpaperFrameEventArgs>? FrameDelivered;
 
     /// <summary><see cref="Status"/> 变化（UI 线程）。</summary>
     public event EventHandler? StatusChanged;
@@ -475,6 +482,21 @@ public sealed class WallpaperCaptureService
                 Frame = bitmap;
                 _deliveredFrames++;
                 FrameChanged?.Invoke(this, EventArgs.Empty);
+
+                // 帧通道的消费者（WinlogonWeFramePump）要立刻拷走像素；
+                // 它抛异常不能把捕获循环带崩，所以单独 try。
+                if (FrameDelivered is { } handlers)
+                {
+                    _frameArgs.Update(pixels, _targetWidth, _targetHeight, Environment.TickCount64);
+                    try
+                    {
+                        handlers(this, _frameArgs);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("壁纸捕获：帧通道回调失败 " + ex.Message);
+                    }
+                }
             }
         }
         catch (Exception ex)
@@ -786,3 +808,34 @@ public sealed class WallpaperCaptureService
         int CreateForMonitor(IntPtr monitor, ref Guid iid, out IntPtr result);
     }
 }
+
+/// <summary>
+/// <see cref="WallpaperCaptureService.FrameDelivered"/> 的载荷：一帧降采样后的 BGRA32 像素。
+/// </summary>
+/// <remarks>
+/// 这个对象与 <see cref="Pixels"/> 缓冲都会被复用（15fps 下每帧 new 一个 11MB 数组是灾难），
+/// 所以订阅方必须在回调返回前把需要的内容拷走，不能保存引用。
+/// </remarks>
+public sealed class WallpaperFrameEventArgs : EventArgs
+{
+    /// <summary>BGRA32 像素，长度 = <see cref="Width"/> × <see cref="Height"/> × 4。</summary>
+    public byte[] Pixels { get; private set; } = Array.Empty<byte>();
+
+    /// <summary>画面宽（降采样后）。</summary>
+    public int Width { get; private set; }
+
+    /// <summary>画面高（降采样后）。</summary>
+    public int Height { get; private set; }
+
+    /// <summary>抓到这一帧的时刻（<see cref="Environment.TickCount64"/>，全进程同源）。</summary>
+    public long TimestampMs { get; private set; }
+
+    internal void Update(byte[] pixels, int width, int height, long timestampMs)
+    {
+        Pixels = pixels;
+        Width = width;
+        Height = height;
+        TimestampMs = timestampMs;
+    }
+}
+

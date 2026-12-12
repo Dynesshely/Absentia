@@ -36,6 +36,10 @@
 - OpenCvSharp 4.13 只提供 `FaceDetectorYN`，`FaceRecognizerSF` 与 `SetInputSize` 缺失，
   因此五点对齐与特征提取在 `SFaceRecognizer` 里自行实现，检测输入尺寸在启动时固定。
 
+- 锁屏的动态壁纸不让 overlay 自己抓屏：Absentia 抓帧 → 命名管道 → SupervisorSvc 转存
+  `Global\AbsentiaWeFrame` → overlay 读共享内存绘制（普通用户建不出 Global 对象，
+  本机实测 win32=5；Local 对象又跨会话不可见）。见 `docs/LOCKSCREEN-BACKGROUND.md`。
+
 ## 打包注意（踩过的坑）
 
 - `installer/absentia.nsi` **必须带 UTF-8 BOM**，否则 `makensis` 报 `Bad text encoding` 并中止。

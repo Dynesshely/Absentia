@@ -98,23 +98,106 @@
   画面干净；如果用户桌面上摆了图标，锁屏背景上也会出现它们。
 - **多显示器**：只用一路捕获（主屏那张壁纸），多块屏显示同一画面。分屏各自捕获要按显示器定位
   \`WorkerW\`/目标窗口，本期没做。
-- **Winlogon overlay（C++）不支持**：见下节。
-- 捕获期间会持续占用 GPU 合成与一点 CPU（15fps × 2560×1080 的 CPU 拷贝），只在遮罩 / 编辑器打开时运行。
+- **Winlogon overlay 自己抓不了屏**：它是纯 GDI 进程、又跑在安全桌面上，没有 WGC / D3D。
+  画面由 Absentia 抓、经 SupervisorSvc 转存进共享内存，见下面的「跨进程帧通道」。
+- 捕获期间会持续占用 GPU 合成与一点 CPU（15fps × 2560×1080 的 CPU 拷贝），
+  只在遮罩 / 编辑器打开、以及锁屏推帧期间运行。
 
 ## C++ overlay（cp/cp-test/Overlay.cpp）
 
-- 支持 \`color\` 与 \`image\`：\`PaintFrame\` 先 \`PaintBackground\`（纯色 \`FillRect\` / GDI+ 解码图片 + 等比裁切填充），
-  再画组件；组件循环跳过 \`CK_Background\`，所以背景永远在最底层。
+- \`PaintFrame\` 先 \`PaintBackground\`（\`color\` \`FillRect\` / \`image\` GDI+ 解码图片 + 等比裁切填充 /
+  \`wallpaperEngine\` 读共享内存里的 BGRA 帧 + \`StretchBlt\`），再画组件；组件循环跳过
+  \`CK_Background\`，所以背景永远在最底层。
 - 图片按「路径 + 修改时间」缓存，并预缩放到窗口尺寸后再做 1:1 合成（overlay 秒级重画，
   每帧对 4K 图做双三次插值会拖慢时钟）；文件是整块读进内存再解码，不长期占用文件句柄。
-- **\`wallpaperEngine\` 在 C++ 侧不支持**，退回纯色并打一条日志说明原因（这条路线要 WinRT + D3D11
-  帧池，而这个 overlay 是纯 GDI 进程，还跑在 Winlogon 安全桌面上）。动态壁纸背景只由 WPF 遮罩实现。
-- 新增离屏自检（不建窗口、不切桌面），用来在没有真实锁屏时检查排版与背景：
+- \`wallpaperEngine\` 的帧来自 SupervisorSvc 转存的 \`Global\AbsentiaWeFrame\`（见下节）。
+  超过 3 秒没有新帧 / 共享内存不存在 → 退回纯色并只打一条日志（不白屏、也不冻住旧画面）。
+- 缩放模式按倍数自动选：整数倍放大（本机 2560×1080 → 5120×2160 正好 2×）用 \`COLORONCOLOR\`，
+  非整数倍用 \`HALFTONE\`。本机 5120×2160 整屏实测：\`HALFTONE\` **75.07 ms/帧**（超过 15fps 的
+  66ms 预算）、\`COLORONCOLOR\` **10.36 ms/帧**，所以整数倍走快路径。
+- 新增两种离屏自检（都不建窗口、不切桌面），用来在没有真实锁屏时检查排版与帧通道：
 
   \`\`\`powershell
+  # 只画排版与背景（如果共享内存里正好有一帧，也会画进去）
   $env:ABSENTIA_SETTINGS = 'D:\tmp\bg.json'   # 一份带 background 组件的 settings.json
   .\artifacts\cp-test\Overlay.exe --render-frame D:\tmp\bg.bmp 1600 675
+
+  # 帧通道探针：读 N 秒帧，打印尺寸 / 序号 / 帧龄 / 写者会话，实测整屏绘制耗时，并出图
+  .\artifacts\cp-test\Overlay.exe --probe-weframe 6 D:\tmp\probe.bmp 1600 675
   \`\`\`
+
+## Winlogon overlay 的动态壁纸：跨进程帧通道
+
+WGC 只能抓自己会话里的窗口，\`Global\\\` 命名对象又只有持有 \`SeCreateGlobalPrivilege\` 的进程
+（SYSTEM 服务）建得出来，所以帧分三段走：
+
+\`\`\`
+Absentia.exe（session 1，普通用户）
+  WGC 抓 Progman → 降采样到 2560×1080 BGRA32
+      │  \\\\.\\pipe\\AbsentiaWeFrame        一帧一个包：48 字节包头 + 像素
+      ▼
+SupervisorSvc.exe（SYSTEM 服务）
+  建 Global\AbsentiaWeFrame（4KB 头 + 14.7MB 像素区）+ 帧管道服务端
+  像素直接从管道读进映射区，seqlock 发布（seq 奇数 = 写入中，frameReady 只在完整帧后置 1）
+      ▼
+Overlay.exe（SYSTEM token，WinSta0\Winlogon 安全桌面）
+  OpenFileMapping(FILE_MAP_READ) → 读头 → frameCounter 变了才拷像素 → StretchBlt 到背景层
+\`\`\`
+
+### 帧协议
+
+C++ 侧：\`cp/cp-test/WeFrameShared.h\`（服务与 overlay 共用，字段偏移有 \`static_assert\`）
+C# 侧：\`src/Absentia.Core/WinlogonWeFrameProtocol.cs\`（生产者，\`WinlogonWeFrameProtocolTests\` 钉住字节布局）
+
+| 项 | 值 |
+| --- | --- |
+| 管道 | \`\\\\.\\pipe\\AbsentiaWeFrame\`（环境变量 \`ABSENTIA_WEFRAME_PIPE\` 可覆盖） |
+| 共享内存 | \`Global\AbsentiaWeFrame\`（环境变量 \`ABSENTIA_WEFRAME_MAPPING\` 可覆盖） |
+| 包头 | 48 字节：魔数 \`'AWF1'\`、版本 1、flags、宽、高、stride、payloadBytes、帧序号、UTC 毫秒、保留 |
+| 像素 | BGRA32（= GDI 32bpp BI_RGB），stride = width × 4 |
+| 共享内存头 | 128 字节：magic/version/seq/frameCounter/尺寸/源序号/源时间戳/写入时刻（GetTickCount64）/写者 pid+session/属主 pid+session/frameReady/capacity/lastError |
+| 像素区 | 偏移 4096，容量 2560×1440×4 = 14,745,600 字节 |
+| 过期 | 最后一帧发布超过 3000ms → overlay 退回纯色 |
+
+**踩过的坑**：读端用的是 \`FILE_MAP_READ\` 只读映射，读 \`seq\` 必须用对齐的普通 8 字节读；
+调 \`InterlockedCompareExchange64\` 即使是"只读比较"也会对只读页发起锁定写周期 → 访问违例
+（本机实测：探针一读就 \`0xC0000005\`）。见 \`WeFrameShared.h\` 里 \`SeqRead\` 的注释。
+
+### 为什么必须由服务中转
+
+- 普通用户进程没有 \`SeCreateGlobalPrivilege\`：本机实测创建 \`Global\\...\` 返回 win32=5（拒绝访问），
+  同一进程创建 \`Local\\...\` 成功；而 \`Local\\\` 对象带会话前缀，跨会话不可见。
+- 共享内存只由服务写（DACL 只授予 SYSTEM / 管理员 / 交互用户**读**），用户会话无法往安全桌面塞任意画面。
+- 命名管道是机器级命名空间，跨会话可连 —— 这条腿在生产环境本来就跑着（状态管道 \`AbsentiaState\`）。
+- 用户会话里的进程**能打开**系统进程建的 `Global\` 对象（本机实测：`OpenExisting(Global\windows_shell_global_counters, Read)`
+  与 `Global\__ComCatalogCache__` 均可读）；创建则被拒（win32=5）。所以「服务建映射、Overlay 读」
+  这两条系统事实在本机都成立。
+
+### 生命周期
+
+- Absentia 在 \`SystemEvents.SessionSwitch\` 的 \`SessionLock\` 上开始推送（\`WinlogonWeFramePump\`），
+  \`SessionUnlock\` 停止；只有「锁屏布局背景 = wallpaperEngine」才启动。
+- 推送期间泵自己对 \`WallpaperCaptureService\` 做 \`Acquire\`/\`Release\`（锁屏时 WPF 遮罩已收起，
+  不额外持有引用的话捕获会停，锁屏上就只剩纯色）。
+- 前 60 秒 15fps，之后降到 5fps（人不在屏前，不必一直烧内存带宽）。
+- 发送线程 \`BelowNormal\`、跟不上就丢帧；UI 线程只做一次 11MB 内存拷贝，不碰管道 IO。
+- WE 停止 / explorer 重启 / 用户换成静态壁纸 → 捕获停 → 3 秒后 overlay 自动退回纯色。
+
+### 实测（2026-12-12，本机）
+
+- \`tools/verify-weframe.ps1 -SelfTest\`（不需要管理员，Local\ 命名空间两个进程）：
+  - \`WEFRAME\` 查询 → \`ok|2560x1080|frames=37|writer=124748/1|owner=128400/1|ready=1\`；
+  - 喂帧侧 \`seq=1 fnv=47C0CE40\` 与探针读到的 \`帧#1 srcSeq=1 fnv=47C0CE40\` **完全一致**
+    （像素原样穿过 管道 → 共享内存 → 读取端）；
+  - 停喂帧后 3015ms：日志 \`背景退回纯色\`，\`--probe-weframe\` 出图中心像素 = \`#0B0D10\`（遮罩底色）。
+- 会话拓扑（和最初"overlay 在 session 0"的假设不同）：本机 \`SupervisorSvc\` 在 **session 0**，
+  但 \`winlogon.exe\` 在 **session 1**；服务日志 \`winlogon pid=2508 session=1\` + \`CreateProcessAsUser ok=1\`
+  说明本机的 Overlay 实际跑在 **session 1 的 WinSta0\Winlogon**（SYSTEM token、安全桌面）。
+  通道对两种拓扑都成立（Global 命名空间 + SYSTEM 属主）。
+- **未验证**（本会话没有提权，无法替换 \`C:\Program Files\Absentia\cp\` 下的服务）：
+  装上新二进制后由 session 0 服务创建映射、安全桌面上的 Overlay 读帧的真机联调；
+  以及锁屏期间 WGC 是否持续出帧（锁屏后 session 1 的 DWM 是否还在合成桌面）。
+  验证入口：\`tools/verify-weframe.ps1 -Install\` / \`-CrossSession\`。
 
 ## 编辑器
 

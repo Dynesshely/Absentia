@@ -20,8 +20,11 @@
 #include <string>
 #include <vector>
 #include "../third_party/nlohmann/json.hpp"
+#include "WeFrameShared.h"
 
-static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\AbsentiaState";
+// 在场状态管道：默认 \\.\pipe\AbsentiaState，测试实例可用 ABSENTIA_STATE_PIPE 覆盖
+// （与 WeFrameShared.h 的 weframe::StatePipePath() 同一套规则，方便自检时避开真服务）。
+static const std::wstring g_statePipePath = weframe::StatePipePath();
 
 static void Log(const char* fmt, ...);
 
@@ -86,7 +89,6 @@ static bool FindHidPoke(std::wstring& outPath)
 
     const std::wstring candidates[] = {
         dir + L"HidPoke.exe",
-        L"C:\\ProgramData\\Absentia\\HidPoke.exe",
         dir + L"..\\HidPoke\\HidPoke.exe",
     };
 
@@ -292,8 +294,19 @@ static volatile LONG g_running = 1;
 
 static void Log(const char* fmt, ...)
 {
+    // 默认写到 ProgramData（SYSTEM 跑的时候自然可写）；普通用户跑探针时那个文件可能只允许
+    // SYSTEM 追加，所以给一个环境变量覆盖口子（tools/verify-weframe.ps1 用它把日志收到临时目录）。
+    static const std::wstring logPath = []()
+    {
+        wchar_t buf[1024] = {};
+        const DWORD n = GetEnvironmentVariableW(L"ABSENTIA_OVERLAY_LOG", buf, 1024);
+        if (n > 0 && n < 1024)
+            return std::wstring(buf, n);
+        return std::wstring(L"C:\\ProgramData\\Absentia\\overlay.log");
+    }();
+
     FILE* f = nullptr;
-    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\overlay.log", "a") != 0 || !f) return;
+    if (_wfopen_s(&f, logPath.c_str(), L"a") != 0 || !f) return;
     SYSTEMTIME st; GetLocalTime(&st);
     fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
@@ -316,7 +329,7 @@ static HANDLE OpenStatePipe()
     const ULONGLONG deadline = GetTickCount64() + PIPE_CONNECT_TIMEOUT_MS;
     for (;;)
     {
-        HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        HANDLE pipe = CreateFileW(g_statePipePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         if (pipe != INVALID_HANDLE_VALUE)
             return pipe;
@@ -327,7 +340,7 @@ static HANDLE OpenStatePipe()
         const ULONGLONG now = GetTickCount64();
         if (now >= deadline)
             return INVALID_HANDLE_VALUE;
-        if (!WaitNamedPipeW(PIPE_NAME, (DWORD)(deadline - now)))
+        if (!WaitNamedPipeW(g_statePipePath.c_str(), (DWORD)(deadline - now)))
             return INVALID_HANDLE_VALUE;
     }
 }
@@ -1653,7 +1666,6 @@ static FILETIME g_bgImageStamp = {};
 static Gdiplus::Bitmap* g_bgScaled = nullptr; // 预缩放到窗口尺寸的副本（每秒重画时省掉双三次插值）
 static int g_bgScaledW = 0;
 static int g_bgScaledH = 0;
-static bool g_bgWallpaperLogged = false;
 
 static void ReleaseBackgroundImage()
 {
@@ -1819,6 +1831,325 @@ static Gdiplus::Bitmap* BuildScaledBackground(Gdiplus::Image* image, int width, 
     return scaled;
 }
 
+
+// ---- Wallpaper Engine 帧通道（Global\AbsentiaWeFrame）---------------------
+// 帧从 Absentia（session 1，普通用户）经命名管道送到 SupervisorSvc（SYSTEM），
+// 由服务写进 Global 共享内存；这里只做「读 + 画」，不碰捕获，也不需要 WinRT / D3D。
+// 协议见 cp/cp-test/WeFrameShared.h（C++）与 src/Absentia.Core/WinlogonWeFrameProtocol.cs。
+//
+// 刷新策略：
+//   * 主循环每个 tick 只看一眼共享内存头（128 字节），frameCounter 变了才拷像素；
+//   * 时钟 / 状态触发的重画直接用上一份本地副本，不会每帧再拷一次；
+//   * 超过 kStaleAfterMs 没有新帧（服务没装 / WE 停了 / explorer 重启 / 用户换静态壁纸）
+//     就当作「没有帧」，PaintBackground 退回纯色 —— 不白屏，也不会冻住一张旧画面。
+
+static weframe::Reader g_weReader;
+static weframe::FrameInfo g_weInfo;
+static std::vector<BYTE> g_wePixels;       // 本地副本：绘制期间服务可以继续更新映射
+static bool g_weHaveFrame = false;
+static bool g_weFresh = false;             // 最近一次判断：这一帧还算"新鲜"（3 秒内）
+static ULONGLONG g_weLastFrameTick = 0;    // 最近一次成功拿到新帧的时刻
+static ULONGLONG g_weNextOpen = 0;         // 打不开时下次重试的时间
+static bool g_weOpenFailLogged = false;
+static bool g_weForcePoll = false;         // 探针模式要无视布局直接轮询
+static bool g_weFallbackLogged = false;
+
+// 当前布局里可见的背景组件是不是 wallpaperEngine
+static bool LayoutWantsWeFrame()
+{
+    const LockLayout& layout = GetLayout();
+    for (const auto& c : layout.components)
+    {
+        if (c.visible && c.kind == CK_Background)
+            return c.backgroundMode == BGK_WallpaperEngine;
+    }
+    return false;
+}
+
+static bool WeFrameEnsureReader()
+{
+    if (g_weReader.IsOpen())
+        return true;
+
+    const ULONGLONG now = GetTickCount64();
+    if (now < g_weNextOpen)
+        return false;
+    g_weNextOpen = now + 2000;
+
+    std::wstring error;
+    if (g_weReader.Open(error))
+    {
+        g_weOpenFailLogged = false;
+        g_weFallbackLogged = false;
+        Log("weframe: 已打开共享内存 %ls", weframe::MappingName().c_str());
+        return true;
+    }
+
+    if (!g_weOpenFailLogged)
+    {
+        g_weOpenFailLogged = true;
+        Log("weframe: %ls（背景会退回纯色）", error.c_str());
+    }
+    return false;
+}
+
+static void ReleaseWeFrameSurface();
+
+// 主循环每 tick 调一次。返回 true 表示画面来源变了（收到新帧 / 新鲜↔过期切换），需要重绘。
+static bool WeFramePollOnce()
+{
+    bool changed = false;
+
+    if (!g_weForcePoll && !LayoutWantsWeFrame())
+    {
+        if (g_weReader.IsOpen())
+        {
+            g_weReader.Close();
+            g_wePixels.clear();
+            g_wePixels.shrink_to_fit();
+            g_weHaveFrame = false;
+            g_weFresh = false;
+            ReleaseWeFrameSurface();   // 11MB 帧 DIB + 可能的整屏中间层，切走就别占着
+            Log("weframe: 背景已不是 wallpaperEngine，关闭帧通道");
+            changed = true;
+        }
+        return changed;
+    }
+
+    if (!WeFrameEnsureReader())
+    {
+        if (g_weFresh)
+        {
+            g_weFresh = false;
+            changed = true;
+        }
+        return changed;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+
+    weframe::FrameInfo info;
+    if (weframe::TryReadInfo(g_weReader.header, info) && info.Ready())
+    {
+        if (!g_weHaveFrame || info.frameCounter != g_weInfo.frameCounter)
+        {
+            const size_t need = (size_t)info.payloadBytes;
+            g_wePixels.resize(need);
+            if (weframe::TryReadPixels(g_weReader.header, info, g_wePixels.data(), g_wePixels.size()))
+            {
+                g_weInfo = info;
+                g_weHaveFrame = true;
+                g_weLastFrameTick = now;
+                changed = true;
+
+                if (info.frameCounter == 1 || info.frameCounter % 300 == 0)
+                {
+                    Log("weframe: 第 %llu 帧 %ux%u stride=%u bytes=%u writer=pid%lu/session%lu owner=pid%lu/session%lu",
+                        (unsigned long long)info.frameCounter, (unsigned)info.width, (unsigned)info.height,
+                        (unsigned)info.stride, (unsigned)info.payloadBytes,
+                        (unsigned long)info.writerPid, (unsigned long)info.writerSession,
+                        (unsigned long)info.ownerPid, (unsigned long)info.ownerSession);
+                }
+            }
+        }
+    }
+
+    const bool fresh = g_weHaveFrame && (now - g_weLastFrameTick) <= weframe::kStaleAfterMs;
+    if (fresh != g_weFresh)
+    {
+        g_weFresh = fresh;
+        changed = true;
+        if (!fresh)
+            Log("weframe: %llu ms 没有新帧，背景退回纯色",
+                (unsigned long long)(now - g_weLastFrameTick));
+    }
+    return changed;
+}
+
+// 画帧用的两块离屏表面（缓存起来，避免每帧重新建 DIB）
+struct WeFrameSurface
+{
+    HBITMAP frameBmp = nullptr;   // 帧原始尺寸（32bpp 自上而下，与 BGRA 行序一致）
+    HDC frameDc = nullptr;
+    void* frameBits = nullptr;
+    int frameW = 0;
+    int frameH = 0;
+
+    HBITMAP coverBmp = nullptr;   // opacity < 1 时按窗口尺寸合成的中间层
+    HDC coverDc = nullptr;
+    int coverW = 0;
+    int coverH = 0;
+};
+
+static WeFrameSurface g_weSurface;
+
+static void ReleaseWeFrameSurface()
+{
+    if (g_weSurface.frameDc) { DeleteDC(g_weSurface.frameDc); g_weSurface.frameDc = nullptr; }
+    if (g_weSurface.frameBmp) { DeleteObject(g_weSurface.frameBmp); g_weSurface.frameBmp = nullptr; }
+    g_weSurface.frameBits = nullptr;
+    g_weSurface.frameW = 0;
+    g_weSurface.frameH = 0;
+
+    if (g_weSurface.coverDc) { DeleteDC(g_weSurface.coverDc); g_weSurface.coverDc = nullptr; }
+    if (g_weSurface.coverBmp) { DeleteObject(g_weSurface.coverBmp); g_weSurface.coverBmp = nullptr; }
+    g_weSurface.coverW = 0;
+    g_weSurface.coverH = 0;
+}
+
+static HBITMAP CreateTopDownDib(HDC dc, int width, int height, void** bits)
+{
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = width;
+    bi.bmiHeader.biHeight = -height;   // 负高度 = 自上而下，和 BGRA 帧的行序一致
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    return CreateDIBSection(dc, &bi, DIB_RGB_COLORS, bits, nullptr, 0);
+}
+
+static bool PrepareWeFrameSurface(int width, int height)
+{
+    if (g_weSurface.frameBmp && g_weSurface.frameW == width && g_weSurface.frameH == height)
+        return true;
+
+    ReleaseWeFrameSurface();
+
+    HDC screen = GetDC(nullptr);
+    g_weSurface.frameDc = CreateCompatibleDC(screen);
+    g_weSurface.frameBmp = g_weSurface.frameDc
+        ? CreateTopDownDib(g_weSurface.frameDc, width, height, &g_weSurface.frameBits)
+        : nullptr;
+    ReleaseDC(nullptr, screen);
+
+    if (!g_weSurface.frameDc || !g_weSurface.frameBmp || !g_weSurface.frameBits)
+    {
+        ReleaseWeFrameSurface();
+        Log("weframe: 建帧 DIB 失败 %dx%d err=%lu", width, height, (unsigned long)GetLastError());
+        return false;
+    }
+
+    SelectObject(g_weSurface.frameDc, g_weSurface.frameBmp);
+    g_weSurface.frameW = width;
+    g_weSurface.frameH = height;
+    return true;
+}
+
+static bool PrepareWeCoverSurface(int width, int height)
+{
+    if (g_weSurface.coverBmp && g_weSurface.coverW == width && g_weSurface.coverH == height)
+        return true;
+
+    if (g_weSurface.coverDc) { DeleteDC(g_weSurface.coverDc); g_weSurface.coverDc = nullptr; }
+    if (g_weSurface.coverBmp) { DeleteObject(g_weSurface.coverBmp); g_weSurface.coverBmp = nullptr; }
+    g_weSurface.coverW = 0;
+    g_weSurface.coverH = 0;
+
+    HDC screen = GetDC(nullptr);
+    g_weSurface.coverDc = CreateCompatibleDC(screen);
+    g_weSurface.coverBmp = g_weSurface.coverDc ? CreateCompatibleBitmap(screen, width, height) : nullptr;
+    ReleaseDC(nullptr, screen);
+
+    if (!g_weSurface.coverDc || !g_weSurface.coverBmp)
+    {
+        if (g_weSurface.coverDc) { DeleteDC(g_weSurface.coverDc); g_weSurface.coverDc = nullptr; }
+        if (g_weSurface.coverBmp) { DeleteObject(g_weSurface.coverBmp); g_weSurface.coverBmp = nullptr; }
+        Log("weframe: 建不透明中间层失败 %dx%d err=%lu", width, height, (unsigned long)GetLastError());
+        return false;
+    }
+
+    SelectObject(g_weSurface.coverDc, g_weSurface.coverBmp);
+    g_weSurface.coverW = width;
+    g_weSurface.coverH = height;
+    return true;
+}
+
+// 缩放模式：整数倍放大（本机 2560×1080 → 5120×2160 正好 2×）用 COLORONCOLOR。
+// 实测 HALFTONE 在 5120×2160 上 ~72ms/帧，超过 15fps 的 66ms 预算；COLORONCOLOR 是
+// GDI 的快速路径（约 1/4 时间），2× 最近邻在锁屏背景上看不出明显差别。
+// 非整数倍（例如 2560×1080 → 3840×2160）仍用 HALFTONE，画质优先。
+static int g_weStretchOverride = 0;   // 0 = 自动；探针用它分别实测两种模式
+
+static int StretchModeFor(double scale)
+{
+    if (scale >= 1.99 && std::fabs(scale - std::floor(scale + 0.5)) < 0.01)
+        return COLORONCOLOR;
+    return HALFTONE;
+}
+
+// 按 UniformToFill（等比铺满 + 居中裁切）把帧画到 dc 的 rc 区域。
+// opacity < 1 时走 AlphaBlend；否则一次 StretchBlt —— 比 GDI+ 每帧重采样便宜得多。
+static bool DrawWeFrame(HDC dc, const RECT& rc, double opacity)
+{
+    if (!g_weFresh || !g_weHaveFrame || g_wePixels.empty())
+        return false;
+    if (g_weInfo.width == 0 || g_weInfo.height == 0)
+        return false;
+
+    const int srcW = (int)g_weInfo.width;
+    const int srcH = (int)g_weInfo.height;
+    if (!PrepareWeFrameSurface(srcW, srcH))
+        return false;
+
+    // 拷进帧 DIB（stride 理论上就是 width*4，但按行拷才不怕服务端将来对齐变化）
+    {
+        const BYTE* src = g_wePixels.data();
+        BYTE* dst = (BYTE*)g_weSurface.frameBits;
+        const size_t srcStride = g_weInfo.stride;
+        const size_t dstStride = (size_t)srcW * 4;
+        for (int y = 0; y < srcH; ++y)
+            memcpy(dst + (size_t)y * dstStride, src + (size_t)y * srcStride, dstStride);
+    }
+
+    const int winW = rc.right - rc.left;
+    const int winH = rc.bottom - rc.top;
+    if (winW <= 0 || winH <= 0)
+        return false;
+
+    const double scale = (std::max)((double)winW / srcW, (double)winH / srcH);
+    const int drawW = (int)lround(srcW * scale);
+    const int drawH = (int)lround(srcH * scale);
+    const int drawX = (winW - drawW) / 2;   // ≤ 0：超出窗口的部分靠裁剪吃掉
+    const int drawY = (winH - drawH) / 2;
+
+    const int saved = SaveDC(dc);
+    IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
+
+    if (opacity >= 0.999)
+    {
+        const int mode = g_weStretchOverride != 0 ? g_weStretchOverride : StretchModeFor(scale);
+        SetStretchBltMode(dc, mode);
+        if (mode == HALFTONE)
+            SetBrushOrgEx(dc, 0, 0, nullptr);
+        StretchBlt(dc, rc.left + drawX, rc.top + drawY, drawW, drawH,
+            g_weSurface.frameDc, 0, 0, srcW, srcH, SRCCOPY);
+    }
+    else
+    {
+        // AlphaBlend 只能 1:1 混合：先缩放到窗口尺寸的中间层，再整块带 alpha 贴回去
+        if (!PrepareWeCoverSurface(winW, winH))
+        {
+            RestoreDC(dc, saved);
+            return false;
+        }
+
+        SetStretchBltMode(g_weSurface.coverDc, HALFTONE);
+        SetBrushOrgEx(g_weSurface.coverDc, 0, 0, nullptr);
+        StretchBlt(g_weSurface.coverDc, drawX, drawY, drawW, drawH,
+            g_weSurface.frameDc, 0, 0, srcW, srcH, SRCCOPY);
+
+        BLENDFUNCTION blend = {};
+        blend.BlendOp = AC_SRC_OVER;
+        blend.SourceConstantAlpha = (BYTE)ColorByte(opacity * 255.0);
+        blend.AlphaFormat = 0;
+        AlphaBlend(dc, rc.left, rc.top, winW, winH, g_weSurface.coverDc, 0, 0, winW, winH, blend);
+    }
+
+    RestoreDC(dc, saved);
+    return true;
+}
+
 // 背景：在组件之前画，铺满整个窗口
 static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
 {
@@ -1898,11 +2229,19 @@ static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
         // 图片不可用：落到下面的纯色（与 WPF 的「退回纯色」一致）
     }
 
-    if (background->backgroundMode == BGK_WallpaperEngine && !g_bgWallpaperLogged)
+    if (background->backgroundMode == BGK_WallpaperEngine)
     {
-        g_bgWallpaperLogged = true;
-        Log("background: wallpaperEngine 模式在 C++ overlay 里不支持（需要 WinRT + D3D11 帧捕获），"
-            "已退回纯色；动态壁纸背景由 WPF 遮罩实现");
+        // 帧由 SupervisorSvc（SYSTEM）从 Absentia 的管道转存进 Global 共享内存，见 WeFrame* 一节。
+        if (DrawWeFrame(dc, rc, opacity))
+            return;
+
+        if (!g_weFallbackLogged)
+        {
+            g_weFallbackLogged = true;
+            Log("background: wallpaperEngine 当前没有可用帧（共享内存没建 / 超过 %llu ms 没更新），"
+                "已退回纯色", (unsigned long long)weframe::kStaleAfterMs);
+        }
+        // 落到下面的纯色（与 WPF 遮罩的「无首帧时先铺纯色」一致）
     }
 
     const HBRUSH brush = CreateSolidBrush(BlendOverlayColor(solid, opacity));
@@ -2011,6 +2350,8 @@ static int RenderFrameToBmp(const std::wstring& path, int width, int height)
 
     const HGDIOBJ oldBmp = SelectObject(mem, dib);
     RECT rc = { 0, 0, width, height };
+    // 离屏自检时也看一眼帧通道，这样 --render-frame 能画出真正收到的 WE 帧
+    WeFramePollOnce();
     PaintFrame(mem, rc);
     SelectObject(mem, oldBmp);
     GdiFlush();
@@ -2038,6 +2379,145 @@ static int RenderFrameToBmp(const std::wstring& path, int width, int height)
 
     Log("render-frame: %ls %dx%d ok=%d", path.c_str(), width, height, (int)ok);
     return ok ? 0 : 1;
+}
+
+
+// 帧通道探针（不建窗口、不切桌面）：
+//   Overlay.exe --probe-weframe <秒> [out.bmp] [宽] [高]
+// 用来实测「Absentia 写 → 服务转存 → 安全桌面读」这条链路：把读到的尺寸 / 序号 / 帧龄 /
+// 写者与属主的 pid+session 写进 overlay.log，可选地把「当前布局 + 收到的帧」渲染成 BMP，
+// 并实测整屏缩放绘制的耗时（15fps 的预算是 66ms，这条数据决定 HALFTONE 能不能用）。
+static int ProbeWeFrame(double seconds, const std::wstring& outBmp, int bmpWidth, int bmpHeight)
+{
+    DWORD sessionId = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+    const std::wstring mapping = weframe::MappingName();
+    Log("weframe-probe: start pid=%lu session=%lu mapping=%ls",
+        (unsigned long)GetCurrentProcessId(), (unsigned long)sessionId, mapping.c_str());
+
+    g_weForcePoll = true;
+
+    // 最多等 2 秒让服务 / 写入方就绪
+    bool opened = false;
+    for (int i = 0; i < 40 && !opened; ++i)
+    {
+        opened = WeFrameEnsureReader();
+        if (!opened)
+            Sleep(50);
+    }
+
+    if (!opened)
+    {
+        Log("weframe-probe: 打不开共享内存 %ls（错误见上一条 weframe: 日志）", mapping.c_str());
+        // 仍然把当前布局画出来，方便区分「没帧」与「画错」
+        if (!outBmp.empty())
+            RenderFrameToBmp(outBmp, bmpWidth, bmpHeight);
+        return 3;
+    }
+
+    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG)(seconds <= 0.0 ? 5.0 : seconds) * 1000ull;
+    uint64_t lastCounter = 0;
+    int received = 0;
+
+    int ticks = 0;
+    while (GetTickCount64() < deadline)
+    {
+        const bool pollChanged = WeFramePollOnce();
+        ticks++;
+        if (pollChanged)
+        {
+            Log("weframe-probe: 轮询变化 tick=%d haveFrame=%d counter=%llu fresh=%d pixels=%zu",
+                ticks, (int)g_weHaveFrame, (unsigned long long)g_weInfo.frameCounter,
+                (int)g_weFresh, g_wePixels.size());
+        }
+        else if (ticks % 100 == 0)
+        {
+            Log("weframe-probe: 心跳 tick=%d haveFrame=%d fresh=%d", ticks,
+                (int)g_weHaveFrame, (int)g_weFresh);
+        }
+
+        if (g_weHaveFrame && g_weInfo.frameCounter != lastCounter)
+        {
+            lastCounter = g_weInfo.frameCounter;
+            received++;
+
+            if (received <= 3 || received % 30 == 0)
+            {
+                // 采样几个像素 + 全帧 FNV-1a：证明拿到的是真实像素，不是全零 / 撕裂缓冲
+                const BYTE* px = g_wePixels.data();
+                uint32_t fnv = 2166136261u;
+                for (size_t i = 0; i < g_wePixels.size(); ++i)
+                {
+                    fnv ^= px[i];
+                    fnv *= 16777619u;
+                }
+                const size_t mid = (g_wePixels.size() / 2) & ~(size_t)3;
+                Log("weframe-probe: 帧#%llu srcSeq=%llu %ux%u stride=%u bytes=%u age=%llu ms "
+                    "writer=pid%lu/session%lu owner=pid%lu/session%lu fnv=%08X "
+                    "px(0,0)=%02X%02X%02X%02X mid=%02X%02X%02X%02X",
+                    (unsigned long long)g_weInfo.frameCounter,
+                    (unsigned long long)g_weInfo.sourceFrameSeq,
+                    (unsigned)g_weInfo.width, (unsigned)g_weInfo.height,
+                    (unsigned)g_weInfo.stride, (unsigned)g_weInfo.payloadBytes,
+                    (unsigned long long)g_weInfo.AgeMs(GetTickCount64()),
+                    (unsigned long)g_weInfo.writerPid, (unsigned long)g_weInfo.writerSession,
+                    (unsigned long)g_weInfo.ownerPid, (unsigned long)g_weInfo.ownerSession,
+                    (unsigned)fnv,
+                    px[0], px[1], px[2], px[3],
+                    px[mid], px[mid + 1], px[mid + 2], px[mid + 3]);
+            }
+        }
+
+        Sleep(15);
+    }
+
+    // 绘制耗时实测：按实际屏幕尺寸整屏缩放（与真实 WM_PAINT 里同一条 DrawWeFrame 路径）
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    if (screenW > 0 && screenH > 0 && g_weFresh)
+    {
+        HDC screen = GetDC(nullptr);
+        HDC mem = CreateCompatibleDC(screen);
+        void* bits = nullptr;
+        HBITMAP dib = mem ? CreateTopDownDib(mem, screenW, screenH, &bits) : nullptr;
+        if (mem && dib && bits)
+        {
+            const HGDIOBJ old = SelectObject(mem, dib);
+            RECT rc = { 0, 0, screenW, screenH };
+            const int draws = 10;
+            const int modes[3] = { 0, HALFTONE, COLORONCOLOR };
+            const char* names[3] = { "auto", "HALFTONE", "COLORONCOLOR" };
+            for (int m = 0; m < 3; ++m)
+            {
+                g_weStretchOverride = modes[m];
+                const double begin = QpcNowMs();
+                for (int i = 0; i < draws; ++i)
+                    DrawWeFrame(mem, rc, 1.0);
+                GdiFlush();
+                const double elapsedMs = QpcNowMs() - begin;
+                Log("weframe-probe: 整屏绘制 %dx%d x%d %s 平均 %.2f ms/帧（15fps 预算 66ms）",
+                    screenW, screenH, draws, names[m], elapsedMs / draws);
+            }
+            g_weStretchOverride = 0;
+            SelectObject(mem, old);
+        }
+        if (dib) DeleteObject(dib);
+        if (mem) DeleteDC(mem);
+        ReleaseDC(nullptr, screen);
+    }
+    else if (g_weFresh)
+    {
+        Log("weframe-probe: 屏幕尺寸取不到（%dx%d），跳过绘制耗时", screenW, screenH);
+    }
+
+    if (!outBmp.empty())
+        RenderFrameToBmp(outBmp, bmpWidth, bmpHeight);
+
+    Log("weframe-probe: done received=%d haveFrame=%d fresh=%d mapping=%ls out=%ls",
+        received, (int)g_weHaveFrame, (int)g_weFresh, mapping.c_str(),
+        outBmp.empty() ? L"(none)" : outBmp.c_str());
+
+    return received > 0 ? 0 : 2;
 }
 
 static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
@@ -2221,6 +2701,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             const int height = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 675;
             return RenderFrameToBmp(out, width, height);
         }
+
+        // 帧通道探针（跨会话验证用）：Overlay.exe --probe-weframe <秒> [out.bmp] [宽] [高]
+        // 不建窗口、不切桌面，可以把收到的帧渲染成 BMP，并把尺寸 / 序号 / 帧龄 / 写者会话写进日志。
+        if (!args.empty() && args[0] == L"--probe-weframe")
+        {
+            const double seconds = args.size() > 1 ? wcstod(args[1].c_str(), nullptr) : 5.0;
+            const std::wstring out = args.size() > 2 ? args[2] : std::wstring();
+            const int bmpWidth = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 1600;
+            const int bmpHeight = args.size() > 4 ? (int)wcstol(args[4].c_str(), nullptr, 10) : 675;
+            return ProbeWeFrame(seconds, out, bmpWidth, bmpHeight);
+        }
     }
     // 注意：Winlogon 是安全桌面，SwitchDesktop 会被系统拒绝（183），
     // 所以 overlay 必须留在 Winlogon 桌面上，靠抢前台与 z-order 对抗 LogonUI。
@@ -2285,6 +2776,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     int lastBeatSecond = -1;
     double lastBeatAtMs = 0.0;
 
+    // WE 帧到货时可能正好撞上 16ms 最小重绘间隔：先记下来，下一拍再画，别把这一帧丢掉
+    bool pendingPaint = false;
+
     while (true)
     {
         const ULONGLONG loopAt = GetTickCount64();
@@ -2302,6 +2796,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         if (MaybeReloadLayout())
             subSecond = LayoutUsesSubSecond();
 
+        // 2b) WE 帧通道：只看一眼共享内存头，序号变了才拷像素（背景不是 wallpaperEngine 时
+        //     内部直接返回，连映射都不打开）
+        if (WeFramePollOnce())
+            pendingPaint = true;
+
         // 3) 时钟：按「显示内容真正依赖的时间签名」判断要不要重画，不再等定时器消息
         SYSTEMTIME now;
         GetLocalTime(&now);
@@ -2309,13 +2808,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         const bool timeChanged = !haveTimeKey || key != timeKey;
         const bool stateChanged = strcmp(g_state, lastState.c_str()) != 0 || g_sim != lastSim;
 
-        // 亚秒格式下给一帧最小间隔 16ms（≈60Hz）；秒格式本来就是 1s 一次
-        const ULONGLONG minGap = subSecond ? 16 : 0;
-        if ((timeChanged || stateChanged) && loopAt - lastPaint >= minGap)
+        // 亚秒格式 / 有动态壁纸帧时给一帧最小间隔 16ms（≈60Hz）；秒格式本来就是 1s 一次
+        const ULONGLONG minGap = (subSecond || g_weFresh) ? 16 : 0;
+        if ((timeChanged || stateChanged || pendingPaint) && loopAt - lastPaint >= minGap)
         {
             InvalidateRect(hwnd, nullptr, FALSE);
             UpdateWindow(hwnd);   // 立刻画，不等消息循环空闲，否则又变成「延迟一拍」
             lastPaint = GetTickCount64();
+            pendingPaint = false;
         }
         if (timeChanged)
         {
