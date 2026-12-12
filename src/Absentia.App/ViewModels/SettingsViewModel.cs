@@ -77,6 +77,7 @@ public sealed class SettingsViewModel : ObservableObject
 
         AppVersion = FormatVersion();
         LoadFromSettings();
+        LockScreenEditor = new LockScreenEditorViewModel(_settings.LockScreen, SaveLockScreenLayout);
         LoadCameraDevices();
         LoadHidProfiles();
     }
@@ -86,6 +87,9 @@ public sealed class SettingsViewModel : ObservableObject
 
     public RelayCommand SaveCommand { get; }
     public RelayCommand CancelCommand { get; }
+
+    /// <summary>「锁屏布局」Tab 的编辑器 ViewModel（组件集合 / 选中态 / 画布命令）。</summary>
+    public LockScreenEditorViewModel LockScreenEditor { get; }
     public RelayCommand OpenSetupCommand { get; }
     public RelayCommand OpenProjectLinkCommand { get; }
     public RelayCommand OpenDataDirectoryCommand { get; }
@@ -553,6 +557,19 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 「锁屏布局」Tab 工具条上的保存：布局直接落盘并应用，不走本页其它字段的校验
+    /// （那些字段没改动，内存里的设置对象仍是上次保存的值）。
+    /// </summary>
+    private void SaveLockScreenLayout(LockScreenLayout layout)
+    {
+        _settings.LockScreen = layout;
+        _store.Save(_settings);
+        _applier.ApplySettings();
+        StatusText = "已保存";
+        StatusIsError = false;
+    }
+
     private void Save()
     {
         if (!int.TryParse(CameraIndexText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var camera) || camera < 0)
@@ -650,6 +667,10 @@ public sealed class SettingsViewModel : ObservableObject
             _settings.Lock.HidMouseProfile = hidProfile.Id;
             HidProfilesNote = hidMessage;
         }
+
+        // 锁屏布局 Tab 里拖过 / 改过但没点它自己的保存时，底部「保存」一并写入
+        _settings.LockScreen = LockScreenEditor.ToLayout();
+        LockScreenEditor.MarkSaved();
 
         _store.Save(_settings);
         _applier.ApplySettings();

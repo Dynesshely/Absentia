@@ -15,11 +15,12 @@
 | `ViewModels/*.cs` | 每个窗口一个 ViewModel，绑定源 |
 | `Services/*.cs` | 摄像头预览抓帧、TPM 封装、首次运行标记、AppHost↔界面通道 |
 | `*.xaml.cs` | 只剩 `InitializeComponent` + `DataContext` 装配 + 窗口生命周期（`Loaded`/`Closed`/原生定位） |
+| `LockScreenEditorView.xaml` / `.xaml.cs` | 「锁屏布局」Tab 的编辑器视图：画布 + 属性面板；code-behind 只放鼠标拖拽 / 缩放手势，状态全在 `LockScreenEditorViewModel` |
 
 ## 2. ViewModel 一览
 
 ### SettingsViewModel
-- 视图按 **TabControl 四组**（判定 / 锁屏 / 杂项 / 关于）呈现，Tab 是自绘胶囊选择器（`PillTabItem`），不是系统默认外观。
+- 视图按 **TabControl 五组**（判定 / 锁屏 / 杂项 / 关于 / 锁屏布局）呈现，Tab 是自绘胶囊选择器（`PillTabItem`），不是系统默认外观。
 - 字段：`CameraDevices` / `SelectedCameraDevice` / `CameraIndexText`（兜底手填） / `CameraEnumerationSucceeded` /
   `CameraSelectionNote` / `CameraUrl` / `LeaveTimeoutText` / `IdentityEnabled` / `ThresholdText` /
   `EscapeSequenceText` / `FailTimesText` / `UpgradeMinutesText` / `TurnOffDisplay` /
@@ -28,6 +29,17 @@
 - 命令：`SaveCommand`（校验 + 写盘 + `ISettingsApplier.ApplySettings()`）、`CancelCommand`、
   `OpenSetupCommand`（重跑引导）、`OpenDataDirectoryCommand`、`OpenProjectLinkCommand`
 - 校验文案与重构前逐条一致（"摄像头序号无效""离开判定至少 3 秒"……），新增字段追加在末尾（"日志保留天数至少 1 天"）。
+
+### LockScreenEditorViewModel（锁屏布局 Tab）
+- 画布：`Components`（`ObservableCollection<ComponentItemViewModel>`）在 3413×1440 的设计稿坐标系里排版；
+  视图按可用空间算 `PreviewScale`，item 只把 `Screen*` 派生属性暴露给画布（设计坐标 = 模型，像素 = 派生），
+  所以拖拽 / 缩放改动始终写回设计坐标，保存时原样进 `settings.json`。
+- 每个 `ComponentItemViewModel` 直接包着一个 `LockScreenComponent`（`LockScreenComponentFactory.Clone` 出来的副本），
+  属性面板双向绑定到它；预览文字由 Kind + `Format` + 当前时间现算（Clock / Date）。
+- 命令：`AddCommand`（按 `SelectedAddKind` 加一个默认组件到画布中心）、`DeleteCommand`、`ResetCommand`（恢复 `Default()`）、
+  `SaveCommand`（`SettingsViewModel` 注入：写 `_settings.LockScreen` + `SettingsStore.Save` + `ApplySettings`）。
+- 拖拽/缩放：code-behind 用 `e.GetPosition(DesignSurface)` 得到预览像素，除以 `PreviewScale` 换回设计坐标，
+  手柄通过模板里的 `Tag="resize"` 命中；设置窗口「取消」不会改到内存里的 settings（编辑器持有副本）。
 
 ### EnrollViewModel
 - 抓帧不在 VM 里：`ICameraPreviewService` 负责打开摄像头、80ms 推送预览帧、检测人脸、取 SFace 特征。

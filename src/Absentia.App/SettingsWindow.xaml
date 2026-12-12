@@ -2,9 +2,10 @@
                      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
+                     xmlns:local="clr-namespace:Absentia.App"
                      Title="Absentia 设置"
-                     Height="780" Width="980"
-                     MinHeight="640" MinWidth="860"
+                     Height="780" Width="1160"
+                     MinHeight="640" MinWidth="900"
                      WindowStartupLocation="CenterScreen"
                      Background="{StaticResource Bg}"
                      Icon="pack://application:,,,/assets/app.ico">
@@ -377,6 +378,11 @@
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
+            </TabItem>
+
+            <!-- ==================== 锁屏布局（可视化编辑器，第 5 个 Tab） ==================== -->
+            <TabItem Header="锁屏布局">
+                <local:LockScreenEditorView DataContext="{Binding LockScreenEditor}"/>
             </TabItem>
         </TabControl>
 

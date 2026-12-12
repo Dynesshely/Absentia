@@ -8,6 +8,7 @@ namespace Absentia.App;
 public partial class App : Application
 {
     private Mutex? _mutex;
+    private bool _ownsMutex;
     private AppHost? _host;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -15,6 +16,8 @@ public partial class App : Application
         base.OnStartup(e);
 
         _mutex = new Mutex(true, @"Local\Absentia.SingleInstance", out var created);
+        // 只有创建者才持有这个 mutex；已存在的实例不能 ReleaseMutex（会抛 ApplicationException）。
+        _ownsMutex = created;
         if (!created)
         {
             MessageBox.Show("Absentia 已在运行。", "Absentia", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -72,7 +75,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _host?.Dispose();
-        _mutex?.ReleaseMutex();
+        if (_ownsMutex)
+            _mutex?.ReleaseMutex();
         _mutex?.Dispose();
         base.OnExit(e);
     }
