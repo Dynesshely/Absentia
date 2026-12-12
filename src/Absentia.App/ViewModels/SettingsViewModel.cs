@@ -74,6 +74,8 @@ public sealed class SettingsViewModel : ObservableObject
         OpenProjectLinkCommand = new RelayCommand(OpenProjectLink, () => ProjectLinkTarget is not null);
         OpenDataDirectoryCommand = new RelayCommand(OpenDataDirectory);
         OpenHidProfilesDirectoryCommand = new RelayCommand(OpenHidProfilesDirectory);
+        OpenLockScreenEditorCommand = new RelayCommand(
+            () => OpenLockScreenEditorRequested?.Invoke(this, EventArgs.Empty));
 
         AppVersion = FormatVersion();
         LoadFromSettings();
@@ -85,15 +87,27 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>请求宿主窗口关闭（保存不关窗，保持原有行为）。</summary>
     public event EventHandler? CloseRequested;
 
+    /// <summary>
+    /// 请求宿主打开「锁屏布局编辑器」独立全屏窗口（见 <c>LockScreenEditorWindow</c>）。
+    /// 开窗是视图层的事，ViewModel 只发意图，与 <see cref="CloseRequested"/> 同一套做法。
+    /// </summary>
+    public event EventHandler? OpenLockScreenEditorRequested;
+
     public RelayCommand SaveCommand { get; }
     public RelayCommand CancelCommand { get; }
 
-    /// <summary>「锁屏布局」Tab 的编辑器 ViewModel（组件集合 / 选中态 / 画布命令）。</summary>
+    /// <summary>
+    /// 锁屏布局编辑器的 ViewModel（组件集合 / 选中态 / 画布命令）。
+    /// 编辑器现在是独立全屏窗口，本对象由设置页持有，关窗再开不丢未保存的改动。
+    /// </summary>
     public LockScreenEditorViewModel LockScreenEditor { get; }
     public RelayCommand OpenSetupCommand { get; }
     public RelayCommand OpenProjectLinkCommand { get; }
     public RelayCommand OpenDataDirectoryCommand { get; }
     public RelayCommand OpenHidProfilesDirectoryCommand { get; }
+
+    /// <summary>「打开锁屏布局编辑器」按钮的命令。</summary>
+    public RelayCommand OpenLockScreenEditorCommand { get; }
 
     // ---------------- 判定 ----------------
 
@@ -558,7 +572,7 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 「锁屏布局」Tab 工具条上的保存：布局直接落盘并应用，不走本页其它字段的校验
+    /// 全屏编辑器工具条上的「保存」：布局直接落盘并应用，不走本页其它字段的校验
     /// （那些字段没改动，内存里的设置对象仍是上次保存的值）。
     /// </summary>
     private void SaveLockScreenLayout(LockScreenLayout layout)
@@ -668,7 +682,7 @@ public sealed class SettingsViewModel : ObservableObject
             HidProfilesNote = hidMessage;
         }
 
-        // 锁屏布局 Tab 里拖过 / 改过但没点它自己的保存时，底部「保存」一并写入
+        // 编辑器里拖过 / 改过但没点它自己的保存时，底部「保存」一并写入
         _settings.LockScreen = LockScreenEditor.ToLayout();
         LockScreenEditor.MarkSaved();
 

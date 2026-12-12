@@ -7,9 +7,9 @@
              FontFamily="{StaticResource UiFont}"
              FontSize="{StaticResource FontSizeBody}">
     <!--
-        锁屏布局可视化编辑器（设置窗口第 5 个 Tab）。
-        左：等比缩放的画布预览，组件可拖拽 / 拖右下角手柄改尺寸。
-        右：选中组件的属性面板，直接双向绑定到 ComponentItemViewModel（背后就是 Core 的模型对象）。
+        锁屏布局可视化编辑器（宿主是全屏的 LockScreenEditorWindow，不再是设置页的 Tab）。
+        画布层铺满整屏、按 3413×1440 等比缩放，看起来就是真实锁屏；
+        工具条浮在顶部、属性面板浮在右侧，都是半透明圆角卡片，覆盖在画布上、不占画布空间。
         坐标换算全部在 ViewModel 里（Screen* 这组派生属性），code-behind 只处理鼠标交互，见 LockScreenEditorView.xaml.cs。
     -->
     <UserControl.Resources>
@@ -23,13 +23,22 @@
             <Setter Property="Margin" Value="0,0,0,4"/>
         </Style>
 
-        <!--
-            下拉项统一用这个模板：自定义 ComboBox 模板只认 ItemTemplate，
-            只写 DisplayMemberPath 时选择框会退化成记录类型的 ToString（显示 "FontOption { ... }"）。
-        -->
-        <DataTemplate x:Key="LabelItemTemplate">
-            <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
-        </DataTemplate>
+        <!-- 悬浮卡片：半透明底 + 1px 描边 + 大圆角，覆盖在画布上 -->
+        <Style x:Key="FloatingCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource PanelScrim}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Border}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusLg}"/>
+        </Style>
+
+        <!-- 工具条里的竖分隔线 -->
+        <Style x:Key="ToolbarSeparator" TargetType="Border">
+            <Setter Property="Width" Value="1"/>
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="Margin" Value="12,0"/>
+            <Setter Property="Background" Value="{StaticResource Line}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
 
         <!-- 画布上单个组件的只读外观：颜色 / 字体 / 字号 / 对齐 / 字重全部来自模型 -->
         <Style x:Key="PreviewText" TargetType="TextBlock">
@@ -109,253 +118,245 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+    <Grid x:Name="Root" Background="{StaticResource OverlayBg}">
 
-        <!-- ==================== 工具条 ==================== -->
-        <Grid Grid.Row="0" Margin="0,0,0,12">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock Text="添加组件" Style="{StaticResource FieldLabel}" Margin="0,0,8,0"/>
-                <ComboBox Width="150"
-                          ItemsSource="{Binding AddKindOptions}"
-                          ItemTemplate="{StaticResource LabelItemTemplate}"
-                          SelectedItem="{Binding SelectedAddKind, Mode=TwoWay}"/>
-                <Button Content="添加" Style="{StaticResource SecondaryButton}"
-                        Command="{Binding AddCommand}" Margin="8,0,0,0"/>
-                <Button Content="删除选中" Style="{StaticResource DangerButton}"
-                        Command="{Binding DeleteCommand}" Margin="8,0,0,0"/>
-                <Button Content="重置为默认布局" Style="{StaticResource GhostButton}"
-                        Command="{Binding ResetCommand}" Margin="8,0,0,0"/>
-                <Button Content="保存" Style="{StaticResource PrimaryButton}"
-                        Command="{Binding SaveCommand}" Margin="8,0,0,0"/>
-
-                <TextBlock Text="● 有未保存的修改" Margin="18,0,0,0" VerticalAlignment="Center"
-                           Foreground="{StaticResource Warning}"
-                           FontSize="{StaticResource FontSizeSmall}"
-                           Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}"/>
-            </StackPanel>
+        <!-- ==================== 画布层：铺满整屏（深色底与真实遮罩一致） ==================== -->
+        <Grid x:Name="PreviewHost" ClipToBounds="True"
+              Background="{StaticResource OverlayBg}"
+              SizeChanged="PreviewHost_SizeChanged"
+              MouseLeftButtonDown="PreviewHost_MouseLeftButtonDown">
+            <!-- 画布边框只是视觉提示，1px 边框会让可用尺寸少 2px，代码里已扣掉 -->
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center"
+                    BorderBrush="{StaticResource Border}" BorderThickness="1">
+                <Canvas x:Name="DesignSurface"
+                        Width="{Binding PreviewCanvasWidth}"
+                        Height="{Binding PreviewCanvasHeight}"
+                        Background="{StaticResource OverlayBg}"
+                        MouseLeftButtonDown="DesignSurface_MouseLeftButtonDown"
+                        MouseMove="DesignSurface_MouseMove"
+                        MouseLeftButtonUp="DesignSurface_MouseLeftButtonUp"
+                        LostMouseCapture="DesignSurface_LostMouseCapture">
+                    <ItemsControl Width="{Binding PreviewCanvasWidth}"
+                                  Height="{Binding PreviewCanvasHeight}"
+                                  ItemsSource="{Binding Components}"
+                                  ItemTemplate="{StaticResource EditorComponentTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <Canvas/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="Canvas.Left" Value="{Binding ScreenX}"/>
+                                <Setter Property="Canvas.Top" Value="{Binding ScreenY}"/>
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
+                    </ItemsControl>
+                </Canvas>
+            </Border>
         </Grid>
 
-        <!-- ==================== 画布 + 属性面板 ==================== -->
-        <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="320"/>
-            </Grid.ColumnDefinitions>
+        <!-- ==================== 悬浮工具条（顶部居中，不占画布空间） ==================== -->
+        <Border Style="{StaticResource FloatingCard}"
+                VerticalAlignment="Top" HorizontalAlignment="Center"
+                Margin="0,16,0,0" Padding="14,10">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="添加组件" Style="{StaticResource FieldLabel}" Margin="2,0,8,0"/>
+                    <ComboBox Width="150"
+                              ItemsSource="{Binding AddKindOptions}"
+                              ItemTemplate="{StaticResource LabelItemTemplate}"
+                              SelectedItem="{Binding SelectedAddKind, Mode=TwoWay}"
+                              VerticalAlignment="Center"/>
+                    <Button Content="添加" Style="{StaticResource SecondaryButton}"
+                            Command="{Binding AddCommand}" Margin="8,0,0,0"/>
+                    <Button Content="删除选中" Style="{StaticResource DangerButton}"
+                            Command="{Binding DeleteCommand}" Margin="8,0,0,0"/>
+                    <Button Content="重置为默认布局" Style="{StaticResource GhostButton}"
+                            Command="{Binding ResetCommand}" Margin="8,0,0,0"/>
+                    <Button Content="保存" Style="{StaticResource PrimaryButton}"
+                            Command="{Binding SaveCommand}" Margin="8,0,0,0"/>
 
-            <!-- 画布预览 -->
-            <Border Grid.Column="0" Style="{StaticResource CardBorder}" Padding="12">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
+                    <TextBlock Text="● 有未保存的修改" Margin="12,0,0,0" VerticalAlignment="Center"
+                               Foreground="{StaticResource Warning}"
+                               FontSize="{StaticResource FontSizeSmall}"
+                               Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}"/>
 
-                    <Grid x:Name="PreviewHost" Grid.Row="0"
-                          Background="{StaticResource OverlayBg}"
-                          ClipToBounds="True"
-                          SizeChanged="PreviewHost_SizeChanged"
-                          MouseLeftButtonDown="PreviewHost_MouseLeftButtonDown">
-                        <!-- 画布边框只是视觉提示，1px 边框会让可用尺寸少 2px，代码里已扣掉 -->
-                        <Border HorizontalAlignment="Center" VerticalAlignment="Center"
-                                BorderBrush="{StaticResource Border}" BorderThickness="1">
-                            <Canvas x:Name="DesignSurface"
-                                    Width="{Binding PreviewCanvasWidth}"
-                                    Height="{Binding PreviewCanvasHeight}"
-                                    Background="{StaticResource OverlayBg}"
-                                    MouseLeftButtonDown="DesignSurface_MouseLeftButtonDown"
-                                    MouseMove="DesignSurface_MouseMove"
-                                    MouseLeftButtonUp="DesignSurface_MouseLeftButtonUp"
-                                    LostMouseCapture="DesignSurface_LostMouseCapture">
-                                <ItemsControl Width="{Binding PreviewCanvasWidth}"
-                                              Height="{Binding PreviewCanvasHeight}"
-                                              ItemsSource="{Binding Components}"
-                                              ItemTemplate="{StaticResource EditorComponentTemplate}">
+                    <Border Style="{StaticResource ToolbarSeparator}"/>
+
+                    <Button Content="退出编辑器" Style="{StaticResource GhostButton}"
+                            Click="ExitButton_Click"/>
+                </StackPanel>
+
+                <TextBlock Style="{StaticResource HintText}" Margin="2,8,0,0"
+                           Text="拖动组件移动，拖右下角手柄改尺寸，点画布空白处取消选中；Esc 退出编辑器。坐标使用锁屏的设计稿坐标系，保存时原样写入 settings.json。"/>
+            </StackPanel>
+        </Border>
+
+        <!-- ==================== 悬浮属性面板（右侧，不占画布空间） ==================== -->
+        <Border Style="{StaticResource FloatingCard}"
+                HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                Width="352" Margin="0,16,16,16" Padding="16">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Text="组件属性" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+                    <Grid>
+                        <TextBlock Style="{StaticResource HintText}"
+                                   Text="在画布上点一个组件，这里会显示它的属性。"
+                                   Visibility="{Binding NoSelection, Converter={StaticResource BoolToVis}}"/>
+
+                        <StackPanel Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}">
+                            <!-- 类型（只读） -->
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="72"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="类型" Style="{StaticResource FieldLabel}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding SelectedItem.KindLabel}"
+                                           Foreground="{StaticResource Fg}" FontWeight="SemiBold"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <!-- X / Y -->
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="X（设计坐标）" Style="{StaticResource PropertyLabel}"/>
+                                    <TextBox Text="{Binding SelectedItem.XText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Y（设计坐标）" Style="{StaticResource PropertyLabel}"/>
+                                    <TextBox Text="{Binding SelectedItem.YText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 宽 / 高 -->
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="宽" Style="{StaticResource PropertyLabel}"/>
+                                    <TextBox Text="{Binding SelectedItem.WidthText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="高" Style="{StaticResource PropertyLabel}"/>
+                                    <TextBox Text="{Binding SelectedItem.HeightText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 字号 -->
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="字号" Style="{StaticResource PropertyLabel}"/>
+                                    <TextBox Text="{Binding SelectedItem.FontSizeText, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
+                                    <CheckBox Content="在锁屏上可见"
+                                              IsChecked="{Binding SelectedItem.Visible, Mode=TwoWay}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 字体 -->
+                            <StackPanel Margin="0,12,0,0">
+                                <TextBlock Text="字体" Style="{StaticResource PropertyLabel}"/>
+                                <ComboBox ItemsSource="{Binding SelectedItem.FontOptions}"
+                                          ItemTemplate="{StaticResource LabelItemTemplate}"
+                                          SelectedItem="{Binding SelectedItem.SelectedFont, Mode=TwoWay}"/>
+                            </StackPanel>
+
+                            <!-- 颜色：hex 输入 + 预设色块（Fg / Muted / Accent） -->
+                            <StackPanel Margin="0,12,0,0">
+                                <TextBlock Text="颜色（#RRGGBB 或 #AARRGGBB）" Style="{StaticResource PropertyLabel}"/>
+                                <TextBox Text="{Binding SelectedItem.Color, UpdateSourceTrigger=PropertyChanged}"/>
+                                <ItemsControl ItemsSource="{Binding SelectedItem.ColorPresets}" Margin="0,8,0,0">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <Canvas/>
+                                            <StackPanel Orientation="Horizontal"/>
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemContainerStyle>
-                                        <Style TargetType="ContentPresenter">
-                                            <Setter Property="Canvas.Left" Value="{Binding ScreenX}"/>
-                                            <Setter Property="Canvas.Top" Value="{Binding ScreenY}"/>
-                                        </Style>
-                                    </ItemsControl.ItemContainerStyle>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Width="34" Height="22" Padding="0" Margin="0,0,6,0"
+                                                    BorderBrush="{StaticResource Border}" BorderThickness="1"
+                                                    ToolTip="{Binding Label}"
+                                                    Background="{Binding Value, Converter={StaticResource HexBrush}}"
+                                                    Command="{Binding DataContext.SelectedItem.SetColorCommand,
+                                                              RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"
+                                                    CommandParameter="{Binding Value}"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                            </Canvas>
-                        </Border>
-                    </Grid>
-
-                    <TextBlock Grid.Row="1" Style="{StaticResource HintText}" Margin="0,8,0,0"
-                               Text="拖动组件移动，拖右下角手柄改尺寸，点空白处取消选中。坐标使用锁屏的设计稿坐标系（画布等比缩放显示），保存时原样写入 settings.json。"/>
-                </Grid>
-            </Border>
-
-            <!-- 属性面板 -->
-            <Border Grid.Column="1" Style="{StaticResource CardBorder}" Margin="14,0,0,0" Padding="16">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-
-                    <TextBlock Grid.Row="0" Text="组件属性" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
-
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
-                        <Grid>
-                            <TextBlock Style="{StaticResource HintText}"
-                                       Text="在左侧画布上点一个组件，这里会显示它的属性。"
-                                       Visibility="{Binding NoSelection, Converter={StaticResource BoolToVis}}"/>
-
-                            <StackPanel Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}">
-                                <!-- 类型（只读） -->
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="72"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="类型" Style="{StaticResource FieldLabel}"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding SelectedItem.KindLabel}"
-                                               Foreground="{StaticResource Fg}" FontWeight="SemiBold"
-                                               VerticalAlignment="Center"/>
-                                </Grid>
-
-                                <!-- X / Y -->
-                                <Grid Margin="0,12,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="10"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
-                                        <TextBlock Text="X（设计坐标）" Style="{StaticResource PropertyLabel}"/>
-                                        <TextBox Text="{Binding SelectedItem.XText, UpdateSourceTrigger=PropertyChanged}"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Y（设计坐标）" Style="{StaticResource PropertyLabel}"/>
-                                        <TextBox Text="{Binding SelectedItem.YText, UpdateSourceTrigger=PropertyChanged}"/>
-                                    </StackPanel>
-                                </Grid>
-
-                                <!-- 宽 / 高 -->
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="10"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
-                                        <TextBlock Text="宽" Style="{StaticResource PropertyLabel}"/>
-                                        <TextBox Text="{Binding SelectedItem.WidthText, UpdateSourceTrigger=PropertyChanged}"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2">
-                                        <TextBlock Text="高" Style="{StaticResource PropertyLabel}"/>
-                                        <TextBox Text="{Binding SelectedItem.HeightText, UpdateSourceTrigger=PropertyChanged}"/>
-                                    </StackPanel>
-                                </Grid>
-
-                                <!-- 字号 -->
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="10"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
-                                        <TextBlock Text="字号" Style="{StaticResource PropertyLabel}"/>
-                                        <TextBox Text="{Binding SelectedItem.FontSizeText, UpdateSourceTrigger=PropertyChanged}"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2" VerticalAlignment="Bottom">
-                                        <CheckBox Content="在锁屏上可见"
-                                                  IsChecked="{Binding SelectedItem.Visible, Mode=TwoWay}"/>
-                                    </StackPanel>
-                                </Grid>
-
-                                <!-- 字体 -->
-                                <StackPanel Margin="0,12,0,0">
-                                    <TextBlock Text="字体" Style="{StaticResource PropertyLabel}"/>
-                                    <ComboBox ItemsSource="{Binding SelectedItem.FontOptions}"
-                                              ItemTemplate="{StaticResource LabelItemTemplate}"
-                                              SelectedItem="{Binding SelectedItem.SelectedFont, Mode=TwoWay}"/>
-                                </StackPanel>
-
-                                <!-- 颜色：hex 输入 + 预设色块（Fg / Muted / Accent） -->
-                                <StackPanel Margin="0,12,0,0">
-                                    <TextBlock Text="颜色（#RRGGBB 或 #AARRGGBB）" Style="{StaticResource PropertyLabel}"/>
-                                    <TextBox Text="{Binding SelectedItem.Color, UpdateSourceTrigger=PropertyChanged}"/>
-                                    <ItemsControl ItemsSource="{Binding SelectedItem.ColorPresets}" Margin="0,8,0,0">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <StackPanel Orientation="Horizontal"/>
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Width="34" Height="22" Padding="0" Margin="0,0,6,0"
-                                                        BorderBrush="{StaticResource Border}" BorderThickness="1"
-                                                        ToolTip="{Binding Label}"
-                                                        Background="{Binding Value, Converter={StaticResource HexBrush}}"
-                                                        Command="{Binding DataContext.SelectedItem.SetColorCommand,
-                                                                  RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"
-                                                        CommandParameter="{Binding Value}"/>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-
-                                <!-- 对齐 -->
-                                <StackPanel Margin="0,12,0,0">
-                                    <TextBlock Text="对齐" Style="{StaticResource PropertyLabel}"/>
-                                    <ComboBox ItemsSource="{Binding SelectedItem.AlignOptions}"
-                                              ItemTemplate="{StaticResource LabelItemTemplate}"
-                                              SelectedItem="{Binding SelectedItem.SelectedAlign, Mode=TwoWay}"/>
-                                </StackPanel>
-
-                                <!-- 格式字符串：只对 Clock / Date 显示 -->
-                                <StackPanel Margin="0,12,0,0"
-                                            Visibility="{Binding SelectedItem.IsClockOrDate, Converter={StaticResource BoolToVis}}">
-                                    <TextBlock Text="格式字符串（.NET 日期格式）" Style="{StaticResource PropertyLabel}"/>
-                                    <ComboBox ItemsSource="{Binding SelectedItem.FormatPresets}"
-                                              SelectedItem="{Binding SelectedItem.SelectedFormatPreset, Mode=TwoWay}"
-                                              Margin="0,0,0,8"/>
-                                    <TextBox Text="{Binding SelectedItem.Format, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="可直接手写，例如 HH:mm:ss 或 yyyy-MM-dd"/>
-                                </StackPanel>
-
-                                <!-- 静态文本：只对 Text 显示 -->
-                                <StackPanel Margin="0,12,0,0"
-                                            Visibility="{Binding SelectedItem.IsStaticText, Converter={StaticResource BoolToVis}}">
-                                    <TextBlock Text="静态文本" Style="{StaticResource PropertyLabel}"/>
-                                    <TextBox Text="{Binding SelectedItem.Text, UpdateSourceTrigger=PropertyChanged}"/>
-                                </StackPanel>
                             </StackPanel>
-                        </Grid>
-                    </ScrollViewer>
-                </Grid>
-            </Border>
-        </Grid>
 
-        <!-- ==================== 状态行 ==================== -->
-        <TextBlock Grid.Row="2" Margin="2,10,0,0"
-                   Text="{Binding StatusText}"
-                   FontSize="{StaticResource FontSizeSmall}"
-                   Visibility="{Binding StatusText, Converter={StaticResource NonEmptyToVis}}">
-            <TextBlock.Style>
-                <Style TargetType="TextBlock">
-                    <Setter Property="Foreground" Value="{StaticResource Muted}"/>
-                    <Style.Triggers>
-                        <DataTrigger Binding="{Binding StatusIsError}" Value="True">
-                            <Setter Property="Foreground" Value="{StaticResource Danger}"/>
-                        </DataTrigger>
-                    </Style.Triggers>
-                </Style>
-            </TextBlock.Style>
+                            <!-- 对齐 -->
+                            <StackPanel Margin="0,12,0,0">
+                                <TextBlock Text="对齐" Style="{StaticResource PropertyLabel}"/>
+                                <ComboBox ItemsSource="{Binding SelectedItem.AlignOptions}"
+                                          ItemTemplate="{StaticResource LabelItemTemplate}"
+                                          SelectedItem="{Binding SelectedItem.SelectedAlign, Mode=TwoWay}"/>
+                            </StackPanel>
 
-        </TextBlock>
+                            <!-- 格式字符串：只对 Clock / Date 显示 -->
+                            <StackPanel Margin="0,12,0,0"
+                                        Visibility="{Binding SelectedItem.IsClockOrDate, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="格式字符串（.NET 日期格式）" Style="{StaticResource PropertyLabel}"/>
+                                <ComboBox ItemsSource="{Binding SelectedItem.FormatPresets}"
+                                          SelectedItem="{Binding SelectedItem.SelectedFormatPreset, Mode=TwoWay}"
+                                          Margin="0,0,0,8"/>
+                                <TextBox Text="{Binding SelectedItem.Format, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="可直接手写，例如 HH:mm:ss 或 yyyy-MM-dd"/>
+                            </StackPanel>
+
+                            <!-- 静态文本：只对 Text 显示 -->
+                            <StackPanel Margin="0,12,0,0"
+                                        Visibility="{Binding SelectedItem.IsStaticText, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="静态文本" Style="{StaticResource PropertyLabel}"/>
+                                <TextBox Text="{Binding SelectedItem.Text, UpdateSourceTrigger=PropertyChanged}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- ==================== 底部状态（悬浮，有空才显示） ==================== -->
+        <Border Style="{StaticResource FloatingCard}"
+                VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                Margin="0,0,0,16" Padding="14,8"
+                Visibility="{Binding StatusText, Converter={StaticResource NonEmptyToVis}}">
+            <TextBlock Text="{Binding StatusText}"
+                       FontFamily="{StaticResource UiFont}"
+                       FontSize="{StaticResource FontSizeSmall}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding StatusIsError}" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource Danger}"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Border>
     </Grid>
 </UserControl>

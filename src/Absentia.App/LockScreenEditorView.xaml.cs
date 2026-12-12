@@ -8,11 +8,15 @@ using Absentia.App.ViewModels;
 namespace Absentia.App;
 
 /// <summary>
-/// 锁屏布局编辑器的视图层。业务状态全在 <see cref="LockScreenEditorViewModel"/> 里，
-/// 这里只做两件视图交互：按可用空间算画布缩放、把鼠标拖拽翻译成设计坐标改动。
+/// 锁屏布局编辑器的视图层（宿主是全屏窗口 <see cref="LockScreenEditorWindow"/>）。
+/// 业务状态全在 <see cref="LockScreenEditorViewModel"/> 里，
+/// 这里只做视图交互：按可用空间算画布缩放、把鼠标拖拽翻译成设计坐标改动、把「退出编辑器」转成一个事件。
 /// </summary>
 public partial class LockScreenEditorView : UserControl
 {
+    /// <summary>工具条上「退出编辑器」被点：视图只发意图，真正关窗由宿主窗口处理。</summary>
+    public event EventHandler? CloseRequested;
+
     /// <summary>画布外面那圈 1px 边框，两侧合计 2px；算可用空间时要扣掉。</summary>
     private const double CanvasFrameThickness = 2;
 
@@ -41,14 +45,8 @@ public partial class LockScreenEditorView : UserControl
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (_subscribedViewModel is not null)
-            _subscribedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
-
-        _subscribedViewModel = e.NewValue as LockScreenEditorViewModel;
-
-        if (_subscribedViewModel is not null)
-            _subscribedViewModel.PropertyChanged += OnViewModelPropertyChanged;
-
+        Unsubscribe();
+        Subscribe(e.NewValue as LockScreenEditorViewModel);
         UpdatePreviewScale();
     }
 
@@ -59,6 +57,28 @@ public partial class LockScreenEditorView : UserControl
             UpdatePreviewScale();
     }
 
+    private void Subscribe(LockScreenEditorViewModel? viewModel)
+    {
+        if (viewModel is null || ReferenceEquals(_subscribedViewModel, viewModel))
+            return;
+
+        _subscribedViewModel = viewModel;
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+    }
+
+    /// <summary>
+    /// 断开对 ViewModel 的订阅。编辑器现在是一个开/关的窗口：ViewModel 由设置页长期持有，
+    /// 视图每次打开都是新实例，关窗时必须退订，否则 VM 会一直拖着一个已经销毁的视图。
+    /// </summary>
+    private void Unsubscribe()
+    {
+        if (_subscribedViewModel is null)
+            return;
+
+        _subscribedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _subscribedViewModel = null;
+    }
+
     // ---------------- 缩放 ----------------
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -66,11 +86,20 @@ public partial class LockScreenEditorView : UserControl
         if (ViewModel is not { } viewModel)
             return;
 
+        // 同一个窗口再次显示时要重新订阅（Unloaded 里已经退订）
+        Subscribe(viewModel);
         viewModel.StartPreviewClock();
         UpdatePreviewScale();
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) => ViewModel?.StopPreviewClock();
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        ViewModel?.StopPreviewClock();
+        Unsubscribe();
+    }
+
+    private void ExitButton_Click(object sender, RoutedEventArgs e) =>
+        CloseRequested?.Invoke(this, EventArgs.Empty);
 
     private void PreviewHost_SizeChanged(object sender, SizeChangedEventArgs e) => UpdatePreviewScale();
 

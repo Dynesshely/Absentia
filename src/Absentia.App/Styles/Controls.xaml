@@ -16,6 +16,8 @@
          ================================================================== -->
     <SolidColorBrush x:Key="Bg" Color="#121519"/>
     <SolidColorBrush x:Key="Card" Color="#1A1E24"/>
+    <!-- 浮层面板底色：Card 的 86% 不透明度，用于全屏编辑器里覆盖在画布上的悬浮卡片 -->
+    <SolidColorBrush x:Key="PanelScrim" Color="#D91A1E24"/>
     <SolidColorBrush x:Key="Fg" Color="#E7E9EC"/>
     <SolidColorBrush x:Key="Muted" Color="#8B949E"/>
     <SolidColorBrush x:Key="Accent" Color="#5AA0FF"/>
@@ -339,6 +341,12 @@
 
     <!-- ==================================================================
          TabControl / TabItem：胶囊选择器（深色自绘，不用系统默认外观）
+
+         等宽自适应：页签容器整体拉伸，内部用 UniformGrid(Rows=1) 当 items host，
+         每个 TabItem 拿到「可用宽度 / Tab 数量」的一格；选中态就是整格底色，
+         半径固定 RadiusMd，所以圆角块与文字中心天然对齐，加 / 减 Tab 都不用改样式。
+         （原来用 TabPanel + 按文字撑宽的 Padding，页签宽度随文案长度变化，
+           选中块比文字瘦或胖，看着就是「对不齐」。）
          ================================================================== -->
     <Style x:Key="PillTabItem" TargetType="TabItem">
         <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
@@ -346,13 +354,16 @@
         <Setter Property="Foreground" Value="{StaticResource Muted}"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-        <Setter Property="Margin" Value="0,0,6,0"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <!-- 2px 间隙：相邻胶囊之间留 4px，两端各 2px（外层容器还有 5px 内边距） -->
+        <Setter Property="Margin" Value="2,0"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabItem">
                     <Border x:Name="Bd" Background="Transparent"
                             CornerRadius="{StaticResource RadiusMd}"
-                            Padding="16,8">
+                            Padding="10,8">
                         <ContentPresenter ContentSource="Header"
                                           HorizontalAlignment="Center"
                                           VerticalAlignment="Center"/>
@@ -382,6 +393,14 @@
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Padding" Value="0"/>
+        <!-- 页签等宽：UniformGrid 把可用宽度按 Tab 数量均分，Rows=1 保证不换行 -->
+        <Setter Property="ItemsPanel">
+            <Setter.Value>
+                <ItemsPanelTemplate>
+                    <UniformGrid Rows="1"/>
+                </ItemsPanelTemplate>
+            </Setter.Value>
+        </Setter>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabControl">
@@ -391,14 +410,14 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <!-- 胶囊选择器：底色块 + TabPanel -->
-                        <Border Grid.Row="0" HorizontalAlignment="Left"
+                        <!-- 胶囊选择器：底色块铺满可用宽度，内部由 ItemsPresenter 摆页签 -->
+                        <Border Grid.Row="0" HorizontalAlignment="Stretch"
                                 Background="{StaticResource SurfaceAlt}"
                                 BorderBrush="{StaticResource Line}"
                                 BorderThickness="1"
                                 CornerRadius="{StaticResource RadiusLg}"
-                                Padding="6">
-                            <TabPanel IsItemsHost="True" Background="Transparent"/>
+                                Padding="5">
+                            <ItemsPresenter x:Name="HeaderPanel"/>
                         </Border>
 
                         <ContentPresenter Grid.Row="1" x:Name="PART_SelectedContentHost"
@@ -411,8 +430,22 @@
     </Style>
 
     <!-- ==================================================================
-         ComboBox（设置页用于选择摄像头设备）
+         ComboBox（设置页 / 编辑器里的所有下拉框）
+
+         下拉项的模板：自定义模板只认 ItemTemplate —— 选择框渲染的是
+         SelectionBoxItem + SelectionBoxItemTemplate，而 DisplayMemberPath 不会生成
+         SelectionBoxItemTemplate，于是选中项会退化成记录类型的 ToString
+         （例如 "LockModeOption { Value = WinlogonOverlay, Label = 系 ... }"）。
+         所以凡是绑定到对象集合的 ComboBox，一律显式给 ItemTemplate。
          ================================================================== -->
+    <DataTemplate x:Key="LabelItemTemplate">
+        <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+    </DataTemplate>
+
+    <DataTemplate x:Key="DisplayNameItemTemplate">
+        <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center"/>
+    </DataTemplate>
+
     <ControlTemplate x:Key="ComboToggleTemplate" TargetType="ToggleButton">
         <Border x:Name="Bd" Background="Transparent"/>
     </ControlTemplate>

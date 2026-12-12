@@ -1,0 +1,37 @@
+using System.Windows;
+using System.Windows.Input;
+using Absentia.App.ViewModels;
+
+namespace Absentia.App;
+
+/// <summary>
+/// 锁屏布局编辑器的全屏宿主窗口：内容就是 <see cref="LockScreenEditorView"/>。
+/// 这里只有 DataContext 装配、Esc / 工具条按钮的退出与关窗生命周期。
+/// <para>
+/// 为什么不用 <c>ChromeWindow</c>：那套壳带标题栏，且会把最大化钳到工作区，
+/// 而这里要的是「覆盖整个屏幕」——无边框 + <see cref="WindowState.Maximized"/>。
+/// </para>
+/// </summary>
+public partial class LockScreenEditorWindow : Window
+{
+    public LockScreenEditorWindow(LockScreenEditorViewModel viewModel)
+    {
+        InitializeComponent();
+        DataContext = viewModel;
+
+        // 工具条上的「退出编辑器」由视图发事件，关窗留在窗口里做
+        Editor.CloseRequested += (_, _) => Close();
+
+        // 全屏没有标题栏，Esc 是兜底的退出方式
+        PreviewKeyDown += OnPreviewKeyDown;
+    }
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape)
+            return;
+
+        e.Handled = true;
+        Close();
+    }
+}

@@ -1,0 +1,25 @@
+<Window x:Class="Absentia.App.LockScreenEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Absentia.App"
+        Title="Absentia 锁屏布局编辑器"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        WindowState="Maximized"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource OverlayBg}"
+        Foreground="{StaticResource Fg}"
+        FontFamily="{StaticResource UiFont}"
+        FontSize="{StaticResource FontSizeBody}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+    <!--
+        锁屏布局编辑器的宿主窗口：无边框 + 最大化 = 覆盖整个屏幕，
+        画布因此能按屏幕实际尺寸等比放大（缩放由 LockScreenEditorView 按可用空间算），
+        工具条与属性面板是浮在画布上的半透明卡片，不占画布空间。
+
+        窗口本身只有 DataContext 装配与退出生命周期，编辑器逻辑仍在 LockScreenEditorViewModel；
+        关闭窗口不会丢失未保存的编辑（ViewModel 由设置页持有）。
+    -->
+    <local:LockScreenEditorView x:Name="Editor"/>
+</Window>

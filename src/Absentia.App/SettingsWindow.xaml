@@ -2,7 +2,6 @@
                      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
-                     xmlns:local="clr-namespace:Absentia.App"
                      Title="Absentia 设置"
                      Height="780" Width="1160"
                      MinHeight="640" MinWidth="900"
@@ -56,7 +55,7 @@
                                               Visibility="{Binding CameraEnumerationSucceeded, Converter={StaticResource BoolToVis}}"
                                               ItemsSource="{Binding CameraDevices}"
                                               SelectedItem="{Binding SelectedCameraDevice, Mode=TwoWay}"
-                                              DisplayMemberPath="DisplayName"/>
+                                              ItemTemplate="{StaticResource DisplayNameItemTemplate}"/>
                                     <TextBox Grid.Row="0" Grid.Column="1" Width="140" HorizontalAlignment="Left" Margin="0,0,0,10"
                                              Tag="设备序号"
                                              Visibility="{Binding CameraFallbackVisible, Converter={StaticResource BoolToVis}}"
@@ -128,7 +127,7 @@
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="缺席时使用" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
                                     <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,12">
                                         <ComboBox ItemsSource="{Binding LockModeOptions}"
-                                                  DisplayMemberPath="Label"
+                                                  ItemTemplate="{StaticResource LabelItemTemplate}"
                                                   SelectedValuePath="Value"
                                                   SelectedValue="{Binding SelectedLockMode, Mode=TwoWay}"
                                                   MaxWidth="420" HorizontalAlignment="Left"/>
@@ -204,7 +203,7 @@
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="虚拟鼠标" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
                                     <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,12">
                                         <ComboBox ItemsSource="{Binding HidMouseProfiles}"
-                                                  DisplayMemberPath="DisplayName"
+                                                  ItemTemplate="{StaticResource DisplayNameItemTemplate}"
                                                   SelectedItem="{Binding SelectedHidProfile, Mode=TwoWay}"
                                                   IsEnabled="{Binding HidProfilesAvailable}"
                                                   MaxWidth="460" HorizontalAlignment="Left"/>
@@ -229,6 +228,31 @@
                                                Text="保存设置时会把选中的 profile 导出成该目录下的一个 .json；锁屏点击只从这个目录加载，不再每次解析 DLL 内嵌的全部 344 个 profile。目录里没有可用 profile 时自动回退到内嵌目录。"/>
                                 </Grid>
                             </StackPanel>
+                        </Border>
+
+                        <!--
+                            锁屏布局编辑器曾经是这里的第 5 个 Tab，会把设置页挤成两栏小画布；
+                            现在改成独立的全屏窗口（LockScreenEditorWindow），画布 1:1 预览锁屏。
+                            这里只留一个入口按钮。
+                        -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,14,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="锁屏布局" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Style="{StaticResource HintText}"
+                                               Text="在覆盖整屏的编辑器里拖动 / 缩放锁屏上的每个组件，画布按 3413×1440 设计稿等比铺满，并保持和真实遮罩一样的深色背景。编辑器里点「保存」才会写入 settings.json。"/>
+                                </StackPanel>
+
+                                <Button Grid.Column="1" VerticalAlignment="Center" Margin="18,0,0,0"
+                                        Content="打开锁屏布局编辑器"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Command="{Binding OpenLockScreenEditorCommand}"/>
+                            </Grid>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
@@ -378,11 +402,6 @@
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
-            </TabItem>
-
-            <!-- ==================== 锁屏布局（可视化编辑器，第 5 个 Tab） ==================== -->
-            <TabItem Header="锁屏布局">
-                <local:LockScreenEditorView DataContext="{Binding LockScreenEditor}"/>
             </TabItem>
         </TabControl>
 

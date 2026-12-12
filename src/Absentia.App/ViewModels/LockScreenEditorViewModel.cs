@@ -6,7 +6,8 @@ using Absentia.Core;
 namespace Absentia.App.ViewModels;
 
 /// <summary>
-/// 「锁屏布局」Tab 的 ViewModel：持有画布上的组件集合、当前选中项与工具条命令。
+/// 锁屏布局编辑器的 ViewModel（宿主是全屏窗口 <c>LockScreenEditorWindow</c>）：
+/// 持有画布上的组件集合、当前选中项与工具条命令。
 /// <para>
 /// 设计要点：
 /// </para>

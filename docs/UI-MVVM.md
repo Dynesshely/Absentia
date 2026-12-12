@@ -15,22 +15,28 @@
 | `ViewModels/*.cs` | 每个窗口一个 ViewModel，绑定源 |
 | `Services/*.cs` | 摄像头预览抓帧、TPM 封装、首次运行标记、AppHost↔界面通道 |
 | `*.xaml.cs` | 只剩 `InitializeComponent` + `DataContext` 装配 + 窗口生命周期（`Loaded`/`Closed`/原生定位） |
-| `LockScreenEditorView.xaml` / `.xaml.cs` | 「锁屏布局」Tab 的编辑器视图：画布 + 属性面板；code-behind 只放鼠标拖拽 / 缩放手势，状态全在 `LockScreenEditorViewModel` |
+| `LockScreenEditorView.xaml` / `.xaml.cs` | 锁屏布局编辑器的**视图**：整屏画布 + 悬浮工具条 + 悬浮属性面板；code-behind 只放鼠标拖拽 / 缩放手势与「退出」事件，状态全在 `LockScreenEditorViewModel` |
+| `LockScreenEditorWindow.xaml` / `.xaml.cs` | 编辑器**宿主**：无边框 + `WindowState=Maximized` 覆盖整屏，内容就是 `LockScreenEditorView`；只有 DataContext 装配、Esc / 按钮退出 |
 
 ## 2. ViewModel 一览
 
 ### SettingsViewModel
-- 视图按 **TabControl 五组**（判定 / 锁屏 / 杂项 / 关于 / 锁屏布局）呈现，Tab 是自绘胶囊选择器（`PillTabItem`），不是系统默认外观。
+- 视图按 **TabControl 四组**（判定 / 锁屏 / 杂项 / 关于）呈现，Tab 是自绘胶囊选择器（`PillTabItem`），不是系统默认外观。
+  Tab 容器整体拉伸、items host 是 `UniformGrid(Rows=1)`，所以**任意数量都等宽**（可用宽度均分），
+  选中态就是整格底色 + 固定 `RadiusMd`，与文字中心天然对齐。
+- 锁屏布局编辑**不再是 Tab**：`锁屏` 页底部有一个「打开锁屏布局编辑器」按钮（`OpenLockScreenEditorCommand`），
+  点开独立的**全屏**窗口 `LockScreenEditorWindow`。
 - 字段：`CameraDevices` / `SelectedCameraDevice` / `CameraIndexText`（兜底手填） / `CameraEnumerationSucceeded` /
   `CameraSelectionNote` / `CameraUrl` / `LeaveTimeoutText` / `IdentityEnabled` / `ThresholdText` /
   `EscapeSequenceText` / `FailTimesText` / `UpgradeMinutesText` / `TurnOffDisplay` /
   `PauseMinutesText` / `SafeMode` / `RunAtLogin` / `LogLevel` / `LogKeepDaysText` /
   `AppVersion` / `ProjectLinkText` / `StatusText` / `StatusIsError`
 - 命令：`SaveCommand`（校验 + 写盘 + `ISettingsApplier.ApplySettings()`）、`CancelCommand`、
-  `OpenSetupCommand`（重跑引导）、`OpenDataDirectoryCommand`、`OpenProjectLinkCommand`
+  `OpenSetupCommand`（重跑引导）、`OpenDataDirectoryCommand`、`OpenProjectLinkCommand`、`OpenHidProfilesDirectoryCommand`、
+  `OpenLockScreenEditorCommand`（只发 `OpenLockScreenEditorRequested` 事件，开窗由 `SettingsWindow` 做，与 `CloseRequested` 同一套做法）
 - 校验文案与重构前逐条一致（"摄像头序号无效""离开判定至少 3 秒"……），新增字段追加在末尾（"日志保留天数至少 1 天"）。
 
-### LockScreenEditorViewModel（锁屏布局 Tab）
+### LockScreenEditorViewModel（锁屏布局编辑器，全屏窗口）
 - 画布：`Components`（`ObservableCollection<ComponentItemViewModel>`）在 3413×1440 的设计稿坐标系里排版；
   视图按可用空间算 `PreviewScale`，item 只把 `Screen*` 派生属性暴露给画布（设计坐标 = 模型，像素 = 派生），
   所以拖拽 / 缩放改动始终写回设计坐标，保存时原样进 `settings.json`。
@@ -40,6 +46,11 @@
   `SaveCommand`（`SettingsViewModel` 注入：写 `_settings.LockScreen` + `SettingsStore.Save` + `ApplySettings`）。
 - 拖拽/缩放：code-behind 用 `e.GetPosition(DesignSurface)` 得到预览像素，除以 `PreviewScale` 换回设计坐标，
   手柄通过模板里的 `Tag="resize"` 命中；设置窗口「取消」不会改到内存里的 settings（编辑器持有副本）。
+- 宿主：`LockScreenEditorWindow`（全屏、无标题栏）。画布层铺满整屏、深色底（`OverlayBg`，与真实遮罩一致），
+  `PreviewScale` 按整屏可用空间算，画布始终是 3413:1440——1080p 上是 1918×809，屏幕正好 3413×1440 时是 1:1。
+  工具条浮在顶部、属性面板浮在右侧（`PanelScrim` 半透明卡片），都不占画布空间。
+- 生命周期：ViewModel 由 `SettingsViewModel` 长期持有，窗口每次打开都是新视图，关窗不丢未保存的改动；
+  视图在 `Unloaded` 里退订 ViewModel 的 `PropertyChanged`，避免长命 VM 拖着已销毁的视图。
 
 ### EnrollViewModel
 - 抓帧不在 VM 里：`ICameraPreviewService` 负责打开摄像头、80ms 推送预览帧、检测人脸、取 SFace 特征。
@@ -125,9 +136,14 @@ Type.GetTypeFromCLSID(CLSID_SystemDeviceEnum) → ICreateDevEnum
 ## 5. 样式约定
 
 - 语义色：`Bg` `Card` `Fg` `Muted` `Accent` `Line`（沿用）+ `AccentHover` `Danger` `Success` `Warning` `Border`（新增）
+  + `PanelScrim`（`Card` 的 86% 不透明度，全屏编辑器里浮在画布上的卡片底）
 - token：`UiFont`、`FontSizeCaption/Small/Body/Subtitle/Title/Display`、`RadiusSm/Md/Lg/Pill`、`SpaceSm/Md/Lg`
 - 控件样式键：`PrimaryButton` / `SecondaryButton` / `GhostButton` / `DangerButton` / `LinkButton` / `FieldBox` /
   `CardBorder` / `SectionTitle` / `FieldLabel` / `HintText` / `PillTabItem`（+ 隐式 `TabControl`/TabItem`） /
   `ChromeCaptionButton` / `ChromeCaptionCloseButton`
 - 托盘右键菜单是全不透明底色（`{StaticResource Card}`），不再用 94% 透明。
 - 新增窗口/控件时：优先用上面的样式键，不要写死颜色和字号。
+- **ComboBox 绑定对象集合必须给 `ItemTemplate`**：自定义 ComboBox 模板只认 `SelectionBoxItemTemplate`，
+  而 `DisplayMemberPath` 不会生成它，于是选择框会退化成记录类型的 `ToString`
+  （现场表现：`LockModeOption { Value = WinlogonOverlay, Label = 系 ...`）。
+  共用模板：`LabelItemTemplate`（绑 `Label`）、`DisplayNameItemTemplate`（绑 `DisplayName`）。
