@@ -6,6 +6,6 @@ $root = Split-Path -Parent $PSScriptRoot
 dotnet build "$root\Absentia.sln" -c Debug -m:2
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
-$exe = Join-Path $root 'src\Absentia.App\bin\Debug\net10.0-windows\Absentia.exe'
+$exe = Join-Path $root 'src\Absentia.App\bin\Debug\net10.0-windows10.0.26100.0\Absentia.exe'
 Write-Host "启动 $exe"
 & $exe

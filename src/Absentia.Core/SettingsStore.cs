@@ -8,7 +8,13 @@ public sealed class SettingsStore
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        Converters =
+        {
+            // 必须在 JsonStringEnumConverter 之前：它是枚举的兜底转换器，
+            // 排在后面就会先命中，把 backgroundMode 的未知值变成解析失败。
+            new BackgroundModeJsonConverter(),
+            new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase),
+        },
     };
 
     public SettingsStore(string directory)

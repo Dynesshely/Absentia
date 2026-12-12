@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows.Threading;
 using Absentia.App.Mvvm;
 using Absentia.Core;
@@ -16,6 +17,9 @@ public sealed record AlignOption(string Value, string Label);
 
 /// <summary>属性面板里的一枚预设色块（取值与 Controls.xaml 的 Fg / Muted / Accent token 一致）。</summary>
 public sealed record ColorPreset(string Value, string Label);
+
+/// <summary>属性面板「背景来源」下拉里的一项。<see cref="Mode"/> 直接写进 BackgroundMode。</summary>
+public sealed record BackgroundModeOption(BackgroundMode Mode, string Label);
 
 /// <summary>
 /// 画布上的一个组件：包装 Core 的 <see cref="LockScreenComponent"/>，负责三件事：
@@ -74,6 +78,23 @@ public sealed class ComponentItemViewModel : ObservableObject
         new(LockScreenComponentFactory.AccentColor, "Accent 强调 #5AA0FF"),
     ];
 
+    /// <summary>背景常用的几个底色（遮罩底色 + 深靛 + 近黑），点一下就能换。</summary>
+    private static readonly ColorPreset[] BackgroundColorPresetList =
+    [
+        new(LockScreenBackground.DefaultColor, "遮罩底色 #0B0D10"),
+        new("#10151C", "深灰蓝 #10151C"),
+        new("#1A0F24", "深紫 #1A0F24"),
+        new("#000000", "纯黑 #000000"),
+    ];
+
+    private static readonly BackgroundModeOption[] BackgroundModeChoiceList =
+    [
+        new(BackgroundMode.None, "不画背景"),
+        new(BackgroundMode.Color, "纯色"),
+        new(BackgroundMode.Image, "静态图片"),
+        new(BackgroundMode.WallpaperEngine, "Wallpaper Engine 动态壁纸"),
+    ];
+
     private static readonly IReadOnlyDictionary<ComponentKind, string> KindLabels =
         new Dictionary<ComponentKind, string>
         {
@@ -85,6 +106,7 @@ public sealed class ComponentItemViewModel : ObservableObject
             [ComponentKind.Hint] = "提示卡片",
             [ComponentKind.ModeLabel] = "锁屏形态小字",
             [ComponentKind.Text] = "静态文本",
+            [ComponentKind.Background] = "背景",
         };
 
     private readonly LockScreenComponent _component;
@@ -105,6 +127,8 @@ public sealed class ComponentItemViewModel : ObservableObject
     private string _widthText = string.Empty;
     private string _heightText = string.Empty;
     private string _fontSizeText = string.Empty;
+    private string _backgroundOpacityText = string.Empty;
+    private string _backgroundBlurText = string.Empty;
 
     public ComponentItemViewModel(LockScreenComponent component, double scale = 0.2)
     {
@@ -123,12 +147,22 @@ public sealed class ComponentItemViewModel : ObservableObject
         _widthText = FormatNumber(_component.Width);
         _heightText = FormatNumber(_component.Height);
         _fontSizeText = FormatNumber(_component.FontSize);
+        _backgroundOpacityText = FormatNumber(_component.BackgroundOpacity);
+        _backgroundBlurText = FormatNumber(_component.BackgroundBlur);
 
         SetColorCommand = new RelayCommand<string>(value =>
         {
             if (!string.IsNullOrWhiteSpace(value))
                 Color = value;
         });
+
+        SetBackgroundColorCommand = new RelayCommand<string>(value =>
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                BackgroundColor = value;
+        });
+
+        BrowseBackgroundImageCommand = new RelayCommand(BrowseBackgroundImage);
     }
 
     /// <summary>模型字段被改动（拖拽 / 属性面板 / 命令）时触发，编辑器用它标记「有未保存修改」。</summary>
@@ -137,6 +171,12 @@ public sealed class ComponentItemViewModel : ObservableObject
     public LockScreenComponent Model => _component;
 
     public RelayCommand<string> SetColorCommand { get; }
+
+    /// <summary>背景配色板（与 <see cref="SetColorCommand"/> 分开：背景色写的是 BackgroundColor）。</summary>
+    public RelayCommand<string> SetBackgroundColorCommand { get; }
+
+    /// <summary>「浏览…」：选一张本地图片填进 BackgroundImagePath。</summary>
+    public RelayCommand BrowseBackgroundImageCommand { get; }
 
     // ---------------- 只读 / 分类 ----------------
 
@@ -371,6 +411,194 @@ public sealed class ComponentItemViewModel : ObservableObject
             OnPropertyChanged();
             MarkChanged();
         }
+    }
+
+    // ---------------- 背景（Kind == Background） ----------------
+    // 背景组件不参与 z-order（渲染层永远铺在最底层），这里的字段只影响「最底层画什么」。
+    // X / Y / 宽 / 高对背景没有意义，它们只决定画布上那个可点中的标记放在哪。
+
+    public bool IsBackground => Kind == ComponentKind.Background;
+
+    /// <summary>文字外观（字号 / 字体 / 文字颜色）对背景没有意义，属性面板据此隐藏这几组。</summary>
+    public bool ShowTextAppearance => Kind != ComponentKind.Background;
+
+    public IReadOnlyList<BackgroundModeOption> BackgroundModeOptions => BackgroundModeChoiceList;
+
+    public IReadOnlyList<ColorPreset> BackgroundColorPresets => BackgroundColorPresetList;
+
+    /// <summary>属性面板里「图片路径」这一组是否显示。</summary>
+    public bool ShowBackgroundImageFields => IsBackground && SelectedMode == BackgroundMode.Image;
+
+    /// <summary>属性面板里「纯色」这一组是否显示（image 模式也显示，作为加载失败时的兜底色）。</summary>
+    public bool ShowBackgroundColorFields =>
+        IsBackground && SelectedMode is BackgroundMode.Color or BackgroundMode.Image or BackgroundMode.WallpaperEngine;
+
+    /// <summary>属性面板里透明度 / 模糊对三种可见模式都成立。</summary>
+    public bool ShowBackgroundTuning => IsBackground && SelectedMode != BackgroundMode.None;
+
+    /// <summary>属性面板里是否显示「Wallpaper Engine 捕获状态」。</summary>
+    public bool IsBackgroundWallpaperMode => IsBackground && SelectedMode == BackgroundMode.WallpaperEngine;
+
+    internal BackgroundMode SelectedMode => _component.BackgroundMode;
+
+    /// <summary>下拉选中的背景来源；未知值按 None 处理（与 JSON 转换器一致）。</summary>
+    public BackgroundModeOption? SelectedBackgroundMode
+    {
+        get => BackgroundModeChoiceList.FirstOrDefault(o => o.Mode == _component.BackgroundMode) ?? BackgroundModeChoiceList[0];
+        set
+        {
+            if (value is null || _component.BackgroundMode == value.Mode)
+                return;
+
+            _component.BackgroundMode = value.Mode;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SelectedMode));
+            NotifyBackgroundChanged();
+        }
+    }
+
+    /// <summary>图片路径；空字符串表示没有图片（此时 image 模式会退回纯色）。</summary>
+    public string BackgroundImagePath
+    {
+        get => _component.BackgroundImagePath ?? string.Empty;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            if (string.Equals(_component.BackgroundImagePath, next, StringComparison.Ordinal))
+                return;
+
+            _component.BackgroundImagePath = next;
+            OnPropertyChanged();
+            NotifyBackgroundChanged();
+        }
+    }
+
+    /// <summary>纯色（#RRGGBB / #AARRGGBB）。与文字颜色 <see cref="Color"/> 是两个字段。</summary>
+    public string BackgroundColor
+    {
+        get => LockScreenBackground.NormalizeColor(_component.BackgroundColor);
+        set
+        {
+            var next = NormalizeColor(value);
+            if (string.Equals(LockScreenBackground.NormalizeColor(_component.BackgroundColor), next, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _component.BackgroundColor = next;
+            OnPropertyChanged();
+            NotifyBackgroundChanged();
+        }
+    }
+
+    /// <summary>不透明度 0~1（数字输入框）。</summary>
+    public double BackgroundOpacity
+    {
+        get => LockScreenBackground.ClampOpacity(_component.BackgroundOpacity);
+        set
+        {
+            var next = LockScreenBackground.ClampOpacity(value);
+            if (Math.Abs(_component.BackgroundOpacity - next) < 0.0001)
+                return;
+
+            _component.BackgroundOpacity = next;
+            OnPropertyChanged();
+            if (!_suppressTextSync)
+                _backgroundOpacityText = FormatNumber(next);
+            OnPropertyChanged(nameof(BackgroundOpacityText));
+            MarkChanged();
+        }
+    }
+
+    public string BackgroundOpacityText
+    {
+        get => _backgroundOpacityText;
+        set
+        {
+            if (!SetProperty(ref _backgroundOpacityText, value))
+                return;
+
+            if (TryParseNumber(value, out var number))
+                ApplyTextInput(() => BackgroundOpacity = number);
+        }
+    }
+
+    /// <summary>模糊半径（设计稿像素，0 = 不模糊；WPF 侧用 BlurEffect 实现）。</summary>
+    public double BackgroundBlur
+    {
+        get => LockScreenBackground.ClampBlur(_component.BackgroundBlur);
+        set
+        {
+            var next = LockScreenBackground.ClampBlur(value);
+            if (Math.Abs(_component.BackgroundBlur - next) < 0.0001)
+                return;
+
+            _component.BackgroundBlur = next;
+            OnPropertyChanged();
+            if (!_suppressTextSync)
+                _backgroundBlurText = FormatNumber(next);
+            OnPropertyChanged(nameof(BackgroundBlurText));
+            MarkChanged();
+        }
+    }
+
+    public string BackgroundBlurText
+    {
+        get => _backgroundBlurText;
+        set
+        {
+            if (!SetProperty(ref _backgroundBlurText, value))
+                return;
+
+            if (TryParseNumber(value, out var number))
+                ApplyTextInput(() => BackgroundBlur = number);
+        }
+    }
+
+    /// <summary>一句话说明背景现在会画出什么（与 Core 的 Describe 同一套文案）。</summary>
+    public string BackgroundSummary => LockScreenBackground.Describe(_component);
+
+    /// <summary>当前背景是否真的会画出东西（mode != none 且可见）。</summary>
+    public bool BackgroundIsActive => LockScreenBackground.IsRenderable(_component);
+
+    /// <summary>画布上的背景标记文字（背景本身铺在最底层，标记只是为了能点中它）。</summary>
+    public string BackgroundChipText => SelectedMode switch
+    {
+        BackgroundMode.Color => "背景 · 纯色 " + BackgroundColor,
+        BackgroundMode.Image => "背景 · 图片" + (string.IsNullOrEmpty(BackgroundImagePath) ? "（未选）" : " · " + Path.GetFileName(BackgroundImagePath)),
+        BackgroundMode.WallpaperEngine => "背景 · Wallpaper Engine",
+        _ => "背景 · 未启用",
+    };
+
+    /// <summary>背景字段变了：刷新属性面板里的显隐、状态说明与画布标记。</summary>
+    private void NotifyBackgroundChanged()
+    {
+        OnPropertyChanged(nameof(SelectedBackgroundMode));
+        OnPropertyChanged(nameof(BackgroundSummary));
+        OnPropertyChanged(nameof(BackgroundIsActive));
+        OnPropertyChanged(nameof(BackgroundChipText));
+        OnPropertyChanged(nameof(ShowBackgroundImageFields));
+        OnPropertyChanged(nameof(ShowBackgroundColorFields));
+        OnPropertyChanged(nameof(ShowBackgroundTuning));
+        OnPropertyChanged(nameof(IsBackgroundWallpaperMode));
+        MarkChanged();
+    }
+
+    private void BrowseBackgroundImage()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择锁屏背景图片",
+            Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|所有文件|*.*",
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog() != true)
+            return;
+
+        BackgroundImagePath = dialog.FileName;
+
+        // 选了图片却还停在「不画背景」的话，直接切到图片模式，省一次操作
+        if (SelectedMode is BackgroundMode.None)
+            SelectedBackgroundMode = BackgroundModeChoiceList.First(o => o.Mode == BackgroundMode.Image);
     }
 
     // ---------------- 属性面板的下拉代理 ----------------

@@ -119,6 +119,22 @@
                     </StackPanel>
                 </Border>
 
+                <!--
+                    背景组件：它画的是整块画布（见 DesignSurface 最底下的 CanvasBackground 层），
+                    这里只放一枚固定屏幕尺寸的标记，否则按设计坐标缩放后会小到点不中。
+                -->
+                <Border x:Name="BackgroundChip" Visibility="Collapsed"
+                        HorizontalAlignment="Left" VerticalAlignment="Top"
+                        Background="{StaticResource PanelScrim}"
+                        BorderBrush="{StaticResource Accent}" BorderThickness="1"
+                        CornerRadius="{StaticResource RadiusSm}"
+                        Padding="8,4">
+                    <TextBlock Text="{Binding BackgroundChipText}"
+                               Foreground="{StaticResource Fg}"
+                               FontSize="{StaticResource FontSizeSmall}"
+                               TextWrapping="NoWrap"/>
+                </Border>
+
                 <!-- 选中态：高亮边框 + 右下角缩放手柄（都是屏幕像素，不随画布缩放变细） -->
                 <Border x:Name="SelectionBox" BorderBrush="Transparent" BorderThickness="1.5" IsHitTestVisible="False"/>
                 <Border x:Name="ResizeHandle" Tag="resize"
@@ -147,6 +163,14 @@
                 <DataTrigger Binding="{Binding Visible}" Value="False">
                     <Setter TargetName="ComponentRoot" Property="Opacity" Value="0.3"/>
                 </DataTrigger>
+                <!-- 背景：隐藏文本、显示标记；标记用固定像素尺寸（不跟随画布缩放），并禁用缩放手柄 -->
+                <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Background}">
+                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="BackgroundChip" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="ResizeHandle" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="ComponentRoot" Property="Width" Value="Auto"/>
+                    <Setter TargetName="ComponentRoot" Property="Height" Value="Auto"/>
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
     </UserControl.Resources>
@@ -171,6 +195,25 @@
                         MouseMove="DesignSurface_MouseMove"
                         MouseLeftButtonUp="DesignSurface_MouseLeftButtonUp"
                         LostMouseCapture="DesignSurface_LostMouseCapture">
+                    <!--
+                        画布背景层：与真实遮罩一样铺在最底层（在 ItemsControl 之下），
+                        保证组件列表的 z-order 与锁屏一致。三层互斥，规则在 VM 里（RefreshCanvasBackground）。
+                    -->
+                    <Grid x:Name="CanvasBackground"
+                          Width="{Binding PreviewCanvasWidth}"
+                          Height="{Binding PreviewCanvasHeight}"
+                          IsHitTestVisible="False"
+                          Visibility="{Binding CanvasBackgroundVisible, Converter={StaticResource BoolToVis}}">
+                        <Grid x:Name="CanvasBackgroundHost" Opacity="{Binding CanvasBackgroundOpacity}">
+                            <Rectangle Fill="{Binding CanvasBackgroundBrush}"
+                                       Visibility="{Binding CanvasShowColor, Converter={StaticResource BoolToVis}}"/>
+                            <Image Source="{Binding CanvasBackgroundImage}" Stretch="UniformToFill"
+                                   Visibility="{Binding CanvasShowImage, Converter={StaticResource BoolToVis}}"/>
+                            <Image Source="{Binding CanvasBackgroundFrame}" Stretch="UniformToFill"
+                                   Visibility="{Binding CanvasShowWallpaper, Converter={StaticResource BoolToVis}}"/>
+                        </Grid>
+                    </Grid>
+
                     <ItemsControl Width="{Binding PreviewCanvasWidth}"
                                   Height="{Binding PreviewCanvasHeight}"
                                   ItemsSource="{Binding Components}"
@@ -290,7 +333,8 @@
                                         <ColumnDefinition Width="10"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
+                                    <StackPanel Grid.Column="0"
+                                                Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="字号" Style="{StaticResource PropertyLabel}"/>
                                         <TextBox Text="{Binding SelectedItem.FontSizeText, UpdateSourceTrigger=PropertyChanged}"/>
                                     </StackPanel>
@@ -301,15 +345,17 @@
                                 </Grid>
 
                                 <!-- 字体 -->
-                                <StackPanel Margin="0,12,0,0">
+                                <StackPanel Margin="0,12,0,0"
+                                            Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="字体" Style="{StaticResource PropertyLabel}"/>
                                     <ComboBox ItemsSource="{Binding SelectedItem.FontOptions}"
                                               ItemTemplate="{StaticResource LabelItemTemplate}"
                                               SelectedItem="{Binding SelectedItem.SelectedFont, Mode=TwoWay}"/>
                                 </StackPanel>
 
-                                <!-- 颜色：hex 输入 + 预设色块（Fg / Muted / Accent） -->
-                                <StackPanel Margin="0,12,0,0">
+                                <!-- 颜色：hex 输入 + 预设色块（Fg / Muted / Accent）；背景用下面自己的「纯色」 -->
+                                <StackPanel Margin="0,12,0,0"
+                                            Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="颜色（#RRGGBB 或 #AARRGGBB）" Style="{StaticResource PropertyLabel}"/>
                                     <TextBox Text="{Binding SelectedItem.Color, UpdateSourceTrigger=PropertyChanged}"/>
                                     <ItemsControl ItemsSource="{Binding SelectedItem.ColorPresets}" Margin="0,8,0,0">
@@ -333,7 +379,8 @@
                                 </StackPanel>
 
                                 <!-- 对齐 -->
-                                <StackPanel Margin="0,12,0,0">
+                                <StackPanel Margin="0,12,0,0"
+                                            Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="对齐" Style="{StaticResource PropertyLabel}"/>
                                     <ComboBox ItemsSource="{Binding SelectedItem.AlignOptions}"
                                               ItemTemplate="{StaticResource LabelItemTemplate}"
@@ -356,6 +403,97 @@
                                             Visibility="{Binding SelectedItem.IsStaticText, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="静态文本" Style="{StaticResource PropertyLabel}"/>
                                     <TextBox Text="{Binding SelectedItem.Text, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+
+                                <!-- ===== 背景（Kind=Background）：铺满画布，不参与 z-order ===== -->
+                                <StackPanel Margin="0,14,0,0"
+                                            Visibility="{Binding SelectedItem.IsBackground, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="背景" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,6"
+                                               Text="{Binding SelectedItem.BackgroundSummary}"/>
+                                    <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,10"
+                                               Text="背景铺满整块画布，X / Y / 宽 / 高只决定画布上这枚「背景」标记的位置。"/>
+
+                                    <TextBlock Text="背景来源" Style="{StaticResource PropertyLabel}"/>
+                                    <ComboBox ItemsSource="{Binding SelectedItem.BackgroundModeOptions}"
+                                              ItemTemplate="{StaticResource LabelItemTemplate}"
+                                              SelectedItem="{Binding SelectedItem.SelectedBackgroundMode, Mode=TwoWay}"/>
+
+                                    <!-- 图片：路径 + 浏览 -->
+                                    <StackPanel Margin="0,10,0,0"
+                                                Visibility="{Binding SelectedItem.ShowBackgroundImageFields, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="图片路径（png / jpg / bmp / gif / webp）"
+                                                   Style="{StaticResource PropertyLabel}"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding SelectedItem.BackgroundImagePath, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="可以直接粘贴完整路径"/>
+                                            <Button Grid.Column="1" Content="浏览…"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Margin="6,0,0,0" Padding="10,0"
+                                                    Command="{Binding SelectedItem.BrowseBackgroundImageCommand}"/>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <!-- 纯色：颜色 + 预设色块 -->
+                                    <StackPanel Margin="0,10,0,0"
+                                                Visibility="{Binding SelectedItem.ShowBackgroundColorFields, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="纯色（#RRGGBB 或 #AARRGGBB）" Style="{StaticResource PropertyLabel}"/>
+                                        <TextBox Text="{Binding SelectedItem.BackgroundColor, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <ItemsControl ItemsSource="{Binding SelectedItem.BackgroundColorPresets}" Margin="0,8,0,0">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Width="34" Height="22" Padding="0" Margin="0,0,6,0"
+                                                            BorderBrush="{StaticResource Border}" BorderThickness="1"
+                                                            ToolTip="{Binding Label}"
+                                                            Background="{Binding Value, Converter={StaticResource HexBrush}}"
+                                                            Command="{Binding DataContext.SelectedItem.SetBackgroundColorCommand,
+                                                                      RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"
+                                                            CommandParameter="{Binding Value}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+
+                                    <!-- 透明度 / 模糊 -->
+                                    <StackPanel Margin="0,10,0,0"
+                                                Visibility="{Binding SelectedItem.ShowBackgroundTuning, Converter={StaticResource BoolToVis}}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="10"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="不透明度（0~1）" Style="{StaticResource PropertyLabel}"/>
+                                                <TextBox Text="{Binding SelectedItem.BackgroundOpacityText, UpdateSourceTrigger=PropertyChanged}"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="模糊（设计像素）" Style="{StaticResource PropertyLabel}"/>
+                                                <TextBox Text="{Binding SelectedItem.BackgroundBlurText, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip="0 = 不模糊；WPF 遮罩用 BlurEffect 实现，C++ overlay 目前只画纯色 / 图片"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <!-- Wallpaper Engine：捕获状态（失败原因会显示在这里） -->
+                                    <StackPanel Margin="0,10,0,0"
+                                                Visibility="{Binding SelectedItem.IsBackgroundWallpaperMode, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="Wallpaper Engine 捕获" Style="{StaticResource PropertyLabel}"/>
+                                        <TextBlock Style="{StaticResource HintText}"
+                                                   Text="{Binding WallpaperCaptureStatus}"/>
+                                        <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0"
+                                                   Text="用 Windows.Graphics.Capture 抓桌面渲染层；首帧到达前先用纯色占位。"/>
+                                    </StackPanel>
                                 </StackPanel>
                             </StackPanel>
 
@@ -415,6 +553,9 @@
                               VerticalAlignment="Center"/>
                     <Button Content="添加" Style="{StaticResource SecondaryButton}"
                             Command="{Binding AddCommand}" Margin="8,0,0,0"/>
+                    <Button Content="背景" Style="{StaticResource SecondaryButton}"
+                            Command="{Binding AddBackgroundCommand}" Margin="8,0,0,0"
+                            ToolTip="添加 / 选中背景组件：纯色、静态图片、Wallpaper Engine 动态壁纸"/>
                     <Button Content="删除选中" Style="{StaticResource DangerButton}"
                             Command="{Binding DeleteCommand}" Margin="8,0,0,0"/>
                     <Button Content="重置为默认布局" Style="{StaticResource GhostButton}"

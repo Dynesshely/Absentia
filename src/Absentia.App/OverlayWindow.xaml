@@ -16,6 +16,9 @@
         这里只用 Viewbox + Canvas + ItemsControl 按模型摆放。
         设计稿坐标系 3413×1440（见 LockScreenLayout.Default()），Viewbox 铺满窗口（Fill）。
         每个组件的内容来源由 ComponentKind 决定，见 LockScreenTextConverter。
+
+        背景层（Kind=Background）不在 ItemsControl 里排 z-order：它被单独放在最底下一层
+        （见 BackgroundHost），组件列表里的那个背景项自己渲染成空，只用于编辑器选中。
     -->
     <Window.Resources>
         <mvvm:LockScreenTextConverter x:Key="ComponentText"/>
@@ -37,7 +40,7 @@
         </Style>
 
         <DataTemplate x:Key="ComponentTemplate" DataType="{x:Type core:LockScreenComponent}">
-            <Grid Width="{Binding Width}" Height="{Binding Height}"
+            <Grid x:Name="ComponentRoot" Width="{Binding Width}" Height="{Binding Height}"
                   Visibility="{Binding Visible, Converter={StaticResource BoolToVis}}">
                 <!-- 单行文本：Brand / Clock / Date / Status / Subtitle / ModeLabel / Text -->
                 <TextBlock x:Name="Label" Style="{StaticResource ComponentTextBlock}">
@@ -86,28 +89,51 @@
                     <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="HintCard" Property="Visibility" Value="Visible"/>
                 </DataTrigger>
+                <!-- 背景已经单独铺在最底层，这里不能再画一次（否则会盖住组件） -->
+                <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Background}">
+                    <Setter TargetName="ComponentRoot" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
     </Window.Resources>
 
-    <Viewbox Stretch="Fill" StretchDirection="Both">
-        <Canvas Width="{Binding Layout.CanvasWidth}" Height="{Binding Layout.CanvasHeight}">
-            <ItemsControl ItemsSource="{Binding Layout.Components}"
-                          Width="{Binding Layout.CanvasWidth}"
-                          Height="{Binding Layout.CanvasHeight}"
-                          ItemTemplate="{StaticResource ComponentTemplate}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <Canvas/>
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemContainerStyle>
-                    <Style TargetType="ContentPresenter">
-                        <Setter Property="Canvas.Left" Value="{Binding X}"/>
-                        <Setter Property="Canvas.Top" Value="{Binding Y}"/>
-                    </Style>
-                </ItemsControl.ItemContainerStyle>
-            </ItemsControl>
-        </Canvas>
-    </Viewbox>
+    <Grid x:Name="Root">
+        <!--
+            背景层：永远是根容器的第一层，不参与组件列表的 z-order。
+            三层互相排斥（由 OverlayViewModel 的 Show* 决定）：
+              纯色 —— color 模式，以及 image 路径不可用 / wallpaperEngine 首帧未到时的占位；
+              图片 —— image 模式（Stretch=UniformToFill，等价 C++ 侧的等比裁切填充）；
+              实时画面 —— wallpaperEngine 模式（Windows.Graphics.Capture）。
+            模糊由代码隐藏层套 BlurEffect（Radius 要按窗口缩放换算，XAML 里算不了）。
+        -->
+        <Grid x:Name="BackgroundHost" Opacity="{Binding BackgroundOpacity}">
+            <Rectangle Fill="{Binding BackgroundBrush}"
+                       Visibility="{Binding ShowBackgroundColor, Converter={StaticResource BoolToVis}}"/>
+            <Image Source="{Binding BackgroundImage}" Stretch="UniformToFill"
+                   Visibility="{Binding ShowBackgroundImage, Converter={StaticResource BoolToVis}}"/>
+            <Image Source="{Binding BackgroundFrame}" Stretch="UniformToFill"
+                   Visibility="{Binding ShowWallpaper, Converter={StaticResource BoolToVis}}"/>
+        </Grid>
+
+        <Viewbox Stretch="Fill" StretchDirection="Both">
+            <Canvas Width="{Binding Layout.CanvasWidth}" Height="{Binding Layout.CanvasHeight}">
+                <ItemsControl ItemsSource="{Binding Layout.Components}"
+                              Width="{Binding Layout.CanvasWidth}"
+                              Height="{Binding Layout.CanvasHeight}"
+                              ItemTemplate="{StaticResource ComponentTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <Canvas/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemContainerStyle>
+                        <Style TargetType="ContentPresenter">
+                            <Setter Property="Canvas.Left" Value="{Binding X}"/>
+                            <Setter Property="Canvas.Top" Value="{Binding Y}"/>
+                        </Style>
+                    </ItemsControl.ItemContainerStyle>
+                </ItemsControl>
+            </Canvas>
+        </Viewbox>
+    </Grid>
 </Window>

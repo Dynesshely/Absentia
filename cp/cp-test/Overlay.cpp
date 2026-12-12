@@ -469,6 +469,7 @@ enum ComponentKindW
     CK_Hint,
     CK_ModeLabel,
     CK_Text,
+    CK_Background,   // 背景：不参与 z-order，永远先画、铺满整窗（见 PaintBackground）
 };
 
 struct LayoutComponent
@@ -486,6 +487,14 @@ struct LayoutComponent
     std::wstring text;     // Text 的静态内容
     int align = 0;         // 0=Left 1=Center 2=Right
     bool visible = true;
+
+    // ---- 背景专用（只有 kind == CK_Background 使用；其余 kind 忽略）----
+    int backgroundMode = 0;                 // 0=none 1=color 2=image 3=wallpaperEngine
+    bool hasBackgroundColor = false;
+    COLORREF backgroundColor = RGB(0x0B, 0x0D, 0x10);
+    std::wstring backgroundImagePath;
+    double backgroundOpacity = 1.0;
+    double backgroundBlur = 0.0;            // 只有 WPF 实现了模糊；C++ 侧保留字段不使用
 };
 
 struct LockLayout
@@ -591,6 +600,12 @@ static COLORREF BlendOnBg(unsigned argb, COLORREF bg)
         ColorByte(t * g + (1.0 - t) * GetGValue(bg)),
         ColorByte(t * b + (1.0 - t) * GetBValue(bg)));
 }
+
+// 背景来源取值（与 C# 的 BackgroundMode 对齐）
+static const int BGK_None = 0;
+static const int BGK_Color = 1;
+static const int BGK_Image = 2;
+static const int BGK_WallpaperEngine = 3;
 
 static bool ParseHexColor(const std::string& text, COLORREF& out)
 {
@@ -841,7 +856,24 @@ static int ParseKind(const std::string& text)
     if (kind == "subtitle") return CK_Subtitle;
     if (kind == "hint") return CK_Hint;
     if (kind == "modelabel") return CK_ModeLabel;
+    if (kind == "background") return CK_Background;
     return CK_Text;
+}
+
+// 背景来源，取值与 C# 的 BackgroundModeJsonConverter 一一对应（大小写 / 下划线不敏感，未知值按 none）
+static int ParseBackgroundMode(const std::string& text)
+{
+    std::string mode;
+    for (char ch : text)
+    {
+        if (ch == '_' || ch == '-' || ch == ' ' || ch == '\t')
+            continue;
+        mode.push_back((char)tolower((unsigned char)ch));
+    }
+    if (mode == "color" || mode == "colour" || mode == "solid") return BGK_Color;
+    if (mode == "image" || mode == "picture" || mode == "file") return BGK_Image;
+    if (mode == "wallpaperengine" || mode == "wallpaper" || mode == "we") return BGK_WallpaperEngine;
+    return BGK_None;
 }
 
 static int ParseAlign(const std::string& text)
@@ -859,6 +891,7 @@ static int ParseAlign(const std::string& text)
 
 static LockLayout DefaultLayout();
 static void LoadLayout();
+static void ReleaseBackgroundImage();   // 定义在 PaintFrame 之前（背景绘制那一节）
 
 static bool ParseLayout(const std::string& text, LockLayout& out, std::wstring& err)
 {
@@ -928,6 +961,25 @@ static bool ParseLayout(const std::string& text, LockLayout& out, std::wstring& 
             auto visible = jc.find("visible");
             if (visible != jc.end() && visible->is_boolean())
                 c.visible = visible->get<bool>();
+
+            // 背景专用字段（旧配置没有这些键 → 保持默认 none，行为与加背景之前一致）
+            const std::string bgMode = JStr(jc, "backgroundMode");
+            if (!bgMode.empty())
+                c.backgroundMode = ParseBackgroundMode(bgMode);
+
+            // ParseHexColor 对 #AARRGGBB 会先按 OVERLAY_BG 混一次 alpha（与既有的文字颜色语义一致），
+            // 背景自己的 opacity 由 backgroundOpacity 负责，两者不冲突。
+            const std::string bgColor = JStr(jc, "backgroundColor");
+            if (!bgColor.empty())
+                c.hasBackgroundColor = ParseHexColor(bgColor, c.backgroundColor);
+
+            c.backgroundImagePath = Utf8ToWide(JStr(jc, "backgroundImagePath"));
+            c.backgroundOpacity = JNum(jc, "backgroundOpacity", 1.0);
+            if (!(c.backgroundOpacity >= 0.0))
+                c.backgroundOpacity = 0.0;   // NaN 保护
+            if (c.backgroundOpacity > 1.0)
+                c.backgroundOpacity = 1.0;
+            c.backgroundBlur = JNum(jc, "backgroundBlur", 0.0);
 
             layout.components.push_back(c);
         }
@@ -1104,6 +1156,9 @@ static void LoadLayout()
 {
     g_layoutReady = true;
 
+    // 配置换了就丢掉旧的背景图缓存（路径 / 修改时间都会变，留着只会占内存）
+    ReleaseBackgroundImage();
+
     std::wstring path;
     if (LocateSettings(path))
     {
@@ -1127,6 +1182,13 @@ static void LoadLayout()
                     Log("layout:  [%d] kind=%d x=%.1f y=%.1f w=%.1f h=%.1f font=%.1f face=%ls visible=%d",
                         (int)i, c.kind, c.x, c.y, c.width, c.height, c.fontSize,
                         c.fontFamily.c_str(), (int)c.visible);
+
+                    if (c.kind == CK_Background)
+                    {
+                        Log("layout:       background mode=%d opacity=%.2f blur=%.2f（blur 仅 WPF） image=%ls",
+                            c.backgroundMode, c.backgroundOpacity, c.backgroundBlur,
+                            c.backgroundImagePath.c_str());
+                    }
                 }
                 return;
             }
@@ -1572,6 +1634,282 @@ static int RenderHintCardToBmp(const std::wstring& path, double scale, bool lega
     return ok ? 0 : 1;
 }
 
+// ---- 背景（Kind=Background）------------------------------------------------
+// 与 WPF 的 OverlayViewModel.RefreshBackground 同一套规则：
+//   color           → 纯色填充（按 backgroundOpacity 与遮罩底色混合）
+//   image           → GDI+ 解码图片，按 UniformToFill 等比铺满（超出部分居中裁掉）；
+//                     路径不可用 / 解码失败时退回纯色（与 LockScreenBackground.Describe 一致）
+//   wallpaperEngine → **C++ 侧不支持**，退回纯色。原因：这条路线要 Windows.Graphics.Capture
+//                     （WinRT 投影 + D3D11 帧池 + SoftwareBitmap 回读），把这个只有 GDI 的
+//                     overlay 改成混合 DirectX 的渲染器成本过高，而且 overlay 还跑在
+//                     Winlogon 安全桌面上。动态壁纸背景只由 WPF 遮罩（Topmost 形态）实现，
+//                     见 src/Absentia.App/Services/WallpaperCaptureService.cs。
+// 背景永远在组件之前画，不参与组件列表的 z-order，也不占 design 坐标。
+
+static Gdiplus::Image* g_bgImage = nullptr;
+static IStream* g_bgImageStream = nullptr;    // GDI+ 解码期间必须保持有效，随 Image 一起缓存
+static std::wstring g_bgImagePath;
+static FILETIME g_bgImageStamp = {};
+static Gdiplus::Bitmap* g_bgScaled = nullptr; // 预缩放到窗口尺寸的副本（每秒重画时省掉双三次插值）
+static int g_bgScaledW = 0;
+static int g_bgScaledH = 0;
+static bool g_bgWallpaperLogged = false;
+
+static void ReleaseBackgroundImage()
+{
+    delete g_bgScaled;
+    g_bgScaled = nullptr;
+    g_bgScaledW = 0;
+    g_bgScaledH = 0;
+
+    delete g_bgImage;
+    g_bgImage = nullptr;
+
+    if (g_bgImageStream)
+    {
+        g_bgImageStream->Release();
+        g_bgImageStream = nullptr;
+    }
+
+    g_bgImagePath.clear();
+    g_bgImageStamp = {};
+}
+
+// 按 opacity 把纯色混到遮罩底色上（opacity=0 等价于不画）
+static COLORREF BlendOverlayColor(COLORREF color, double opacity)
+{
+    if (opacity <= 0.0)
+        return OVERLAY_BG;
+    if (opacity >= 1.0)
+        return color;
+
+    return RGB(
+        ColorByte(opacity * GetRValue(color) + (1.0 - opacity) * GetRValue(OVERLAY_BG)),
+        ColorByte(opacity * GetGValue(color) + (1.0 - opacity) * GetGValue(OVERLAY_BG)),
+        ColorByte(opacity * GetBValue(color) + (1.0 - opacity) * GetBValue(OVERLAY_BG)));
+}
+
+// 整块读进内存再解码：Gdiplus::Image::FromFile 会一直占着文件句柄，
+// 用户换壁纸 / 移动文件都会失败；内存流没有这个问题（流要随 Image 一起保活）。
+static bool ReadImageBytes(const std::wstring& path, std::string& out)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+
+    LARGE_INTEGER size = {};
+    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || size.QuadPart > (64LL << 20))
+    {
+        CloseHandle(h);
+        return false;
+    }
+
+    out.resize((size_t)size.QuadPart);
+    DWORD got = 0;
+    const BOOL ok = ReadFile(h, out.data(), (DWORD)out.size(), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got == 0)
+        return false;
+
+    out.resize(got);
+    return true;
+}
+
+static Gdiplus::Image* AcquireBackgroundImage(const std::wstring& path)
+{
+    if (!g_gdiplusReady || path.empty())
+        return nullptr;
+
+    const FILETIME stamp = FileStamp(path);
+    if (g_bgImage && !g_bgImagePath.empty() &&
+        _wcsicmp(g_bgImagePath.c_str(), path.c_str()) == 0 &&
+        CompareFileTime(&stamp, &g_bgImageStamp) == 0)
+        return g_bgImage;
+
+    ReleaseBackgroundImage();
+
+    std::string bytes;
+    if (!ReadImageBytes(path, bytes) || bytes.empty())
+    {
+        Log("background: 读不到图片 %ls (err=%lu)", path.c_str(), GetLastError());
+        return nullptr;
+    }
+
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+    if (!memory)
+        return nullptr;
+
+    void* target = GlobalLock(memory);
+    if (!target)
+    {
+        GlobalFree(memory);
+        return nullptr;
+    }
+    memcpy(target, bytes.data(), bytes.size());
+    GlobalUnlock(memory);
+
+    if (FAILED(CreateStreamOnHGlobal(memory, TRUE, &g_bgImageStream)))
+    {
+        GlobalFree(memory);
+        g_bgImageStream = nullptr;
+        return nullptr;
+    }
+
+    g_bgImage = Gdiplus::Image::FromStream(g_bgImageStream);
+    if (!g_bgImage || g_bgImage->GetLastStatus() != Gdiplus::Ok)
+    {
+        Log("background: 解码失败 %ls", path.c_str());
+        ReleaseBackgroundImage();
+        return nullptr;
+    }
+
+    g_bgImagePath = path;
+    g_bgImageStamp = stamp;
+    Log("background: 加载图片 %ls (%ux%u)", path.c_str(),
+        g_bgImage->GetWidth(), g_bgImage->GetHeight());
+    return g_bgImage;
+}
+
+// UniformToFill 预缩放：一次性把图片插值到窗口尺寸，之后每帧只是一次 1:1 合成。
+// （overlay 秒级重画，4K 图每帧双三次插值会明显拖慢时钟。）
+static Gdiplus::Bitmap* BuildScaledBackground(Gdiplus::Image* image, int width, int height)
+{
+    if (!image || !g_gdiplusReady || width <= 0 || height <= 0)
+        return nullptr;
+
+    const int srcW = (int)image->GetWidth();
+    const int srcH = (int)image->GetHeight();
+    if (srcW <= 0 || srcH <= 0)
+        return nullptr;
+
+    Gdiplus::Bitmap* scaled = new Gdiplus::Bitmap(width, height, PixelFormat32bppPARGB);
+    if (!scaled || scaled->GetLastStatus() != Gdiplus::Ok)
+    {
+        delete scaled;
+        return nullptr;
+    }
+
+    Gdiplus::Graphics gfx(scaled);
+    if (gfx.GetLastStatus() != Gdiplus::Ok)
+    {
+        delete scaled;
+        return nullptr;
+    }
+
+    gfx.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    gfx.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+
+    const double factor = (std::max)((double)width / srcW, (double)height / srcH);
+    const int drawW = (int)lround(srcW * factor);
+    const int drawH = (int)lround(srcH * factor);
+    const int x = (width - drawW) / 2;
+    const int y = (height - drawH) / 2;
+
+    if (gfx.DrawImage(image, Gdiplus::Rect(x, y, drawW, drawH), 0, 0, srcW, srcH, Gdiplus::UnitPixel) != Gdiplus::Ok)
+    {
+        delete scaled;
+        return nullptr;
+    }
+
+    gfx.Flush();
+    return scaled;
+}
+
+// 背景：在组件之前画，铺满整个窗口
+static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
+{
+    const LayoutComponent* background = nullptr;
+    for (const auto& c : layout.components)
+    {
+        if (c.visible && c.kind == CK_Background)
+        {
+            background = &c;
+            break;
+        }
+    }
+
+    if (!background || background->backgroundMode == BGK_None)
+        return;
+
+    const int width = rc.right - rc.left;
+    const int height = rc.bottom - rc.top;
+    if (width <= 0 || height <= 0)
+        return;
+
+    double opacity = background->backgroundOpacity;
+    if (!(opacity > 0.0))
+        return;   // NaN / 0：不画
+    if (opacity > 1.0)
+        opacity = 1.0;
+
+    const COLORREF solid = background->hasBackgroundColor ? background->backgroundColor : OVERLAY_BG;
+
+    if (background->backgroundMode == BGK_Image)
+    {
+        Gdiplus::Image* image = AcquireBackgroundImage(background->backgroundImagePath);
+        if (image)
+        {
+            if (!g_bgScaled || g_bgScaledW != width || g_bgScaledH != height)
+            {
+                delete g_bgScaled;
+                g_bgScaled = BuildScaledBackground(image, width, height);
+                g_bgScaledW = g_bgScaled ? width : 0;
+                g_bgScaledH = g_bgScaled ? height : 0;
+                Log("background: 预缩放 -> %dx%d ok=%d", width, height, (int)(g_bgScaled != nullptr));
+            }
+
+            if (g_bgScaled)
+            {
+                Gdiplus::Graphics gfx(dc);
+                if (gfx.GetLastStatus() == Gdiplus::Ok)
+                {
+                    gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+                    gfx.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);   // 1:1 合成
+                    gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+
+                    Gdiplus::ImageAttributes attributes;
+                    if (opacity < 0.999)
+                    {
+                        // Gdiplus::ColorMatrix 是一个 5×5 的 m[5][5] 数组（不是 m00/m11 命名字段）
+                        Gdiplus::ColorMatrix matrix = {};
+                        matrix.m[0][0] = 1.0f;
+                        matrix.m[1][1] = 1.0f;
+                        matrix.m[2][2] = 1.0f;
+                        matrix.m[3][3] = (float)opacity;   // α 缩放
+                        matrix.m[4][4] = 1.0f;
+                        attributes.SetColorMatrix(&matrix);
+                    }
+
+                    const Gdiplus::Rect dest(rc.left, rc.top, width, height);
+                    if (gfx.DrawImage(g_bgScaled, dest, 0, 0, width, height,
+                            Gdiplus::UnitPixel, &attributes) == Gdiplus::Ok)
+                    {
+                        gfx.Flush();   // 交回 GDI 之前冲掉 GDI+ 缓冲
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 图片不可用：落到下面的纯色（与 WPF 的「退回纯色」一致）
+    }
+
+    if (background->backgroundMode == BGK_WallpaperEngine && !g_bgWallpaperLogged)
+    {
+        g_bgWallpaperLogged = true;
+        Log("background: wallpaperEngine 模式在 C++ overlay 里不支持（需要 WinRT + D3D11 帧捕获），"
+            "已退回纯色；动态壁纸背景由 WPF 遮罩实现");
+    }
+
+    const HBRUSH brush = CreateSolidBrush(BlendOverlayColor(solid, opacity));
+    FillRect(dc, &rc, brush);
+    DeleteObject(brush);
+}
+
 static void PaintFrame(HDC dc, const RECT& rc)
 {
     const LockLayout& layout = GetLayout();
@@ -1579,6 +1917,10 @@ static void PaintFrame(HDC dc, const RECT& rc)
     HBRUSH background = CreateSolidBrush(OVERLAY_BG);
     FillRect(dc, &rc, background);
     DeleteObject(background);
+
+    // 背景组件（Kind=Background）永远先画、铺满整窗：它不参与组件列表的 z-order
+    PaintBackground(dc, layout, rc);
+
     SetBkMode(dc, TRANSPARENT);
 
     // 设计稿坐标 → 实际屏幕：等比缩放（min）再居中，等价于 WPF Viewbox Uniform
@@ -1603,6 +1945,10 @@ static void PaintFrame(HDC dc, const RECT& rc)
     for (const auto& c : layout.components)
     {
         if (!c.visible)
+            continue;
+
+        // 背景已经在最底层画过了，这里跳过（它没有文本内容）
+        if (c.kind == CK_Background)
             continue;
 
         const int px = (int)lround(offsetX + c.x * scale);
@@ -1630,6 +1976,68 @@ static void PaintFrame(HDC dc, const RECT& rc)
         TextLine(dc, text, px, py, pw, c.align);
         SelectObject(dc, oldFont);
     }
+}
+
+// 离屏整帧自检（不建窗口、不切桌面）：Overlay.exe --render-frame <out.bmp> [宽] [高]
+// 用来在没有真实锁屏的情况下检查背景与组件排版；配合环境变量 ABSENTIA_SETTINGS 指定配置：
+//   set ABSENTIA_SETTINGS=D:\tmp\bg-settings.json
+//   Overlay.exe --render-frame D:\tmp\bg-frame.bmp 1600 675
+// 生产路径不会走到这里（命令行为空时行为与以前完全一致）。
+static int RenderFrameToBmp(const std::wstring& path, int width, int height)
+{
+    if (width <= 0) width = 1600;
+    if (height <= 0) height = 675;
+
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = width;
+    bi.bmiHeader.biHeight = -height;   // 负高度 = 自上而下，写 BMP 时可整块输出
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!mem || !dib || !bits)
+    {
+        if (dib) DeleteObject(dib);
+        if (mem) DeleteDC(mem);
+        ReleaseDC(nullptr, screen);
+        Log("render-frame: CreateDIBSection failed %lu", GetLastError());
+        return 1;
+    }
+
+    const HGDIOBJ oldBmp = SelectObject(mem, dib);
+    RECT rc = { 0, 0, width, height };
+    PaintFrame(mem, rc);
+    SelectObject(mem, oldBmp);
+    GdiFlush();
+
+    BITMAPFILEHEADER bfh = {};
+    BITMAPINFOHEADER bih = bi.bmiHeader;
+    bih.biSizeImage = (DWORD)width * (DWORD)height * 4;
+    bfh.bfType = 0x4D42;
+    bfh.bfOffBits = sizeof(bfh) + sizeof(bih);
+    bfh.bfSize = bfh.bfOffBits + bih.biSizeImage;
+
+    bool ok = false;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") == 0 && f)
+    {
+        ok = fwrite(&bfh, 1, sizeof(bfh), f) == sizeof(bfh) &&
+             fwrite(&bih, 1, sizeof(bih), f) == sizeof(bih) &&
+             fwrite(bits, 1, bih.biSizeImage, f) == bih.biSizeImage;
+        fclose(f);
+    }
+
+    DeleteObject(dib);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+
+    Log("render-frame: %ls %dx%d ok=%d", path.c_str(), width, height, (int)ok);
+    return ok ? 0 : 1;
 }
 
 static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
@@ -1801,6 +2209,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             const double scale = args.size() > 2 ? wcstod(args[2].c_str(), nullptr) : 1.0;
             const bool legacy = args.size() > 3 && args[3] == L"legacy";
             return RenderHintCardToBmp(out, scale, legacy);
+        }
+
+        // 离屏整帧（含背景）：Overlay.exe --render-frame <out.bmp> [width] [height]
+        if (!args.empty() && args[0] == L"--render-frame")
+        {
+            const std::wstring out = args.size() > 1
+                ? args[1]
+                : std::wstring(L"C:\\ProgramData\\Absentia\\frame.bmp");
+            const int width = args.size() > 2 ? (int)wcstol(args[2].c_str(), nullptr, 10) : 1600;
+            const int height = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 675;
+            return RenderFrameToBmp(out, width, height);
         }
     }
     // 注意：Winlogon 是安全桌面，SwitchDesktop 会被系统拒绝（183），

@@ -60,6 +60,14 @@ public static class LockScreenComponentFactory
         {
             Kind = kind, Width = 400, Height = 48, FontSize = 24, Color = ForegroundColor, Text = "示例文本",
         },
+        // 背景铺满画布，坐标与宽高只用来在编辑器画布上放一个可点中的标记
+        ComponentKind.Background => new LockScreenComponent
+        {
+            Kind = kind, X = 24, Y = 24, Width = 220, Height = 30, FontSize = 11.5, Color = MutedColor,
+            BackgroundMode = BackgroundMode.Color,
+            BackgroundColor = LockScreenBackground.DefaultColor,
+            BackgroundOpacity = 1.0,
+        },
         _ => new LockScreenComponent { Kind = kind, Width = 320, Height = 40, FontSize = 16 },
     };
 
@@ -86,6 +94,11 @@ public static class LockScreenComponentFactory
             Text = source.Text,
             Align = source.Align,
             Visible = source.Visible,
+            BackgroundMode = source.BackgroundMode,
+            BackgroundImagePath = source.BackgroundImagePath,
+            BackgroundColor = source.BackgroundColor,
+            BackgroundOpacity = source.BackgroundOpacity,
+            BackgroundBlur = source.BackgroundBlur,
         };
     }
 }

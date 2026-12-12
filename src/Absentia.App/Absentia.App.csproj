@@ -2,7 +2,13 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!--
+      TFM 带平台版本是 Windows.Graphics.Capture（WinRT 投影）的前提：
+      net10.0-windows 只给 WPF/WinForms，不给 Microsoft.Windows.SDK.NET.dll（WinRT 投影）。
+      10.0.26100.0 是 .NET 10 SDK 内置支持的 TPV，投影包由 SDK 自带（Microsoft.Windows.SDK.NET.Ref），
+      不需要额外 PackageReference。锁屏背景的「Wallpaper Engine 捕获」依赖它，见 Services/WallpaperCaptureService.cs。
+    -->
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <AssemblyName>Absentia</AssemblyName>
     <RootNamespace>Absentia.App</RootNamespace>

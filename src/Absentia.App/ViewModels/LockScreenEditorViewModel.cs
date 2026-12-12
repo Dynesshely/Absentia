@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Absentia.App.Mvvm;
+using Absentia.App.Services;
 using Absentia.Core;
 
 namespace Absentia.App.ViewModels;
@@ -38,6 +40,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         new(ComponentKind.Hint, "提示卡片"),
         new(ComponentKind.ModeLabel, "锁屏形态小字"),
         new(ComponentKind.Text, "静态文本"),
+        new(ComponentKind.Background, "背景"),
     ];
 
     /// <summary>属性面板与鼠标锚点之间的间距（屏幕像素）。</summary>
@@ -77,6 +80,17 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private double _hostWidth = 1920;
     private double _hostHeight = 1080;
 
+    // ---- 画布背景预览（与遮罩用同一套规则，见 OverlayViewModel.RefreshBackground）----
+    private Brush _canvasBackgroundBrush = Brushes.Transparent;
+    private ImageSource? _canvasBackgroundImage;
+    private ImageSource? _canvasBackgroundFrame;
+    private double _canvasBackgroundOpacity = 1.0;
+    private double _canvasBackgroundBlur;
+    private bool _canvasShowColor;
+    private bool _canvasShowImage;
+    private bool _canvasShowWallpaper;
+    private bool _canvasWallpaperAttached;
+
     /// <param name="layout">要编辑的布局（会被复制，不会改到传进来的实例）。</param>
     /// <param name="saveLayout">工具条「保存」的实现（由 SettingsViewModel 注入：写 settings.json + ApplySettings）。</param>
     public LockScreenEditorViewModel(LockScreenLayout? layout = null, Action<LockScreenLayout>? saveLayout = null)
@@ -90,6 +104,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         _selectedAddKind = Kinds[^1];
 
         AddCommand = new RelayCommand(AddSelectedKind);
+        AddBackgroundCommand = new RelayCommand(AddOrSelectBackground);
         DeleteCommand = new RelayCommand(DeleteSelected, () => HasSelection);
         ResetCommand = new RelayCommand(ResetToDefault);
         SaveCommand = new RelayCommand(Save);
@@ -106,6 +121,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         _previewClock.Tick += (_, _) => RefreshPreviews();
 
         RefreshPreviews();
+        RefreshCanvasBackground();
     }
 
     // ---------------- 画布 ----------------
@@ -255,6 +271,9 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     // ---------------- 命令 ----------------
 
     public RelayCommand AddCommand { get; }
+
+    /// <summary>「背景」按钮：没有背景组件就加一个，有就选中它（背景在画布上只是一枚标记）。</summary>
+    public RelayCommand AddBackgroundCommand { get; }
 
     public RelayCommand DeleteCommand { get; }
 
@@ -601,9 +620,19 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     }
 
     /// <summary>时钟预览节拍（视图 Loaded 时启动、Unloaded 时停止，避免窗口关掉后还在跑）。</summary>
-    public void StartPreviewClock() => _previewClock.Start();
+    public void StartPreviewClock()
+    {
+        _previewClock.Start();
+        // 视图重新打开时补一次：Wallpaper Engine 预览可能在上次关闭时被释放了
+        RefreshCanvasBackground();
+    }
 
-    public void StopPreviewClock() => _previewClock.Stop();
+    public void StopPreviewClock()
+    {
+        _previewClock.Stop();
+        // 编辑器关掉后没有理由继续抓桌面（遮罩自己会按需申请）
+        DetachCanvasWallpaper();
+    }
 
     /// <summary>外部（设置窗口底部的「保存」）已经提交了布局，清掉未保存标记。</summary>
     public void MarkSaved() => IsDirty = false;
@@ -616,6 +645,163 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         Components = Components.Select(item => LockScreenComponentFactory.Clone(item.Model)).ToList(),
     };
 
+    // ---------------- 画布背景预览 ----------------
+    // 画布最底层画什么，与遮罩的 OverlayViewModel.RefreshBackground 是同一套规则：
+    // 纯色 / 图片 / Wallpaper Engine 实时画面三选一，图片不可用时退回纯色。
+    // 背景组件本身在画布上只画一枚可点中的标记（见 ComponentItemViewModel.BackgroundChipText）。
+
+    /// <summary>画布背景层是否要显示（背景组件存在且 mode != none）。</summary>
+    public bool CanvasBackgroundVisible => _canvasShowColor || _canvasShowImage || _canvasShowWallpaper;
+
+    public Brush CanvasBackgroundBrush
+    {
+        get => _canvasBackgroundBrush;
+        private set => SetProperty(ref _canvasBackgroundBrush, value);
+    }
+
+    public ImageSource? CanvasBackgroundImage
+    {
+        get => _canvasBackgroundImage;
+        private set => SetProperty(ref _canvasBackgroundImage, value);
+    }
+
+    public ImageSource? CanvasBackgroundFrame
+    {
+        get => _canvasBackgroundFrame;
+        private set => SetProperty(ref _canvasBackgroundFrame, value);
+    }
+
+    public double CanvasBackgroundOpacity
+    {
+        get => _canvasBackgroundOpacity;
+        private set => SetProperty(ref _canvasBackgroundOpacity, value);
+    }
+
+    public double CanvasBackgroundBlur
+    {
+        get => _canvasBackgroundBlur;
+        private set => SetProperty(ref _canvasBackgroundBlur, value);
+    }
+
+    public bool CanvasShowColor
+    {
+        get => _canvasShowColor;
+        private set => SetProperty(ref _canvasShowColor, value);
+    }
+
+    public bool CanvasShowImage
+    {
+        get => _canvasShowImage;
+        private set => SetProperty(ref _canvasShowImage, value);
+    }
+
+    public bool CanvasShowWallpaper
+    {
+        get => _canvasShowWallpaper;
+        private set => SetProperty(ref _canvasShowWallpaper, value);
+    }
+
+    /// <summary>按当前背景组件重算画布背景层（属性面板一改就重算）。</summary>
+    private void RefreshCanvasBackground()
+    {
+        var background = Components.FirstOrDefault(item => item.IsBackground)?.Model;
+        var layout = new LockScreenLayout { Components = background is null ? [] : [background] };
+        var active = LockScreenBackground.Find(layout);
+        var mode = active?.BackgroundMode ?? BackgroundMode.None;
+
+        CanvasBackgroundOpacity = LockScreenBackground.ClampOpacity(active?.BackgroundOpacity ?? 1.0);
+        CanvasBackgroundBlur = LockScreenBackground.ClampBlur(active?.BackgroundBlur ?? 0.0);
+
+        var color = BackgroundVisuals.SolidBrush(active?.BackgroundColor);
+        CanvasBackgroundBrush = color;
+        CanvasBackgroundImage = null;
+        CanvasShowImage = false;
+        CanvasShowWallpaper = false;
+        CanvasShowColor = false;
+
+        switch (mode)
+        {
+            case BackgroundMode.Color:
+                CanvasShowColor = true;
+                break;
+
+            case BackgroundMode.Image:
+                var image = BackgroundVisuals.LoadImage(LockScreenBackground.ResolveImagePath(active));
+                if (image is null)
+                {
+                    CanvasShowColor = true;
+                }
+                else
+                {
+                    CanvasBackgroundImage = image;
+                    CanvasShowImage = true;
+                }
+
+                break;
+
+            case BackgroundMode.WallpaperEngine:
+                CanvasShowColor = true;   // 首帧到达前用纯色占位
+                AttachCanvasWallpaper();
+                UpdateCanvasWallpaperFrame();
+                break;
+        }
+
+        if (mode != BackgroundMode.WallpaperEngine)
+            DetachCanvasWallpaper();
+
+        OnPropertyChanged(nameof(CanvasBackgroundVisible));
+    }
+
+    private void AttachCanvasWallpaper()
+    {
+        if (_canvasWallpaperAttached)
+            return;
+
+        var service = WallpaperCaptureService.Shared;
+        service.FrameChanged += OnCanvasWallpaperFrameChanged;
+        service.StatusChanged += OnCanvasWallpaperStatusChanged;
+        service.Acquire();
+        _canvasWallpaperAttached = true;
+        OnPropertyChanged(nameof(WallpaperCaptureStatus));
+    }
+
+    private void DetachCanvasWallpaper()
+    {
+        if (!_canvasWallpaperAttached)
+            return;
+
+        var service = WallpaperCaptureService.Shared;
+        service.FrameChanged -= OnCanvasWallpaperFrameChanged;
+        service.StatusChanged -= OnCanvasWallpaperStatusChanged;
+        service.Release();
+        _canvasWallpaperAttached = false;
+        CanvasBackgroundFrame = null;
+        CanvasShowWallpaper = false;
+        OnPropertyChanged(nameof(CanvasBackgroundVisible));
+    }
+
+    private void OnCanvasWallpaperFrameChanged(object? sender, EventArgs e) => UpdateCanvasWallpaperFrame();
+
+    private void OnCanvasWallpaperStatusChanged(object? sender, EventArgs e) =>
+        OnPropertyChanged(nameof(WallpaperCaptureStatus));
+
+    private void UpdateCanvasWallpaperFrame()
+    {
+        var frame = WallpaperCaptureService.Shared.Frame;
+        CanvasBackgroundFrame = frame;
+        CanvasShowWallpaper = frame is not null;
+
+        if (CanvasShowWallpaper)
+            CanvasShowColor = false;
+        else if (Components.Any(item => item.IsBackground && item.SelectedMode == BackgroundMode.WallpaperEngine))
+            CanvasShowColor = true;
+
+        OnPropertyChanged(nameof(CanvasBackgroundVisible));
+    }
+
+    /// <summary>Wallpaper Engine 捕获的一句人话状态（编辑器工具条 / 属性面板可以显示）。</summary>
+    public string WallpaperCaptureStatus => WallpaperCaptureService.Shared.Status;
+
     // ---------------- 内部：增删 / 保存 ----------------
 
     private void AddItem(ComponentItemViewModel item)
@@ -625,15 +811,28 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         item.RefreshPreview(_now);
         item.ModelChanged += OnItemModelChanged;
         Components.Add(item);
+
+        if (item.IsBackground)
+            RefreshCanvasBackground();
     }
 
     private void RemoveItem(ComponentItemViewModel item)
     {
         item.ModelChanged -= OnItemModelChanged;
         Components.Remove(item);
+
+        if (item.IsBackground)
+            RefreshCanvasBackground();
     }
 
-    private void OnItemModelChanged(object? sender, EventArgs e) => IsDirty = true;
+    private void OnItemModelChanged(object? sender, EventArgs e)
+    {
+        IsDirty = true;
+
+        // 背景组件的任何字段变化都要重算画布背景层（换模式 / 换图片 / 拖透明度）
+        if (sender is ComponentItemViewModel { IsBackground: true })
+            RefreshCanvasBackground();
+    }
 
     private void AddSelectedKind()
     {
@@ -649,6 +848,27 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         SetSelection([item]);
         IsDirty = true;
         StatusText = "已添加「" + item.KindLabel + "」（尚未保存）";
+        StatusIsError = false;
+    }
+
+    /// <summary>工具条「背景」：没有就加一个，有就选中它，避免用户点两次。</summary>
+    private void AddOrSelectBackground()
+    {
+        var existing = Components.FirstOrDefault(item => item.IsBackground);
+        if (existing is not null)
+        {
+            SetSelection([existing]);
+            StatusText = "背景组件已存在，已在属性面板中选中（右键画布上的「背景」标记可编辑）";
+            StatusIsError = false;
+            return;
+        }
+
+        var component = LockScreenComponentFactory.CreateDefault(ComponentKind.Background);
+        var item = new ComponentItemViewModel(component, _previewScale);
+        AddItem(item);
+        SetSelection([item]);
+        IsDirty = true;
+        StatusText = "已添加「背景」组件（尚未保存）";
         StatusIsError = false;
     }
 

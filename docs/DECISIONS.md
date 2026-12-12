@@ -12,7 +12,7 @@
 | Q4 | 摄像头被占用时不锁屏，自绘弹窗告知 |
 | Q5 | 一开始就支持多显示器 |
 | Q6 | 关闭显示器为配置项，默认关 |
-| Q7 | C# / WPF / net10.0-windows，复用 AwesomeTemplates 的 WPF WindowShell |
+| Q7 | C# / WPF / net10.0-windows，复用 AwesomeTemplates 的 WPF WindowShell；App 的 TFM 带平台版本 `net10.0-windows10.0.26100.0`（截图背景要用 WinRT 的 `Windows.Graphics.Capture`，投影由 SDK 自带，不加 NuGet 包） |
 | Q8 | 首版即完整发布形态（安装 / 卸载 / 自启 / 发版） |
 | Q9 | escape 默认 `RightShift, RightShift, Esc, Esc, Esc`；无时长判定、无二次确认 |
 | Q10 | 默认不自动转系统锁屏；可配「连续 N 次识别失败转系统锁屏」，0 = 关闭 |

@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using Absentia.App.ViewModels;
 
 namespace Absentia.App;
@@ -58,6 +59,7 @@ public partial class LockScreenEditorView : UserControl
         Unsubscribe();
         Subscribe(e.NewValue as LockScreenEditorViewModel);
         UpdatePreviewScale();
+        ApplyBackgroundBlur();
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -65,6 +67,33 @@ public partial class LockScreenEditorView : UserControl
         // 「重置为默认布局」会改画布尺寸，缩放比例要跟着重算
         if (e.PropertyName is nameof(LockScreenEditorViewModel.CanvasWidth) or nameof(LockScreenEditorViewModel.CanvasHeight))
             UpdatePreviewScale();
+
+        // 背景模糊半径是「设计稿像素」，要按预览缩放换算成屏幕像素
+        if (e.PropertyName is nameof(LockScreenEditorViewModel.CanvasBackgroundBlur)
+            or nameof(LockScreenEditorViewModel.PreviewScale))
+            ApplyBackgroundBlur();
+    }
+
+    /// <summary>
+    /// 画布背景层的模糊：与真实遮罩同一套换算（设计稿半径 × 画布缩放）。
+    /// 半径为 0 时把 Effect 置空，避免白白多一层离屏渲染。
+    /// </summary>
+    private void ApplyBackgroundBlur()
+    {
+        var viewModel = ViewModel;
+        var designRadius = viewModel?.CanvasBackgroundBlur ?? 0;
+        var scale = viewModel?.PreviewScale ?? 0;
+
+        if (designRadius <= 0 || scale <= 0)
+        {
+            CanvasBackgroundHost.Effect = null;
+            return;
+        }
+
+        var radius = designRadius * scale;
+        CanvasBackgroundHost.Effect = radius < 0.6
+            ? null
+            : new BlurEffect { Radius = radius, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance };
     }
 
     private void Subscribe(LockScreenEditorViewModel? viewModel)
@@ -139,6 +168,8 @@ public partial class LockScreenEditorView : UserControl
         var hostWidth = Root.ActualWidth > 0 ? Root.ActualWidth : width;
         var hostHeight = Root.ActualHeight > 0 ? Root.ActualHeight : height;
         viewModel.SetHostSize(hostWidth, hostHeight);
+
+        ApplyBackgroundBlur();
     }
 
     /// <summary>

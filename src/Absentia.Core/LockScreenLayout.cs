@@ -1,6 +1,26 @@
 namespace Absentia.Core;
 
 /// <summary>
+/// 背景组件画什么。写成枚举而不是字符串是为了让 settings.json 里写错时能被明确报出来；
+/// 反序列化由 <see cref="BackgroundModeJsonConverter"/> 处理，未知值退回 <see cref="None"/>
+/// （旧配置 / 手写配置都不会让整份 settings.json 解析失败）。
+/// </summary>
+public enum BackgroundMode
+{
+    /// <summary>不画背景（默认值，旧配置即如此）。</summary>
+    None = 0,
+
+    /// <summary>纯色，取 <see cref="LockScreenComponent.BackgroundColor"/>。</summary>
+    Color = 1,
+
+    /// <summary>静态图片，取 <see cref="LockScreenComponent.BackgroundImagePath"/>。</summary>
+    Image = 2,
+
+    /// <summary>Wallpaper Engine 动态壁纸：WPF 用 Windows.Graphics.Capture 抓渲染窗口（见 WallpaperCaptureService）。</summary>
+    WallpaperEngine = 3,
+}
+
+/// <summary>
 /// 锁屏组件类型。渲染层只按 Kind 决定「内容从哪来」，坐标 / 字号 / 颜色全部由组件属性给出，
 /// 所以加一种新元素不必改 XAML 结构，也便于后续做拖动编辑器。
 /// 用枚举而不是字符串：settings.json 里写错会被 JsonStringEnumConverter 明确报出来。
@@ -30,6 +50,13 @@ public enum ComponentKind
 
     /// <summary>静态文本，内容取 <see cref="LockScreenComponent.Text"/>。</summary>
     Text,
+
+    /// <summary>
+    /// 锁屏背景（整块画布）。它不参与组件列表的 z-order：渲染层始终把它铺在所有组件之下，
+    /// 位置 / 尺寸对背景没有意义（铺满画布），坐标字段只用来在编辑器画布上放一个可点中的标记。
+    /// 具体画什么由 <see cref="LockScreenComponent.BackgroundMode"/> 决定。
+    /// </summary>
+    Background,
 }
 
 /// <summary>
@@ -69,6 +96,26 @@ public sealed class LockScreenComponent
     public string Align { get; set; } = "Left";
 
     public bool Visible { get; set; } = true;
+
+    // ---- Background 专用字段 -------------------------------------------------
+    // 只有 Kind == Background 时使用，其余 Kind 忽略。
+    // 默认值就是「不画背景」：旧 settings.json 没有这些字段，反序列化后保持默认，
+    // 所以旧配置的行为与加背景功能之前完全一致（见 LockScreenBackground）。
+
+    /// <summary>背景来源：none / color / image / wallpaperEngine（见 <see cref="BackgroundMode"/>）。</summary>
+    public BackgroundMode BackgroundMode { get; set; } = BackgroundMode.None;
+
+    /// <summary>image 模式的图片路径（png / jpg / bmp）。为空或文件不存在时渲染层退回纯色。</summary>
+    public string? BackgroundImagePath { get; set; }
+
+    /// <summary>color 模式（以及 image 加载失败时的兜底）的纯色，#RRGGBB 或 #AARRGGBB。</summary>
+    public string? BackgroundColor { get; set; } = LockScreenBackground.DefaultColor;
+
+    /// <summary>背景整体不透明度，0~1。</summary>
+    public double BackgroundOpacity { get; set; } = 1.0;
+
+    /// <summary>背景模糊半径（设计稿像素，0 = 不模糊）。目前只有 WPF 渲染层实现了模糊。</summary>
+    public double BackgroundBlur { get; set; }
 }
 
 /// <summary>

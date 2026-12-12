@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Absentia.App.Mvvm;
+using Absentia.App.Services;
 using Absentia.Core;
 
 namespace Absentia.App.ViewModels;
@@ -21,6 +23,18 @@ public sealed class OverlayViewModel : ObservableObject
     private string _modeLabel = string.Empty;
     private DateTime _now = DateTime.Now;
     private LockScreenLayout _layout = LockScreenLayout.Default();
+
+    // ---- 背景（Kind=Background 的组件派生出来的渲染状态）----
+    private Brush _backgroundBrush = Brushes.Transparent;
+    private ImageSource? _backgroundImage;
+    private ImageSource? _backgroundFrame;
+    private Brush? _backgroundPlaceholder;
+    private double _backgroundOpacity = 1.0;
+    private double _backgroundBlur;
+    private bool _showBackgroundColor;
+    private bool _showBackgroundImage;
+    private bool _showWallpaper;
+    private bool _wallpaperAttached;
 
     /// <summary>时钟的节拍。Clock / Date 组件都从这里取时间，渲染层不再各自起计时器。</summary>
     private readonly DispatcherTimer _clock;
@@ -53,7 +67,174 @@ public sealed class OverlayViewModel : ObservableObject
     public LockScreenLayout Layout
     {
         get => _layout;
-        set => SetProperty(ref _layout, value ?? LockScreenLayout.Default());
+        set
+        {
+            if (!SetProperty(ref _layout, value ?? LockScreenLayout.Default()))
+                return;
+
+            RefreshBackground();
+        }
+    }
+
+    // ---------------- 背景 ----------------
+
+    /// <summary>背景组件（第一个可见的 Kind=Background），没有就是 null。</summary>
+    public LockScreenComponent? BackgroundComponent => LockScreenBackground.Find(_layout);
+
+    /// <summary>纯色背景（color 模式，以及 image / wallpaperEngine 的兜底与占位）。</summary>
+    public Brush BackgroundBrush
+    {
+        get => _backgroundBrush;
+        private set => SetProperty(ref _backgroundBrush, value);
+    }
+
+    /// <summary>静态图片背景（image 模式）。</summary>
+    public ImageSource? BackgroundImage
+    {
+        get => _backgroundImage;
+        private set => SetProperty(ref _backgroundImage, value);
+    }
+
+    /// <summary>实时画面（wallpaperEngine 模式），由 <see cref="WallpaperCaptureService"/> 推送。</summary>
+    public ImageSource? BackgroundFrame
+    {
+        get => _backgroundFrame;
+        private set => SetProperty(ref _backgroundFrame, value);
+    }
+
+    /// <summary>背景整体不透明度（0~1）。</summary>
+    public double BackgroundOpacity
+    {
+        get => _backgroundOpacity;
+        private set => SetProperty(ref _backgroundOpacity, value);
+    }
+
+    /// <summary>模糊半径（设计稿像素，0 = 不模糊）。窗口层按缩放换算成设备无关像素后套 BlurEffect。</summary>
+    public double BackgroundBlur
+    {
+        get => _backgroundBlur;
+        private set => SetProperty(ref _backgroundBlur, value);
+    }
+
+    public bool ShowBackgroundColor
+    {
+        get => _showBackgroundColor;
+        private set => SetProperty(ref _showBackgroundColor, value);
+    }
+
+    public bool ShowBackgroundImage
+    {
+        get => _showBackgroundImage;
+        private set => SetProperty(ref _showBackgroundImage, value);
+    }
+
+    public bool ShowWallpaper
+    {
+        get => _showWallpaper;
+        private set => SetProperty(ref _showWallpaper, value);
+    }
+
+    /// <summary>
+    /// 按当前 <see cref="Layout"/> 重算背景：纯色 / 图片 / 实时画面三选一。
+    /// 图片路径不可用时退回纯色（与 <see cref="LockScreenBackground.Describe"/> 的说法一致）；
+    /// wallpaperEngine 在首帧到达前先铺纯色占位，避免一闪而过的黑屏。
+    /// </summary>
+    public void RefreshBackground()
+    {
+        var background = BackgroundComponent;
+        var mode = background?.BackgroundMode ?? BackgroundMode.None;
+
+        BackgroundOpacity = LockScreenBackground.ClampOpacity(background?.BackgroundOpacity ?? 1.0);
+        BackgroundBlur = LockScreenBackground.ClampBlur(background?.BackgroundBlur ?? 0.0);
+
+        var color = BackgroundVisuals.SolidBrush(background?.BackgroundColor);
+        _backgroundPlaceholder = null;
+
+        ShowBackgroundImage = false;
+        ShowWallpaper = false;
+        ShowBackgroundColor = false;
+        BackgroundImage = null;
+        BackgroundBrush = color;
+
+        switch (mode)
+        {
+            case BackgroundMode.Color:
+                ShowBackgroundColor = true;
+                break;
+
+            case BackgroundMode.Image:
+                var image = BackgroundVisuals.LoadImage(LockScreenBackground.ResolveImagePath(background));
+                if (image is null)
+                {
+                    // 路径不可用：退回纯色（Describe() 也会这么解释）
+                    ShowBackgroundColor = true;
+                }
+                else
+                {
+                    BackgroundImage = image;
+                    ShowBackgroundImage = true;
+                }
+
+                break;
+
+            case BackgroundMode.WallpaperEngine:
+                _backgroundPlaceholder = color;
+                ShowBackgroundColor = true;
+                AttachWallpaper();
+                UpdateWallpaperFrame();
+                break;
+        }
+
+        if (mode != BackgroundMode.WallpaperEngine)
+            DetachWallpaper();
+
+        OnPropertyChanged(nameof(BackgroundComponent));
+    }
+
+    private void AttachWallpaper()
+    {
+        if (_wallpaperAttached)
+            return;
+
+        var service = WallpaperCaptureService.Shared;
+        service.FrameChanged += OnWallpaperFrameChanged;
+        service.Acquire();
+        _wallpaperAttached = true;
+    }
+
+    private void DetachWallpaper()
+    {
+        if (!_wallpaperAttached)
+            return;
+
+        var service = WallpaperCaptureService.Shared;
+        service.FrameChanged -= OnWallpaperFrameChanged;
+        service.Release();
+        _wallpaperAttached = false;
+        BackgroundFrame = null;
+        ShowWallpaper = false;
+    }
+
+    private void OnWallpaperFrameChanged(object? sender, EventArgs e) => UpdateWallpaperFrame();
+
+    private void UpdateWallpaperFrame()
+    {
+        var frame = WallpaperCaptureService.Shared.Frame;
+        BackgroundFrame = frame;
+        ShowWallpaper = frame is not null;
+
+        // 有真实画面之后就不需要纯色占位了
+        if (ShowWallpaper)
+            ShowBackgroundColor = false;
+        else if (_backgroundPlaceholder is not null)
+            ShowBackgroundColor = true;
+    }
+
+    /// <summary>窗口关闭时调用：停表并释放壁纸捕获引用（否则捕获会一直跑下去）。</summary>
+    public void Stop()
+    {
+        _clock.Stop();
+        DetachWallpaper();
     }
 
     /// <summary>锁屏界面上的系统时间。</summary>
