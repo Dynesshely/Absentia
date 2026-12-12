@@ -39,7 +39,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Files]
 Source: "..\\artifacts\\publish\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\\artifacts\\cp\\AbsentiaCredentialProvider.dll"; DestDir: "{app}\\cp"; Flags: ignoreversion
+; CP DLL 被 LogonUI 长期加载，用 comparetimestamp：内容没变就跳过替换，避免撞上文件锁（ignoreversion 会无条件强制替换）
+Source: "..\\artifacts\\cp\\AbsentiaCredentialProvider.dll"; DestDir: "{app}\\cp"; Flags: comparetimestamp uninsneveruninstall
 Source: "..\\artifacts\\cp-test\\Supervisor.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\artifacts\\cp-test\\Overlay.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
 Source: "..\\artifacts\\cp-test\\SupervisorSvc.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion
@@ -96,7 +97,11 @@ begin
   Exec('taskkill.exe', '/IM Overlay.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM Supervisor.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM SupervisorSvc.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // CP DLL 被 LogonUI 加载着，不结束它就无法替换（DeleteFile failed; code 5）
+  // CP DLL 被 LogonUI 加载着，不结束它就无法替换（DeleteFile failed; code 5）。
+  // 但只杀进程不够：系统会立刻重建 LogonUI 并再次加载已注册的 CP，文件仍然锁着。
+  // 所以要先把 CP 注销掉，再杀 —— 重建出来的 LogonUI 就不会加载我们的 DLL 了。
+  Exec('regsvr32.exe', '/u /s "' + ExpandConstant('{app}\cp\AbsentiaCredentialProvider.dll') + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(800);
   Exec('taskkill.exe', '/IM LogonUI.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(2000);
 
