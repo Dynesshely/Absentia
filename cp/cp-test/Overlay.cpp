@@ -1003,35 +1003,37 @@ static const LockLayout& GetLayout()
     return g_layout;
 }
 
-// 配置改了就下次重画时生效（编辑器保存 settings.json 后不用重启 overlay）
-static void MaybeReloadLayout()
+// 配置改了就下次重画时生效（编辑器保存 settings.json 后不用重启 overlay）。
+// 返回 true 表示布局确实被重载了，调用方需要重绘。
+static bool MaybeReloadLayout()
 {
     static ULONGLONG lastCheck = 0;
     const ULONGLONG now = GetTickCount64();
     if (lastCheck != 0 && now - lastCheck < 3000)
-        return;
+        return false;
     lastCheck = now;
 
     if (!g_layoutReady)
     {
         LoadLayout();
-        return;
+        return true;
     }
 
     std::wstring path;
     const bool found = LocateSettings(path);
     if (!found && g_layout.path.empty())
-        return;   // 本来就用内置默认，且仍然没有配置文件
+        return false;   // 本来就用内置默认，且仍然没有配置文件
 
     if (found && _wcsicmp(path.c_str(), g_layout.path.c_str()) == 0)
     {
         const FILETIME stamp = FileStamp(path);
         if (CompareFileTime(&stamp, &g_layout.stamp) == 0)
-            return;
+            return false;
     }
 
     ClearFontCache();
     LoadLayout();
+    return true;
 }
 
 // ---- 绘制 ---------------------------------------------------------------
@@ -1298,14 +1300,38 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
     if (m == WM_TIMER) { InvalidateRect(h, nullptr, FALSE); return 0; }
 
+    // 不擦背景：整窗都是我们自己画的，让系统擦会多一次填充、放大闪烁
+    if (m == WM_ERASEBKGND)
+        return 1;
+
     if (m == WM_PAINT)
     {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
-        // 全部绘制都按 settings.json 的 lockScreen 布局来（见 PaintFrame）
-        PaintFrame(dc, rc);
+
+        // 双缓冲：先整帧画到内存位图，再一次性 BitBlt 到窗口。
+        // 直接往窗口 DC 逐元素画时，用户能看到中间状态（背景已刷、文字还没跟上），就是那层轻微闪烁。
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        if (mem && bmp)
+        {
+            const HGDIOBJ old = SelectObject(mem, bmp);
+            PaintFrame(mem, rc);
+            BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+        }
+        else
+        {
+            // 内存 DC 创建失败时退回直绘，至少还能显示
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+            PaintFrame(dc, rc);
+        }
+
         EndPaint(h, &ps);
         return 0;
     }
@@ -1387,9 +1413,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int)
     while (true)
     {
         RefreshState();
-        MaybeReloadLayout();   // settings.json 的 lockScreen 段改了就在下一帧生效
-        InvalidateRect(hwnd, nullptr, FALSE);
-        UpdateWindow(hwnd);
+        // 只在布局配置真的变了才主动重绘；时钟与状态刷新的显示由 WM_TIMER（每秒）驱动。
+        // 之前无条件每 250ms 重绘一次，整窗反复重画，看起来就是闪烁。
+        if (MaybeReloadLayout())
+        {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
+        }
 
         // LogonUI 会在我们不注意时把自己重新显示出来（系统会重建它），
         // 所以每轮都检查一次：只要它可见就藏掉，同时把 overlay 顶回最前。
