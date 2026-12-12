@@ -49,7 +49,8 @@ public sealed class AppUiService : IAppUi
 
     public void ShowToast(string title, string body, int seconds = 6) => _toast.Show(title, body, seconds);
 
-    public void ShowOverlay(string escapeHint, string modeLabel = "") => _overlay.ShowAll(escapeHint, modeLabel);
+    public void ShowOverlay(string escapeHint, string modeLabel = "") =>
+        _overlay.ShowAll(escapeHint, modeLabel, _settings.LockScreen);
 
     public void HideOverlay() => _overlay.HideAll();
 

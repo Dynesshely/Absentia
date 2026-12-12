@@ -96,6 +96,12 @@ public sealed class Settings
     public DetectionSettings Detection { get; set; } = new();
     public IdentitySettings Identity { get; set; } = new();
     public LockSettings Lock { get; set; } = new();
+
+    /// <summary>
+    /// 锁屏组件布局（coordiante 见 <see cref="LockScreenLayout"/>）。
+    /// settings.json 里是 <c>lockScreen</c> 段；旧配置没有该段时保持这里的默认值。
+    /// </summary>
+    public LockScreenLayout LockScreen { get; set; } = LockScreenLayout.Default();
     public PauseSettings Pause { get; set; } = new();
     public StartupSettings Startup { get; set; } = new();
     public bool SafeMode { get; set; }

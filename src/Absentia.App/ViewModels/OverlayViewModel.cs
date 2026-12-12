@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows.Threading;
 using Absentia.App.Mvvm;
+using Absentia.Core;
 
 namespace Absentia.App.ViewModels;
 
@@ -18,6 +19,10 @@ public sealed class OverlayViewModel : ObservableObject
     private string _timeText = string.Empty;
     private string _dateText = string.Empty;
     private string _modeLabel = string.Empty;
+    private DateTime _now = DateTime.Now;
+    private LockScreenLayout _layout = LockScreenLayout.Default();
+
+    /// <summary>时钟的节拍。Clock / Date 组件都从这里取时间，渲染层不再各自起计时器。</summary>
     private readonly DispatcherTimer _clock;
 
     public OverlayViewModel()
@@ -26,6 +31,29 @@ public sealed class OverlayViewModel : ObservableObject
         _clock.Tick += (_, _) => UpdateClock();
         UpdateClock();
         _clock.Start();
+    }
+
+    /// <summary>品牌字，渲染品牌组件时用。</summary>
+    public string Brand { get; set; } = "ABSENTIA";
+
+    /// <summary>
+    /// 当前时间，每秒刷新一次。Clock / Date 组件用它 + 组件自带的 .NET 格式字符串算出文案，
+    /// 所以换格式（例如加上秒）不需要改 ViewModel。
+    /// </summary>
+    public DateTime Now
+    {
+        get => _now;
+        private set => SetProperty(ref _now, value);
+    }
+
+    /// <summary>
+    /// 组件布局（settings 里的 <c>lockScreen</c>）。默认用 <see cref="LockScreenLayout.Default"/>，
+    /// 由 <see cref="OverlayManager"/> 在建窗口前按当前设置覆盖。
+    /// </summary>
+    public LockScreenLayout Layout
+    {
+        get => _layout;
+        set => SetProperty(ref _layout, value ?? LockScreenLayout.Default());
     }
 
     /// <summary>锁屏界面上的系统时间。</summary>
@@ -53,10 +81,10 @@ public sealed class OverlayViewModel : ObservableObject
 
     private void UpdateClock()
     {
-        var now = DateTime.Now;
-        TimeText = now.ToString("HH:mm", CultureInfo.InvariantCulture);
+        Now = DateTime.Now;
+        TimeText = Now.ToString("HH:mm", CultureInfo.InvariantCulture);
         var zh = CultureInfo.GetCultureInfo("zh-CN");
-        DateText = now.ToString("yyyy年M月d日 dddd", zh);
+        DateText = Now.ToString("yyyy年M月d日 dddd", zh);
     }
 
     public string Title
@@ -91,12 +119,14 @@ public sealed class OverlayViewModel : ObservableObject
     }
 
     /// <summary>缺席遮罩（当前状态机的唯一用法，文案与重构前一致）。</summary>
-    public static OverlayViewModel CreateAbsent(string escapeHint, string modeLabel = "") => new()
+    /// <param name="layout">锁屏布局；为空时用默认布局兜底。</param>
+    public static OverlayViewModel CreateAbsent(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null) => new()
     {
         Title = "主人不在",
         Subtitle = "检测到人脸后自动恢复",
         EscapeHint = escapeHint,
         ModeLabel = modeLabel,
+        Layout = layout ?? LockScreenLayout.Default(),
     };
 
     /// <summary>「检测到主人」的备用文案。</summary>

@@ -1,0 +1,175 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Data;
+using System.Windows.Media;
+using Absentia.App.ViewModels;
+using Absentia.Core;
+
+namespace Absentia.App.Mvvm;
+
+/// <summary>
+/// 组件 → 文本。Clock / Date 用组件自带的 .NET 格式字符串算（时间取自 ViewModel 每秒刷新的 Now），
+/// 其余 Kind 从 <see cref="OverlayViewModel"/> 取现成文案。
+/// 绑定的第三个值只是让 MultiBinding 每秒重新求值，不参与计算。
+/// </summary>
+public sealed class LockScreenTextConverter : IMultiValueConverter
+{
+    private static readonly CultureInfo Zh = CultureInfo.GetCultureInfo("zh-CN");
+
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (values.Length == 0 || values[0] is not LockScreenComponent component)
+            return string.Empty;
+
+        if (values[1] is not OverlayViewModel vm)
+            return component.Kind == ComponentKind.Text ? component.Text ?? string.Empty : string.Empty;
+
+        return component.Kind switch
+        {
+            ComponentKind.Brand => vm.Brand,
+            ComponentKind.Clock => Format(vm.Now, component.Format ?? "HH:mm", CultureInfo.InvariantCulture),
+            ComponentKind.Date => Format(vm.Now, component.Format ?? "yyyy年M月d日 dddd", Zh),
+            ComponentKind.Status => vm.Title,
+            ComponentKind.Subtitle => vm.Subtitle,
+            ComponentKind.Hint => vm.EscapeHint,
+            ComponentKind.ModeLabel => vm.ModeLabel,
+            ComponentKind.Text => component.Text ?? string.Empty,
+            _ => string.Empty,
+        };
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+
+    private static string Format(DateTime now, string format, CultureInfo culture)
+    {
+        try
+        {
+            return now.ToString(format, culture);
+        }
+        catch (FormatException)
+        {
+            // 编辑器里手写的格式串可能不合法，此时退回该区域默认格式而不是让遮罩崩掉
+            return now.ToString(culture);
+        }
+    }
+}
+
+/// <summary>#RRGGBB / #AARRGGBB → 冻结的 SolidColorBrush（带缓存，避免每秒重建画刷）。</summary>
+public sealed class HexColorToBrushConverter : IValueConverter
+{
+    private static readonly Dictionary<string, Brush> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not string text || string.IsNullOrWhiteSpace(text))
+            return Brushes.Transparent;
+
+        lock (Cache)
+        {
+            if (Cache.TryGetValue(text, out var cached))
+                return cached;
+        }
+
+        Brush brush;
+        try
+        {
+            brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(text)!);
+            brush.Freeze();
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or NullReferenceException)
+        {
+            brush = Brushes.Transparent;
+        }
+
+        lock (Cache)
+        {
+            Cache[text] = brush;
+        }
+
+        return brush;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>"Microsoft YaHei UI, Segoe UI" → FontFamily。拼错时退回 Segoe UI，不抛异常。</summary>
+public sealed class FontFamilyNameConverter : IValueConverter
+{
+    private static readonly Dictionary<string, FontFamily> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not string name || string.IsNullOrWhiteSpace(name))
+            return new FontFamily("Segoe UI");
+
+        lock (Cache)
+        {
+            if (Cache.TryGetValue(name, out var cached))
+                return cached;
+        }
+
+        var family = new FontFamily(name);
+        lock (Cache)
+        {
+            Cache[name] = family;
+        }
+
+        return family;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>Left / Center / Right → TextAlignment（大小写不敏感，未知值按 Left）。</summary>
+public sealed class TextAlignConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is string align
+            ? align.Trim().ToLowerInvariant() switch
+            {
+                "center" => TextAlignment.Center,
+                "right" => TextAlignment.Right,
+                _ => TextAlignment.Left,
+            }
+            : TextAlignment.Left;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>
+/// 组件种类的字重：时间与状态是原遮罩里的 Light（FW_LIGHT），其余 Normal。
+/// 模型里没有字重字段（这一步不扩字段），所以按 Kind 固定。
+/// </summary>
+public sealed class ComponentKindFontWeightConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is ComponentKind kind && kind is ComponentKind.Clock or ComponentKind.Status
+            ? FontWeights.Light
+            : FontWeights.Normal;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>数值偏移（参数如 "+2.5"）：提示卡片里高亮行比正文大一档，但不额外加字段。</summary>
+public sealed class DoubleOffsetConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is not double number)
+            return 0d;
+
+        if (parameter is string text &&
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var offset))
+            return number + offset;
+
+        return number;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}

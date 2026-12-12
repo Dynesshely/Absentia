@@ -18,6 +18,10 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     private readonly InputBlocker _blocker = new();
 
+    /// <summary>锁屏前记录键盘布局 / 输入法状态，解锁后恢复。</summary>
+    private readonly InputMethodKeeper _imeKeeper = new(FirstRunService.DataDirectory);
+    private CancellationTokenSource? _imeRestoreCts;
+
     private IAppUi _ui = null!;
     private Settings _settings = new();
     private SettingsStore _settingsStore = null!;
@@ -238,6 +242,10 @@ public sealed class AppHost : IDisposable, ISettingsApplier
 
     private void ApplyLockMode()
     {
+        // 系统锁屏一旦发生，前台窗口就换成 LogonUI，再采输入法状态就没意义了。
+        // 所有锁屏形态都先在遮罩出现之前采一次（Topmost 模式的 escape 序列会直接调 LockWorkStation）。
+        SnapshotInputState("显示遮罩前");
+
         switch (_settings.Lock.Mode)
         {
             case LockScreenMode.Topmost:
@@ -279,6 +287,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             Log.Info($"Topmost 已显示 {seconds} 秒，升级为系统锁屏，交给 Winlogon overlay");
             _ui.HideOverlay();
             _blocker.Deactivate();
+            SnapshotInputState("Topmost 升级系统锁屏前");
             NativeMethods.LockWorkStation();
             _state.MarkSystemLocked();
         };
@@ -309,6 +318,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             Log.Warn($"离开超过 {minutes} 分钟，升级为系统锁屏");
             _ui.HideOverlay();
             _blocker.Deactivate();
+            SnapshotInputState("离开超时升级系统锁屏前");
             NativeMethods.LockWorkStation();
             _state.MarkSystemLocked();
         };
@@ -329,6 +339,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         {
             _ui.HideOverlay();
             _blocker.Deactivate();
+            SnapshotInputState("识别失败转系统锁屏前");
             NativeMethods.LockWorkStation();
             _state.MarkSystemLocked();
         });
@@ -373,6 +384,11 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             case SessionSwitchReason.SessionLock:
                 _dispatcher.BeginInvoke(() =>
                 {
+                    // 自己调用 LockWorkStation 的几条路径已经在锁屏动作之前采过了；这里主要兜底
+                    // 用户自己按 Win+L 的情况。事件到达时前台可能已经是 LogonUI，所以允许沿用
+                    // 30 秒内的快照，别拿锁屏界面把真实状态盖掉。
+                    SnapshotInputState("系统锁屏事件", TimeSpan.FromSeconds(30));
+
                     _ui.HideOverlay();
                     _blocker.Deactivate();
                     _state.MarkSystemLocked();
@@ -380,8 +396,54 @@ public sealed class AppHost : IDisposable, ISettingsApplier
                 break;
 
             case SessionSwitchReason.SessionUnlock:
-                _dispatcher.BeginInvoke(() => _state.MarkSystemUnlocked(DateTime.UtcNow));
+                _dispatcher.BeginInvoke(() =>
+                {
+                    _state.MarkSystemUnlocked(DateTime.UtcNow);
+                    StartInputStateRestore();
+                });
                 break;
+        }
+    }
+
+    /// <summary>主动锁屏前记录键盘布局 / 输入法状态（Winlogon 起来后前台就变了，必须提前采）。</summary>
+    private void SnapshotInputState(string reason, TimeSpan? reuseIfNewerThan = null)
+    {
+        try
+        {
+            _imeKeeper.Snapshot(reason, reuseIfNewerThan);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("记录输入法状态失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 解锁后恢复输入法状态。全程只恢复一次：延迟 400ms 等前台窗口从锁屏界面回来，
+    /// 若前台还是 LogonUI 就每 250ms 再确认（最多 5 次），然后一次性恢复。
+    /// 刻意不做周期性重刷，否则用户解锁后手动切输入法又会被扳回去。
+    /// </summary>
+    private void StartInputStateRestore()
+    {
+        _imeRestoreCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _imeRestoreCts = cts;
+        _ = RestoreInputStateAsync(cts.Token);
+    }
+
+    private async Task RestoreInputStateAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _imeKeeper.RestoreAsync(cancellationToken: cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // 又锁了一次或正在退出，属正常路径
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("恢复输入法状态失败：" + ex.Message);
         }
     }
 
@@ -475,6 +537,16 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         try
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            _imeRestoreCts?.Cancel();
+            _imeRestoreCts?.Dispose();
+            _imeRestoreCts = null;
         }
         catch
         {

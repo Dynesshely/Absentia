@@ -262,6 +262,77 @@ public static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    // ---- keyboard layout ----
+    public const uint KLF_ACTIVATE = 0x00000001;
+    public const uint KLF_SUBSTITUTE_OK = 0x00000008;
+    public const uint KLF_SETFORPROCESS = 0x00000100;
+
+    /// <summary>GetKeyboardLayoutName 要求的缓冲长度（8 位 KLID + 结尾 0）。</summary>
+    public const int KL_NAMELENGTH = 9;
+
+    /// <summary>请求前台窗口切换输入语言，lParam 是目标 HKL（= WM_INPUTLANGCHANGEREQUEST）。</summary>
+    public const uint WM_INPUTLANGCHANGEREQUEST = 0x0050;
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetKeyboardLayout(uint idThread);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetKeyboardLayoutName(System.Text.StringBuilder pwszKLID);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetKeyboardLayoutList(int nBuff, IntPtr[]? lpList);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr LoadKeyboardLayout(string pwszKLID, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr ActivateKeyboardLayout(IntPtr hkl, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    /// <summary>
+    /// 系统当前已安装的键盘布局（HKL 列表）。锁屏期间布局可能被卸载，
+    /// 恢复前用它核对记录值是否还有效。
+    /// </summary>
+    public static IReadOnlyList<IntPtr> GetInstalledKeyboardLayouts()
+    {
+        var count = GetKeyboardLayoutList(0, null);
+        if (count <= 0)
+            return Array.Empty<IntPtr>();
+
+        var list = new IntPtr[count];
+        var filled = GetKeyboardLayoutList(count, list);
+        if (filled <= 0)
+            return Array.Empty<IntPtr>();
+
+        if (filled < count)
+            list = list[..filled];
+
+        return list;
+    }
+
+    // ---- IME (imm32) ----
+    [DllImport("imm32.dll")]
+    public static extern IntPtr ImmGetContext(IntPtr hWnd);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmReleaseContext(IntPtr hWnd, IntPtr hIMC);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmGetOpenStatus(IntPtr hIMC);
+
+    [DllImport("imm32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ImmSetOpenStatus(IntPtr hIMC, [MarshalAs(UnmanagedType.Bool)] bool fOpen);
+
     // ---- process ----
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern IntPtr CreateMutex(IntPtr lpMutexAttributes, [MarshalAs(UnmanagedType.Bool)] bool bInitialOwner, string lpName);

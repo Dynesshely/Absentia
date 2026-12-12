@@ -12,7 +12,8 @@ public sealed class OverlayManager
 
     public bool IsShowing => _windows.Count > 0;
 
-    public void ShowAll(string escapeHint, string modeLabel = "")
+    /// <param name="layout">锁屏布局（settings 的 lockScreen 段），为空时用默认布局。</param>
+    public void ShowAll(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null)
     {
         if (_windows.Count > 0)
             return;
@@ -28,7 +29,7 @@ public sealed class OverlayManager
         {
             var win = new OverlayWindow
             {
-                DataContext = OverlayViewModel.CreateAbsent(escapeHint, modeLabel),
+                DataContext = OverlayViewModel.CreateAbsent(escapeHint, modeLabel, layout),
             };
             win.Show();
             win.PlaceOn(monitor.Bounds);
@@ -82,12 +83,12 @@ public sealed class OverlayManager
     }
 
     /// <summary>显示器插拔后重建，避免分辨率变化留下半屏遮罩。</summary>
-    public void Rebuild(string escapeHint)
+    public void Rebuild(string escapeHint, LockScreenLayout? layout = null)
     {
         if (_windows.Count == 0)
             return;
 
         HideAll();
-        ShowAll(escapeHint);
+        ShowAll(escapeHint, layout: layout);
     }
 }

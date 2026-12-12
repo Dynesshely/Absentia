@@ -28,12 +28,24 @@ public sealed class SettingsStore
                 return new Settings();
 
             var text = File.ReadAllText(Path);
-            return JsonSerializer.Deserialize<Settings>(text, Json) ?? new Settings();
+            var settings = JsonSerializer.Deserialize<Settings>(text, Json) ?? new Settings();
+            Normalize(settings);
+            return settings;
         }
         catch
         {
             return new Settings();
         }
+    }
+
+    /// <summary>
+    /// 补齐反序列化可能拿到的 null：旧配置没有 <c>lockScreen</c> 段时属性初始化器已经给了默认值，
+    /// 但显式写成 <c>"lockScreen": null</c> 时会被置空，这里统一回退，避免渲染层拿到空模型。
+    /// </summary>
+    private static void Normalize(Settings settings)
+    {
+        settings.LockScreen ??= LockScreenLayout.Default();
+        settings.LockScreen.Components ??= new List<LockScreenComponent>();
     }
 
     public void Save(Settings settings)
