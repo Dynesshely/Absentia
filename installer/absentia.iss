@@ -62,7 +62,10 @@ Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; Val
 ; 以 Windows 服务方式注册并启动状态中枢（sc.exe 走 SCM，比 schtasks 可靠）
 Filename: "{sys}\sc.exe"; Parameters: "create {#TaskName} binPath= ""{app}\cp\SupervisorSvc.exe"" start= auto obj= LocalSystem DisplayName= ""Absentia Supervisor"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "start {#TaskName}"; Flags: runhidden waituntilterminated
-Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; 向导模式：完成页勾选启动
+Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall
+; 静默模式：直接启动（postinstall 在静默下不会触发，需要单独一条）
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop {#TaskName}"; Flags: runhidden

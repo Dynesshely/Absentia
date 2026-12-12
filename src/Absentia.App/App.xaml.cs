@@ -20,7 +20,9 @@ public partial class App : Application
         _ownsMutex = created;
         if (!created)
         {
-            MessageBox.Show("Absentia 已在运行。", "Absentia", MessageBoxButton.OK, MessageBoxImage.Information);
+            // 已经有实例在跑：直接退出，不弹任何对话框。
+            // 安装器会在装完后自动启动一次，弹框会让第二个进程挂在这里等用户点确定，
+            // 结果就是任务栏两个图标、摄像头被抢两次。
             Shutdown();
             return;
         }
