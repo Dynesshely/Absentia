@@ -32,6 +32,12 @@ public partial class LockScreenEditorWindow : Window
             return;
 
         e.Handled = true;
+
+        // Esc 的第一处理人是编辑器视图：属性面板开着就只关面板、框选进行中就只取消框选，
+        // 都没有才退出编辑器（窗口自己不做「是否在编辑」的判断）。
+        if (Editor.TryHandleEscape())
+            return;
+
         Close();
     }
 }

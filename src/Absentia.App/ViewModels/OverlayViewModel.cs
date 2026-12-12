@@ -14,8 +14,8 @@ public sealed class OverlayViewModel : ObservableObject
     private string _title = "主人不在";
     private string _subtitle = "检测到人脸后自动恢复";
     private string _escapeHint = string.Empty;
-    private string _helpTitle = "无法恢复？";
-    private string _footnote = "（或 Ctrl+Alt+Del 后用系统密码解锁）";
+    private string _helpTitle = LockScreenHintTexts.HelpTitle;
+    private string _footnote = LockScreenHintTexts.Footnote;
     private string _timeText = string.Empty;
     private string _dateText = string.Empty;
     private string _modeLabel = string.Empty;
@@ -99,19 +99,27 @@ public sealed class OverlayViewModel : ObservableObject
         private set => SetProperty(ref _subtitle, value);
     }
 
-    /// <summary>例如「按 右Shift 右Shift Esc Esc Esc 进入系统锁屏」。</summary>
+    /// <summary>
+    /// 提示卡片的第二行（高亮）：例如「按 右Shift 右Shift Esc Esc Esc 进入系统锁屏」。
+    /// 句式由 <c>AppHost.FormatEscapeHint()</c> 按设置拼出来，默认文案见 <see cref="LockScreenHintTexts"/>。
+    /// </summary>
     public string EscapeHint
     {
         get => _escapeHint;
         set => SetProperty(ref _escapeHint, value);
     }
 
+    /// <summary>提示卡片第一行（标题）。默认文案见 <see cref="LockScreenHintTexts.HelpTitle"/>。</summary>
     public string HelpTitle
     {
         get => _helpTitle;
         private set => SetProperty(ref _helpTitle, value);
     }
 
+    /// <summary>
+    /// 提示卡片第三行（兜底手段）。默认文案见 <see cref="LockScreenHintTexts.Footnote"/>：
+    /// 独立成句、不带括号补充说明。
+    /// </summary>
     public string Footnote
     {
         get => _footnote;

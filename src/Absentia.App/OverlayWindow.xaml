@@ -51,23 +51,32 @@
                     </TextBlock.Text>
                 </TextBlock>
 
-                <!-- 提示卡片：Kind=Hint 时替代上面的单行文本 -->
+                <!--
+                    提示卡片：Kind=Hint 时替代上面的单行文本。
+                    排版数值集中在 Styles/Controls.xaml 的 HintCard* token（设计稿像素），
+                    编辑器的画布预览用的是同一组 token，两边不会再长得不一样。
+                    三层文字靠「字重 + 字号差 + 间距」分层：标题最重、按键行高亮、兜底手段退到最后一级。
+                -->
                 <Border x:Name="HintCard" Visibility="Collapsed"
                         Width="{Binding Width}" Height="{Binding Height}"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Background="{StaticResource Card}"
                         BorderBrush="{StaticResource Line}" BorderThickness="1"
-                        CornerRadius="10" Padding="22,16">
+                        CornerRadius="{StaticResource HintCardRadius}"
+                        Padding="{StaticResource HintCardPadding}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource ComponentTextBlock}"
-                                   Margin="0,0,0,8"
+                                   FontWeight="SemiBold"
+                                   Margin="{StaticResource HintCardTitleGap}"
                                    Text="{Binding DataContext.HelpTitle, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"/>
                         <TextBlock Style="{StaticResource ComponentTextBlock}"
                                    Foreground="{StaticResource Accent}"
+                                   FontWeight="SemiBold"
                                    FontSize="{Binding FontSize, Converter={StaticResource FontOffset}, ConverterParameter=+2.5}"
                                    Text="{Binding DataContext.EscapeHint, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"/>
                         <TextBlock Style="{StaticResource ComponentTextBlock}"
-                                   Margin="0,6,0,0"
+                                   FontSize="{Binding FontSize, Converter={StaticResource FontOffset}, ConverterParameter=-0.5}"
+                                   Margin="{StaticResource HintCardFootnoteGap}"
                                    Text="{Binding DataContext.Footnote, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"/>
                     </StackPanel>
                 </Border>

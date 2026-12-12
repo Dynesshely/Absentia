@@ -33,12 +33,15 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     private static readonly string[] AlignValues = ["Left", "Center", "Right"];
 
-    private static readonly AlignOption[] AlignChoices =
+    private static readonly AlignOption[] AlignChoiceList =
     [
         new("Left", "左对齐"),
         new("Center", "居中"),
         new("Right", "右对齐"),
     ];
+
+    /// <summary>对齐候选项：所有组件共用一套，属性面板与多选共有属性都从这里取。</summary>
+    public static IReadOnlyList<AlignOption> AlignChoices => AlignChoiceList;
 
     /// <summary>Clock / Date 的常用格式；属性面板的下拉只是快捷方式，输入框仍可自由填写。</summary>
     private static readonly string[] FormatPresetValues =
@@ -92,6 +95,7 @@ public sealed class ComponentItemViewModel : ObservableObject
     private double _canvasHeight;
     private DateTime _now = DateTime.Now;
     private bool _isSelected;
+    private bool _showResizeHandle;
 
     /// <summary>true 时不要在 X 的 setter 里回写 XText —— 避免把用户正在输入的「12.」改成「12」。</summary>
     private bool _suppressTextSync;
@@ -152,7 +156,7 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     public IReadOnlyList<FontOption> FontOptions => _fontOptions;
 
-    public IReadOnlyList<AlignOption> AlignOptions => AlignChoices;
+    public IReadOnlyList<AlignOption> AlignOptions => AlignChoiceList;
 
     public IReadOnlyList<ColorPreset> ColorPresets => CommonColors;
 
@@ -160,6 +164,16 @@ public sealed class ComponentItemViewModel : ObservableObject
     {
         get => _isSelected;
         internal set => SetProperty(ref _isSelected, value);
+    }
+
+    /// <summary>
+    /// 右下角的缩放手柄只在「单选」时出现：多选时拖动是整组平移，
+    /// 手柄如果还在，看起来像是能单独改尺寸，实际行为会让人意外。
+    /// </summary>
+    public bool ShowResizeHandle
+    {
+        get => _showResizeHandle;
+        internal set => SetProperty(ref _showResizeHandle, value);
     }
 
     // ---------------- 模型字段（设计坐标） ----------------
@@ -259,7 +273,6 @@ public sealed class ComponentItemViewModel : ObservableObject
             _component.FontSize = next;
             OnPropertyChanged();
             OnPropertyChanged(nameof(ScreenFontSize));
-            OnPropertyChanged(nameof(HintAccentFontSize));
             if (!_suppressTextSync)
                 FontSizeText = FormatNumber(next);
             MarkChanged();
@@ -374,7 +387,7 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     public AlignOption? SelectedAlign
     {
-        get => AlignChoices.FirstOrDefault(o => string.Equals(o.Value, _component.Align, StringComparison.OrdinalIgnoreCase));
+        get => AlignChoiceList.FirstOrDefault(o => string.Equals(o.Value, _component.Align, StringComparison.OrdinalIgnoreCase));
         set
         {
             if (value is not null)
@@ -474,8 +487,21 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     public double ScreenFontSize => Math.Max(1, _component.FontSize * _scale);
 
-    /// <summary>提示卡片里高亮行比正文大一档（与 OverlayWindow 的 +2.5 保持一致）。</summary>
-    public double HintAccentFontSize => Math.Max(1, (_component.FontSize + 2.5) * _scale);
+    /// <summary>设计坐标 → 预览像素的比例（提示卡片靠 LayoutTransform 用它整体缩放）。</summary>
+    public double Scale => _scale;
+
+    // ---------------- 提示卡片（Hint）的预览文案 ----------------
+    // 遮罩上的三行来自 OverlayViewModel；编辑器里没有运行时的设置与按键序列，
+    // 因此用 LockScreenHintTexts 里的示例文案（句式与真实遮罩一致）。
+
+    /// <summary>提示卡片第一行（标题）。</summary>
+    public string HintTitleText => LockScreenHintTexts.HelpTitle;
+
+    /// <summary>提示卡片第二行（高亮，按键序列说明）。</summary>
+    public string HintCommandText => LockScreenHintTexts.CommandSample;
+
+    /// <summary>提示卡片第三行（兜底手段）。</summary>
+    public string HintFootnoteText => LockScreenHintTexts.Footnote;
 
     /// <summary>
     /// 画布上的文字。Clock / Date 用组件自带的格式字符串 + 当前时间现算，
@@ -508,12 +534,12 @@ public sealed class ComponentItemViewModel : ObservableObject
             return;
 
         _scale = scale;
+        OnPropertyChanged(nameof(Scale));
         OnPropertyChanged(nameof(ScreenX));
         OnPropertyChanged(nameof(ScreenY));
         OnPropertyChanged(nameof(ScreenWidth));
         OnPropertyChanged(nameof(ScreenHeight));
         OnPropertyChanged(nameof(ScreenFontSize));
-        OnPropertyChanged(nameof(HintAccentFontSize));
     }
 
     /// <summary>画布尺寸（设计坐标），用于把 X/Y/宽/高限制在画布附近，避免组件被拖丢。</summary>

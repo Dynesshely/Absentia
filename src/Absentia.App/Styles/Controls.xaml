@@ -69,6 +69,19 @@
     <Thickness x:Key="SpaceMd">12</Thickness>
     <Thickness x:Key="SpaceLg">18</Thickness>
 
+    <!-- ==================================================================
+         提示卡片（Hint 组件）排版 token
+         数值是锁屏设计稿坐标系（3413×1440）里的像素，遮罩（OverlayWindow.xaml）
+         与编辑器画布预览（LockScreenEditorView.xaml）共用同一组，避免两边各写一份；
+         编辑器里靠 LayoutTransform 等比缩放到预览比例。
+         ================================================================== -->
+    <!-- 卡片盒子高度是模型里的（默认 96）：实测三行内容在这种字号下要 61~62px，
+         所以内边距/间距只能取到这个量级，再大就会把第三行挤到卡片底边（上下留白不对称）。 -->
+    <Thickness x:Key="HintCardPadding">22,16</Thickness>
+    <CornerRadius x:Key="HintCardRadius">12</CornerRadius>
+    <Thickness x:Key="HintCardTitleGap">0,0,0,8</Thickness>
+    <Thickness x:Key="HintCardFootnoteGap">0,7,0,0</Thickness>
+
     <ControlTemplate x:Key="InvisibleRepeatTemplate" TargetType="RepeatButton">
         <Border Background="Transparent"/>
     </ControlTemplate>

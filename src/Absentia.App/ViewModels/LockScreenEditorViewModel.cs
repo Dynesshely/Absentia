@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Windows;
 using System.Windows.Threading;
 using Absentia.App.Mvvm;
 using Absentia.Core;
@@ -7,7 +9,7 @@ namespace Absentia.App.ViewModels;
 
 /// <summary>
 /// 锁屏布局编辑器的 ViewModel（宿主是全屏窗口 <c>LockScreenEditorWindow</c>）：
-/// 持有画布上的组件集合、当前选中项与工具条命令。
+/// 持有画布上的组件集合、选中集与工具条命令。
 /// <para>
 /// 设计要点：
 /// </para>
@@ -17,7 +19,11 @@ namespace Absentia.App.ViewModels;
 /// <item>每个 <see cref="ComponentItemViewModel"/> 直接包着模型对象，属性面板的双向绑定改的就是模型，
 /// 画布预览从模型派生，所以「改哪里、画布上立刻变」不需要额外的同步代码；</item>
 /// <item>画布缩放只在视图层：<see cref="PreviewScale"/> 由视图按可用空间算好送进来，
-/// 模型里始终是 3413×1440 的设计坐标。</item>
+/// 模型里始终是 3413×1440 的设计坐标；</item>
+/// <item>选中是一个集合（Ctrl+点击 累加、空白处拖框选），单选时属性面板显示整份属性，
+/// 多选时只显示「N 个组件」与共有属性，拖动则整组一起移动；</item>
+/// <item>属性面板不再是常驻的右侧栏，而是右键组件时在鼠标位置弹出来的浮动卡片，
+/// 位置由 <see cref="PlacePropertyPanel"/> 按窗口大小避让边缘。</item>
 /// </list>
 /// </summary>
 public sealed class LockScreenEditorViewModel : ObservableObject
@@ -34,8 +40,23 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         new(ComponentKind.Text, "静态文本"),
     ];
 
+    /// <summary>属性面板与鼠标锚点之间的间距（屏幕像素）。</summary>
+    private const double PanelGap = 12;
+
+    /// <summary>属性面板距窗口边缘的最小留白（屏幕像素）。</summary>
+    private const double PanelEdge = 8;
+
+    /// <summary>属性面板宽度（屏幕像素）：视图绑定它，定位算法也用它，避免两处写字面量。</summary>
+    private const double PanelWidth = 340;
+
     private readonly Action<LockScreenLayout>? _saveLayout;
     private readonly DispatcherTimer _previewClock;
+
+    /// <summary>当前选中的组件，顺序即点选顺序；最后一个是「主选中」（单选属性面板显示它）。</summary>
+    private readonly List<ComponentItemViewModel> _selection = [];
+
+    /// <summary>成组拖动开始时记下的原始坐标；拖动过程中只按增量回写，避免误差累积。</summary>
+    private readonly List<DragOrigin> _dragOrigins = [];
 
     private ComponentItemViewModel? _selectedItem;
     private ComponentKindOption _selectedAddKind;
@@ -46,6 +67,15 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private bool _statusIsError;
     private bool _isDirty;
     private DateTime _now = DateTime.Now;
+
+    // ---- 右键属性面板的状态：是否打开、锚点、面板自身量到的尺寸、宿主可用尺寸 ----
+    private bool _isPropertyPanelOpen;
+    private Point _panelAnchor;
+    private double _panelX;
+    private double _panelY;
+    private double _panelHeight = 320;
+    private double _hostWidth = 1920;
+    private double _hostHeight = 1080;
 
     /// <param name="layout">要编辑的布局（会被复制，不会改到传进来的实例）。</param>
     /// <param name="saveLayout">工具条「保存」的实现（由 SettingsViewModel 注入：写 settings.json + ApplySettings）。</param>
@@ -60,9 +90,11 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         _selectedAddKind = Kinds[^1];
 
         AddCommand = new RelayCommand(AddSelectedKind);
-        DeleteCommand = new RelayCommand(DeleteSelected, () => _selectedItem is not null);
+        DeleteCommand = new RelayCommand(DeleteSelected, () => HasSelection);
         ResetCommand = new RelayCommand(ResetToDefault);
         SaveCommand = new RelayCommand(Save);
+        AlignCommand = new RelayCommand<string>(AlignSelection, _ => HasSelection);
+        DistributeCommand = new RelayCommand<string>(DistributeSelection, _ => SelectionCount >= 3);
 
         foreach (var component in source.Components)
             AddItem(new ComponentItemViewModel(LockScreenComponentFactory.Clone(component), _previewScale));
@@ -135,35 +167,72 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         }
     }
 
-    /// <summary>当前选中的组件；属性面板绑定它，null 时面板显示提示。</summary>
+    // ---------------- 选中（单选 / 多选） ----------------
+
+    /// <summary>当前选中的组件（顺序即点选顺序）。画布上每个选中项都画高亮框。</summary>
+    public IReadOnlyList<ComponentItemViewModel> SelectedItems => _selection;
+
+    /// <summary>主选中项：单选属性面板绑定它，多选时是最后点中的那个。</summary>
     public ComponentItemViewModel? SelectedItem
     {
         get => _selectedItem;
         set
         {
-            if (ReferenceEquals(_selectedItem, value))
+            if (value is null)
+            {
+                ClearSelection();
                 return;
+            }
 
-            if (_selectedItem is not null)
-                _selectedItem.IsSelected = false;
-
-            _selectedItem = value;
-
-            if (_selectedItem is not null)
-                _selectedItem.IsSelected = true;
-
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(HasSelection));
-            OnPropertyChanged(nameof(NoSelection));
-            DeleteCommand.RaiseCanExecuteChanged();
+            SelectSingle(value);
         }
     }
 
-    public bool HasSelection => _selectedItem is not null;
+    public int SelectionCount => _selection.Count;
 
-    public bool NoSelection => _selectedItem is null;
+    public bool HasSelection => _selection.Count > 0;
 
-    /// <summary>有未保存的修改（拖拽、属性面板、增删、重置都会置位）。</summary>
+    public bool HasSingleSelection => _selection.Count == 1;
+
+    /// <summary>多选：属性面板切成「N 个组件 + 共有属性」的紧凑视图。</summary>
+    public bool HasMultipleSelection => _selection.Count > 1;
+
+    public bool NoSelection => _selection.Count == 0;
+
+    /// <summary>工具条上的选中摘要：「未选中」/「「时钟」」/「3 个组件」。</summary>
+    public string SelectionSummary => _selection.Count switch
+    {
+        0 => "未选中",
+        1 => "「" + _selection[0].KindLabel + "」",
+        var count => count.ToString(CultureInfo.InvariantCulture) + " 个组件",
+    };
+
+    /// <summary>属性面板标题：单选时是「组件属性」，多选时是「N 个组件」。</summary>
+    public string PropertyPanelTitle => _selection.Count > 1
+        ? SelectionSummary
+        : "组件属性";
+
+    /// <summary>
+    /// 多选时属性面板里的一行说明：「提示卡片、状态标题」。
+    /// 种类去重，超过 4 种只显示前 4 种再跟一个「等」。
+    /// </summary>
+    public string MultiSelectionKindsText
+    {
+        get
+        {
+            if (_selection.Count == 0)
+                return string.Empty;
+
+            var labels = _selection.Select(item => item.KindLabel).Distinct().ToList();
+            var shown = string.Join("、", labels.Take(4));
+            return labels.Count > 4 ? shown + " 等" : shown;
+        }
+    }
+
+    /// <summary>对齐候选项（所有组件共用一套）。</summary>
+    public IReadOnlyList<AlignOption> AlignOptions => ComponentItemViewModel.AlignChoices;
+
+    /// <summary>有未保存的修改（拖拽、属性面板、增删、重置、对齐都会置位）。</summary>
     public bool IsDirty
     {
         get => _isDirty;
@@ -193,7 +262,321 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
     public RelayCommand SaveCommand { get; }
 
-    // ---------------- 供视图调用 ----------------
+    /// <summary>对齐命令，参数是 "Left" / "Center" / "Right" / "Top" / "Middle" / "Bottom"。</summary>
+    public RelayCommand<string> AlignCommand { get; }
+
+    /// <summary>等间距分布命令，参数是 "Horizontal" / "Vertical"（至少 3 个选中才可用）。</summary>
+    public RelayCommand<string> DistributeCommand { get; }
+
+    // ---------------- 选中操作（视图的手势翻译成这些调用） ----------------
+
+    /// <summary>只选中一个（普通左键点击）。</summary>
+    public void SelectSingle(ComponentItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        SetSelection([item]);
+    }
+
+    /// <summary>Ctrl+点击：已选中就取消，否则追加到选中集。</summary>
+    public void ToggleSelection(ComponentItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        if (_selection.Remove(item))
+        {
+            item.IsSelected = false;
+            _selectedItem = _selection.Count > 0 ? _selection[^1] : null;
+
+            if (_selection.Count == 0)
+                ClosePropertyPanel();
+
+            RaiseSelectionChanged();
+            return;
+        }
+
+        SetSelection([.. _selection, item]);
+    }
+
+    /// <summary>
+    /// 按住鼠标准备拖动时的选中规则：Ctrl 追加；点到已选中项时**保留整组**（这样拖动是整组移动），
+    /// 只把主选中换成它；点到未选中项则是普通单选。
+    /// </summary>
+    public void SelectForDrag(ComponentItemViewModel item, bool additive)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        if (additive)
+        {
+            if (!_selection.Contains(item))
+                SetSelection([.. _selection, item]);
+
+            return;
+        }
+
+        if (!_selection.Contains(item))
+        {
+            SelectSingle(item);
+            return;
+        }
+
+        if (!ReferenceEquals(_selectedItem, item))
+        {
+            _selectedItem = item;
+            RaiseSelectionChanged();
+        }
+    }
+
+    /// <summary>清空选中（点画布空白处 / 删除后 / 重置）。</summary>
+    public void ClearSelection()
+    {
+        if (_selection.Count > 0)
+        {
+            foreach (var item in _selection)
+                item.IsSelected = false;
+
+            _selection.Clear();
+            _selectedItem = null;
+        }
+
+        // 面板总是要关：它可能是从一个已经被删除的组件上打开的
+        ClosePropertyPanel();
+
+        if (_selection.Count == 0)
+            RaiseSelectionChanged();
+    }
+
+    /// <summary>
+    /// 框选：参数是**设计坐标**的矩形。与矩形相交的组件都会被选中；
+    /// <paramref name="additive"/> 为 true 时（Ctrl 框选）追加而不是替换。
+    /// </summary>
+    public void SelectInRect(double x, double y, double width, double height, bool additive = false)
+    {
+        if (width < 0)
+        {
+            x += width;
+            width = -width;
+        }
+
+        if (height < 0)
+        {
+            y += height;
+            height = -height;
+        }
+
+        var hits = Components
+            .Where(item => item.X < x + width && x < item.X + item.Width &&
+                           item.Y < y + height && y < item.Y + item.Height)
+            .ToList();
+
+        if (additive)
+            SetSelection([.. _selection, .. hits]);
+        else
+            SetSelection(hits);
+    }
+
+    /// <summary>成组拖动的起点：记下当前选中集的原始坐标。</summary>
+    public void BeginGroupDrag()
+    {
+        _dragOrigins.Clear();
+        foreach (var item in _selection)
+            _dragOrigins.Add(new DragOrigin(item, item.X, item.Y));
+    }
+
+    /// <summary>成组拖动：所有选中项按设计坐标增量平移（视图把像素增量换算成设计坐标后调用）。</summary>
+    public void DragSelectionBy(double deltaX, double deltaY)
+    {
+        if (_dragOrigins.Count == 0)
+            return;
+
+        foreach (var origin in _dragOrigins)
+        {
+            origin.Item.X = Math.Round(origin.X + deltaX);
+            origin.Item.Y = Math.Round(origin.Y + deltaY);
+        }
+    }
+
+    /// <summary>拖动结束：丢掉起点快照。</summary>
+    public void EndGroupDrag() => _dragOrigins.Clear();
+
+    // ---------------- 多选共有属性（属性面板的多选视图） ----------------
+
+    /// <summary>多选时的字号输入框；各组件不一致时显示空串。</summary>
+    public string MultiFontSizeText
+    {
+        get => CommonValue(item => item.FontSizeText) ?? string.Empty;
+        set
+        {
+            if (_selection.Count < 2 || !TryParseNumber(value, out var size))
+                return;
+
+            foreach (var item in _selection)
+                item.FontSize = size;
+
+            NotifyMultiSelectionProperties();
+        }
+    }
+
+    /// <summary>多选时的颜色输入框；各组件不一致时显示空串。</summary>
+    public string MultiColor
+    {
+        get => CommonValue(item => item.Color) ?? string.Empty;
+        set
+        {
+            if (_selection.Count < 2 || string.IsNullOrWhiteSpace(value))
+                return;
+
+            foreach (var item in _selection)
+                item.Color = value;
+
+            NotifyMultiSelectionProperties();
+        }
+    }
+
+    /// <summary>多选时的对齐下拉；各组件不一致时为 null（下拉显示空）。</summary>
+    public AlignOption? MultiSelectedAlign
+    {
+        get
+        {
+            var common = CommonValue(item => item.Align);
+            if (common is null || _selection.Count == 0)
+                return null;
+
+            return _selection[0].AlignOptions
+                .FirstOrDefault(option => string.Equals(option.Value, common, StringComparison.OrdinalIgnoreCase));
+        }
+        set
+        {
+            if (value is null || _selection.Count < 2)
+                return;
+
+            foreach (var item in _selection)
+                item.Align = value.Value;
+
+            NotifyMultiSelectionProperties();
+        }
+    }
+
+    /// <summary>多选时的「在锁屏上可见」三态勾选框：混合状态是 null。</summary>
+    public bool? MultiVisible
+    {
+        get
+        {
+            if (_selection.Count == 0)
+                return null;
+
+            var first = _selection[0].Visible;
+            return _selection.All(item => item.Visible == first) ? first : null;
+        }
+        set
+        {
+            // 三态勾选框被点到「不确定」时忽略这次输入，但仍然回弹一次绑定，
+            // 否则勾选框会停在 null 上而实际所有组件仍是同一个值。
+            if (value is null || _selection.Count < 2)
+            {
+                NotifyMultiSelectionProperties();
+                return;
+            }
+
+            foreach (var item in _selection)
+                item.Visible = value.Value;
+
+            NotifyMultiSelectionProperties();
+        }
+    }
+
+    // ---------------- 右键属性面板 ----------------
+
+    /// <summary>面板是否打开（右键组件打开，点画布空白处 / Esc / 再右键关闭）。</summary>
+    public bool IsPropertyPanelOpen => _isPropertyPanelOpen;
+
+    /// <summary>面板左上角的屏幕 X（根视觉的坐标系）。</summary>
+    public double PropertyPanelX => _panelX;
+
+    public double PropertyPanelY => _panelY;
+
+    /// <summary>面板宽度（屏幕像素，视图绑定它）。</summary>
+    public double PropertyPanelWidth => PanelWidth;
+
+    /// <summary>面板最大高度：窗口高度减两侧留白，内容超高时面板内部滚动。</summary>
+    public double PropertyPanelMaxHeight => Math.Max(180, _hostHeight - PanelEdge * 2);
+
+    /// <summary>打开面板并把它摆在锚点旁边（右键 / 双击组件时调用）。</summary>
+    public void OpenPropertyPanel(ComponentItemViewModel item, Point anchor)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        if (!_selection.Contains(item))
+            SetSelection([item]);
+
+        _panelAnchor = anchor;
+        SetPropertyPanelOpen(true);
+        PlacePropertyPanel();
+    }
+
+    /// <summary>再右键同一个组件：面板已经为它打开时收起，否则打开。</summary>
+    public void TogglePropertyPanel(ComponentItemViewModel item, Point anchor)
+    {
+        if (_isPropertyPanelOpen && _selection.Count == 1 && ReferenceEquals(_selectedItem, item))
+        {
+            ClosePropertyPanel();
+            return;
+        }
+
+        OpenPropertyPanel(item, anchor);
+    }
+
+    /// <summary>保持面板打开、只换锚点（选中项变化后让面板跟手）。</summary>
+    public void RevealPropertyPanel(Point anchor)
+    {
+        if (!_isPropertyPanelOpen)
+            return;
+
+        _panelAnchor = anchor;
+        PlacePropertyPanel();
+    }
+
+    /// <summary>关闭面板（点画布空白处 / Esc / 再右键 / 删除选中后）。</summary>
+    public void ClosePropertyPanel()
+    {
+        if (!_isPropertyPanelOpen)
+            return;
+
+        SetPropertyPanelOpen(false);
+    }
+
+    /// <summary>宿主（根视觉）尺寸变化：用于避让边缘重算位置。</summary>
+    public void SetHostSize(double width, double height)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+
+        if (Math.Abs(width - _hostWidth) < 0.5 && Math.Abs(height - _hostHeight) < 0.5)
+            return;
+
+        _hostWidth = width;
+        _hostHeight = height;
+        OnPropertyChanged(nameof(PropertyPanelMaxHeight));
+
+        if (_isPropertyPanelOpen)
+            PlacePropertyPanel();
+    }
+
+    /// <summary>视图量到面板实际高度后回送（不同 Kind 的字段数量不同，面板高度会变）。</summary>
+    public void SetPropertyPanelSize(double width, double height)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+
+        if (Math.Abs(height - _panelHeight) < 0.5)
+            return;
+
+        _panelHeight = height;
+
+        if (_isPropertyPanelOpen)
+            PlacePropertyPanel();
+    }
+
+    // ---------------- 供视图调用（缩放 / 时钟 / 保存） ----------------
 
     /// <summary>
     /// 视图量好可用空间后调用：等比缩放到画布刚好放得下（只缩不放，避免小画布被放大糊掉）。
@@ -233,7 +616,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         Components = Components.Select(item => LockScreenComponentFactory.Clone(item.Model)).ToList(),
     };
 
-    // ---------------- 实现 ----------------
+    // ---------------- 内部：增删 / 保存 ----------------
 
     private void AddItem(ComponentItemViewModel item)
     {
@@ -263,22 +646,26 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
         var item = new ComponentItemViewModel(component, _previewScale);
         AddItem(item);
-        SelectedItem = item;
+        SetSelection([item]);
         IsDirty = true;
-        StatusText = $"已添加「{item.KindLabel}」（尚未保存）";
+        StatusText = "已添加「" + item.KindLabel + "」（尚未保存）";
         StatusIsError = false;
     }
 
     private void DeleteSelected()
     {
-        if (_selectedItem is not { } item)
+        if (_selection.Count == 0)
             return;
 
-        var label = item.KindLabel;
-        SelectedItem = null;
-        RemoveItem(item);
+        var items = _selection.ToList();
+        var summary = SelectionSummary;
+
+        ClearSelection();
+        foreach (var item in items)
+            RemoveItem(item);
+
         IsDirty = true;
-        StatusText = $"已删除「{label}」（尚未保存）";
+        StatusText = "已删除" + summary + "（尚未保存）";
         StatusIsError = false;
     }
 
@@ -286,7 +673,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     {
         var defaults = LockScreenLayout.Default();
 
-        SelectedItem = null;
+        ClearSelection();
         foreach (var item in Components.ToList())
             RemoveItem(item);
 
@@ -331,4 +718,271 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         foreach (var item in Components)
             item.RefreshPreview(_now);
     }
+
+    // ---------------- 内部：选中集 / 面板定位 / 对齐 ----------------
+
+    /// <summary>替换整个选中集，并只刷新真正变化的高亮态。</summary>
+    private void SetSelection(IReadOnlyList<ComponentItemViewModel> items)
+    {
+        var next = items.Distinct().ToList();
+
+        foreach (var previous in _selection)
+        {
+            if (!next.Contains(previous))
+                previous.IsSelected = false;
+        }
+
+        foreach (var item in next)
+            item.IsSelected = true;
+
+        _selection.Clear();
+        _selection.AddRange(next);
+        _selectedItem = next.Count > 0 ? next[^1] : null;
+
+        if (_selection.Count == 0)
+            ClosePropertyPanel();
+
+        RaiseSelectionChanged();
+    }
+
+    private void RaiseSelectionChanged()
+    {
+        OnPropertyChanged(nameof(SelectedItem));
+        OnPropertyChanged(nameof(SelectedItems));
+        OnPropertyChanged(nameof(SelectionCount));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(HasSingleSelection));
+        OnPropertyChanged(nameof(HasMultipleSelection));
+        OnPropertyChanged(nameof(NoSelection));
+        OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(PropertyPanelTitle));
+        NotifyMultiSelectionProperties();
+        UpdateResizeHandles();
+
+        DeleteCommand.RaiseCanExecuteChanged();
+        AlignCommand.RaiseCanExecuteChanged();
+        DistributeCommand.RaiseCanExecuteChanged();
+    }
+
+    private void NotifyMultiSelectionProperties()
+    {
+        OnPropertyChanged(nameof(MultiFontSizeText));
+        OnPropertyChanged(nameof(MultiColor));
+        OnPropertyChanged(nameof(MultiSelectedAlign));
+        OnPropertyChanged(nameof(MultiVisible));
+        OnPropertyChanged(nameof(MultiSelectionKindsText));
+    }
+
+    /// <summary>缩放手柄只给单选项（多选时手柄没有意义，见 <see cref="ComponentItemViewModel.ShowResizeHandle"/>）。</summary>
+    private void UpdateResizeHandles()
+    {
+        var single = _selection.Count == 1;
+        foreach (var item in Components)
+            item.ShowResizeHandle = single && ReferenceEquals(item, _selectedItem);
+    }
+
+    private void SetPropertyPanelOpen(bool open)
+    {
+        if (_isPropertyPanelOpen == open)
+            return;
+
+        _isPropertyPanelOpen = open;
+        OnPropertyChanged(nameof(IsPropertyPanelOpen));
+    }
+
+    /// <summary>
+    /// 把面板摆在锚点旁边并避让窗口边缘：优先右下，放不下就翻到左上，
+    /// 翻转也不够（面板比剩余空间高）时贴边，内容由面板内部的 ScrollViewer 消化。
+    /// </summary>
+    private void PlacePropertyPanel()
+    {
+        var hostWidth = _hostWidth > 0 ? _hostWidth : 1920;
+        var hostHeight = _hostHeight > 0 ? _hostHeight : 1080;
+        var availableHeight = Math.Min(_panelHeight > 0 ? _panelHeight : 320, PropertyPanelMaxHeight);
+
+        // 垂直：优先放在鼠标下方；下方放不下就看上方；两边都放不下（面板比剩余空间高）时
+        // 仍然贴着鼠标往下放，最后再钳进窗口 —— 这样面板总是「离鼠标最近且完整可见」。
+        var below = _panelAnchor.Y + PanelGap;
+        var above = _panelAnchor.Y - PanelGap - availableHeight;
+
+        var y = below;
+        if (below + availableHeight > hostHeight - PanelEdge)
+            y = above >= PanelEdge ? above : below;
+
+        y = Math.Clamp(y, PanelEdge, Math.Max(PanelEdge, hostHeight - PanelEdge - availableHeight));
+
+        // 水平同理：优先右侧，右侧放不下就翻到左侧
+        var x = _panelAnchor.X + PanelGap;
+        if (x + PanelWidth > hostWidth - PanelEdge)
+            x = _panelAnchor.X - PanelGap - PanelWidth;
+
+        x = Math.Clamp(x, PanelEdge, Math.Max(PanelEdge, hostWidth - PanelEdge - PanelWidth));
+
+        if (Math.Abs(x - _panelX) > 0.5)
+        {
+            _panelX = x;
+            OnPropertyChanged(nameof(PropertyPanelX));
+        }
+
+        if (Math.Abs(y - _panelY) > 0.5)
+        {
+            _panelY = y;
+            OnPropertyChanged(nameof(PropertyPanelY));
+        }
+    }
+
+    private void AlignSelection(string? mode)
+    {
+        if (_selection.Count == 0 || string.IsNullOrWhiteSpace(mode))
+            return;
+
+        if (_selection.Count == 1)
+            AlignSingle(_selection[0], mode);
+        else
+            AlignGroup(mode);
+
+        IsDirty = true;
+        StatusText = "已" + AlignLabel(mode) + " " + SelectionSummary + "（尚未保存）";
+        StatusIsError = false;
+    }
+
+    /// <summary>单选：相对于画布对齐。</summary>
+    private void AlignSingle(ComponentItemViewModel item, string mode)
+    {
+        switch (mode)
+        {
+            case "Left":
+                item.X = 0;
+                break;
+            case "Center":
+                item.X = (CanvasWidth - item.Width) / 2;
+                break;
+            case "Right":
+                item.X = CanvasWidth - item.Width;
+                break;
+            case "Top":
+                item.Y = 0;
+                break;
+            case "Middle":
+                item.Y = (CanvasHeight - item.Height) / 2;
+                break;
+            case "Bottom":
+                item.Y = CanvasHeight - item.Height;
+                break;
+        }
+    }
+
+    /// <summary>多选：以选中组件的外接矩形为基准对齐。</summary>
+    private void AlignGroup(string mode)
+    {
+        var items = _selection.ToList();
+        var left = items.Min(item => item.X);
+        var right = items.Max(item => item.X + item.Width);
+        var top = items.Min(item => item.Y);
+        var bottom = items.Max(item => item.Y + item.Height);
+
+        foreach (var item in items)
+        {
+            switch (mode)
+            {
+                case "Left":
+                    item.X = left;
+                    break;
+                case "Center":
+                    item.X = left + ((right - left) - item.Width) / 2;
+                    break;
+                case "Right":
+                    item.X = right - item.Width;
+                    break;
+                case "Top":
+                    item.Y = top;
+                    break;
+                case "Middle":
+                    item.Y = top + ((bottom - top) - item.Height) / 2;
+                    break;
+                case "Bottom":
+                    item.Y = bottom - item.Height;
+                    break;
+            }
+        }
+    }
+
+    /// <summary>等间距分布：两端不动，中间的组件按「空档均分」重排（至少 3 个选中才有意义）。</summary>
+    private void DistributeSelection(string? axis)
+    {
+        if (_selection.Count < 3)
+            return;
+
+        var vertical = string.Equals(axis, "Vertical", StringComparison.OrdinalIgnoreCase);
+        var items = vertical
+            ? _selection.OrderBy(item => item.Y).ToList()
+            : _selection.OrderBy(item => item.X).ToList();
+
+        if (vertical)
+        {
+            var span = items[^1].Y + items[^1].Height - items[0].Y;
+            var occupied = items.Sum(item => item.Height);
+            var gap = (span - occupied) / (items.Count - 1);
+
+            var cursor = items[0].Y;
+            foreach (var item in items)
+            {
+                item.Y = Math.Round(cursor, 2);
+                cursor += item.Height + gap;
+            }
+        }
+        else
+        {
+            var span = items[^1].X + items[^1].Width - items[0].X;
+            var occupied = items.Sum(item => item.Width);
+            var gap = (span - occupied) / (items.Count - 1);
+
+            var cursor = items[0].X;
+            foreach (var item in items)
+            {
+                item.X = Math.Round(cursor, 2);
+                cursor += item.Width + gap;
+            }
+        }
+
+        IsDirty = true;
+        StatusText = "已" + (vertical ? "垂直" : "水平") + "等间距分布 " + SelectionSummary + "（尚未保存）";
+        StatusIsError = false;
+    }
+
+    private static string AlignLabel(string mode) => mode switch
+    {
+        "Left" => "左对齐",
+        "Center" => "水平居中",
+        "Right" => "右对齐",
+        "Top" => "上对齐",
+        "Middle" => "垂直居中",
+        "Bottom" => "下对齐",
+        _ => "对齐",
+    };
+
+    private string? CommonValue(Func<ComponentItemViewModel, string> selector)
+    {
+        if (_selection.Count == 0)
+            return null;
+
+        var first = selector(_selection[0]);
+        return _selection.All(item => string.Equals(selector(item), first, StringComparison.Ordinal))
+            ? first
+            : null;
+    }
+
+    private static bool TryParseNumber(string? text, out double value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+               && !double.IsNaN(value)
+               && !double.IsInfinity(value);
+    }
+
+    /// <summary>成组拖动时记住的一个组件起点。</summary>
+    private readonly record struct DragOrigin(ComponentItemViewModel Item, double X, double Y);
 }

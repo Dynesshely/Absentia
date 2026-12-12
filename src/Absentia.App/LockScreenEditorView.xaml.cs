@@ -10,7 +10,9 @@ namespace Absentia.App;
 /// <summary>
 /// 锁屏布局编辑器的视图层（宿主是全屏窗口 <see cref="LockScreenEditorWindow"/>）。
 /// 业务状态全在 <see cref="LockScreenEditorViewModel"/> 里，
-/// 这里只做视图交互：按可用空间算画布缩放、把鼠标拖拽翻译成设计坐标改动、把「退出编辑器」转成一个事件。
+/// 这里只做视图交互：按可用空间算画布缩放、把鼠标手势翻译成 VM 调用
+/// （点选 / Ctrl 追加 / 框选 / 成组拖动 / 右下角手柄改尺寸 / 右键属性面板），
+/// 以及把「退出编辑器」转成一个事件。
 /// </summary>
 public partial class LockScreenEditorView : UserControl
 {
@@ -23,6 +25,9 @@ public partial class LockScreenEditorView : UserControl
     /// <summary>组件宽高的下限（设计坐标），避免拖成 0 之后再也点不中。</summary>
     private const double MinDesignSize = 8;
 
+    /// <summary>框选矩形的边长阈值（预览像素）：小于它当作一次点击，不触发框选。</summary>
+    private const double MarqueeThreshold = 3;
+
     private ComponentItemViewModel? _dragItem;
     private bool _dragging;
     private bool _resizing;
@@ -31,6 +36,11 @@ public partial class LockScreenEditorView : UserControl
     private double _originY;
     private double _originWidth;
     private double _originHeight;
+
+    private bool _marqueeing;
+    private bool _marqueeAdditive;
+    private Point _marqueeStart;
+
     private LockScreenEditorViewModel? _subscribedViewModel;
 
     public LockScreenEditorView()
@@ -79,7 +89,7 @@ public partial class LockScreenEditorView : UserControl
         _subscribedViewModel = null;
     }
 
-    // ---------------- 缩放 ----------------
+    // ---------------- 缩放 / 尺寸回送 ----------------
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -101,7 +111,17 @@ public partial class LockScreenEditorView : UserControl
     private void ExitButton_Click(object sender, RoutedEventArgs e) =>
         CloseRequested?.Invoke(this, EventArgs.Empty);
 
+    private void PropertyPanelClose_Click(object sender, RoutedEventArgs e) =>
+        ViewModel?.ClosePropertyPanel();
+
     private void PreviewHost_SizeChanged(object sender, SizeChangedEventArgs e) => UpdatePreviewScale();
+
+    /// <summary>属性面板量到新高度（不同 Kind 的字段数量不同）：把尺寸回送给 VM，让它重算避让位置。</summary>
+    private void PropertyPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (ViewModel is { } viewModel)
+            viewModel.SetPropertyPanelSize(e.NewSize.Width, e.NewSize.Height);
+    }
 
     private void UpdatePreviewScale()
     {
@@ -114,15 +134,70 @@ public partial class LockScreenEditorView : UserControl
             return;
 
         viewModel.SetPreviewScale(Math.Min(width / viewModel.CanvasWidth, height / viewModel.CanvasHeight));
+
+        // 属性面板的避让算的是整个根视觉的尺寸（面板层和画布层一样大）
+        var hostWidth = Root.ActualWidth > 0 ? Root.ActualWidth : width;
+        var hostHeight = Root.ActualHeight > 0 ? Root.ActualHeight : height;
+        viewModel.SetHostSize(hostWidth, hostHeight);
     }
 
-    // ---------------- 拖拽 / 缩放 ----------------
+    /// <summary>
+    /// Esc 的第一处理人：属性面板开着就先关面板、框选进行中就取消框选，
+    /// 两者都没有才算「退出编辑器」（返回 false 由宿主窗口关窗）。
+    /// </summary>
+    public bool TryHandleEscape()
+    {
+        if (_marqueeing)
+        {
+            AbortMarquee();
+            return true;
+        }
+
+        if (ViewModel is { IsPropertyPanelOpen: true } viewModel)
+        {
+            viewModel.ClosePropertyPanel();
+            return true;
+        }
+
+        return false;
+    }
+
+    // ---------------- 左键：点选 / 框选 / 拖动 ----------------
 
     private void PreviewHost_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         // 画布之外（黑边）按下等同于点空白处
-        if (ViewModel is { } viewModel)
-            viewModel.SelectedItem = null;
+        if (ViewModel is not { } viewModel)
+            return;
+
+        e.Handled = true;
+        viewModel.ClosePropertyPanel();
+        viewModel.ClearSelection();
+    }
+
+    private void PreviewHost_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // 右键落在画布外的黑边上：只关面板，不动选中
+        e.Handled = true;
+        ViewModel?.ClosePropertyPanel();
+    }
+
+    private void DesignSurface_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (ViewModel is not { } viewModel)
+            return;
+
+        e.Handled = true;
+        var item = FindItem(e.OriginalSource as DependencyObject);
+        if (item is null)
+        {
+            viewModel.ClosePropertyPanel();
+            viewModel.ClearSelection();
+            return;
+        }
+
+        // 右键组件：在鼠标位置弹出属性面板；再右键同一个组件则收起
+        viewModel.TogglePropertyPanel(item, e.GetPosition(Root));
     }
 
     private void DesignSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -132,13 +207,29 @@ public partial class LockScreenEditorView : UserControl
 
         var source = e.OriginalSource as DependencyObject;
         var item = FindItem(source);
+        var additive = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+
         if (item is null)
         {
-            viewModel.SelectedItem = null;
+            // 空白处按下：关面板，然后开始框选（Ctrl 时是追加框选）
+            e.Handled = true;
+            viewModel.ClosePropertyPanel();
+            if (!additive)
+                viewModel.ClearSelection();
+
+            StartMarquee(e, additive);
             return;
         }
 
-        viewModel.SelectedItem = item;
+        if (e.ClickCount >= 2)
+        {
+            // 双击是属性面板的次要入口
+            e.Handled = true;
+            viewModel.OpenPropertyPanel(item, e.GetPosition(Root));
+            return;
+        }
+
+        viewModel.SelectForDrag(item, additive);
         e.Handled = true;
 
         var scale = viewModel.PreviewScale;
@@ -147,19 +238,36 @@ public partial class LockScreenEditorView : UserControl
 
         var position = e.GetPosition(DesignSurface);
         _dragItem = item;
-        _resizing = IsResizeHandle(source);
+        _resizing = IsResizeHandle(source) && viewModel.SelectionCount == 1;
         _dragOrigin = new Point(position.X / scale, position.Y / scale);
         _originX = item.X;
         _originY = item.Y;
         _originWidth = item.Width;
         _originHeight = item.Height;
+        viewModel.BeginGroupDrag();
         _dragging = true;
         DesignSurface.CaptureMouse();
     }
 
     private void DesignSurface_MouseMove(object sender, MouseEventArgs e)
     {
-        if (!_dragging || _dragItem is not { } item || ViewModel is not { } viewModel)
+        if (ViewModel is not { } viewModel)
+            return;
+
+        if (_marqueeing)
+        {
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                AbortMarquee();
+                return;
+            }
+
+            ShowMarquee(_marqueeStart, e.GetPosition(DesignSurface));
+            e.Handled = true;
+            return;
+        }
+
+        if (!_dragging || _dragItem is not { } item)
             return;
 
         if (e.LeftButton != MouseButtonState.Pressed)
@@ -178,23 +286,37 @@ public partial class LockScreenEditorView : UserControl
 
         if (_resizing)
         {
+            // 改尺寸只作用于主选中项（多选时手柄不参与缩放，拖动是整组平移）
             item.Width = Math.Max(MinDesignSize, Math.Round(_originWidth + deltaX));
             item.Height = Math.Max(MinDesignSize, Math.Round(_originHeight + deltaY));
-
-            // 宽高改动可能让贴边的坐标越界，模型 setter 里会再夹一次
         }
         else
         {
-            item.X = Math.Round(_originX + deltaX);
-            item.Y = Math.Round(_originY + deltaY);
+            // 整组平移：VM 按开始拖动时记下的坐标 + 增量回写
+            viewModel.DragSelectionBy(deltaX, deltaY);
         }
 
         e.Handled = true;
     }
 
-    private void DesignSurface_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => EndDrag();
+    private void DesignSurface_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_marqueeing)
+        {
+            FinishMarquee(e);
+            return;
+        }
 
-    private void DesignSurface_LostMouseCapture(object sender, MouseEventArgs e) => EndDrag(releaseCapture: false);
+        EndDrag();
+    }
+
+    private void DesignSurface_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_marqueeing)
+            AbortMarquee();
+
+        EndDrag(releaseCapture: false);
+    }
 
     private void EndDrag(bool releaseCapture = true)
     {
@@ -204,8 +326,69 @@ public partial class LockScreenEditorView : UserControl
         _dragging = false;
         _dragItem = null;
         _resizing = false;
+        ViewModel?.EndGroupDrag();
 
         if (releaseCapture && DesignSurface.IsMouseCaptured)
+            DesignSurface.ReleaseMouseCapture();
+    }
+
+    // ---------------- 框选 ----------------
+
+    private void StartMarquee(MouseButtonEventArgs e, bool additive)
+    {
+        _marqueeStart = e.GetPosition(DesignSurface);
+        _marqueeAdditive = additive;
+        _marqueeing = true;
+        ShowMarquee(_marqueeStart, _marqueeStart);
+        DesignSurface.CaptureMouse();
+    }
+
+    private void ShowMarquee(Point from, Point to)
+    {
+        var x = Math.Min(from.X, to.X);
+        var y = Math.Min(from.Y, to.Y);
+        var width = Math.Abs(from.X - to.X);
+        var height = Math.Abs(from.Y - to.Y);
+
+        Canvas.SetLeft(MarqueeBox, x);
+        Canvas.SetTop(MarqueeBox, y);
+        MarqueeBox.Width = width;
+        MarqueeBox.Height = height;
+        MarqueeBox.Visibility = width >= 1 || height >= 1 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void FinishMarquee(MouseButtonEventArgs e)
+    {
+        var end = e.GetPosition(DesignSurface);
+        var start = _marqueeStart;
+        var additive = _marqueeAdditive;
+        var scale = ViewModel?.PreviewScale ?? 0;
+
+        _marqueeing = false;
+        MarqueeBox.Visibility = Visibility.Collapsed;
+        if (DesignSurface.IsMouseCaptured)
+            DesignSurface.ReleaseMouseCapture();
+
+        if (scale <= 0)
+            return;
+
+        // 预览像素 → 设计坐标；太小的矩形当作一次点击，不改变选中
+        var width = Math.Abs(start.X - end.X);
+        var height = Math.Abs(start.Y - end.Y);
+        if (width < MarqueeThreshold && height < MarqueeThreshold)
+            return;
+
+        var x = Math.Min(start.X, end.X) / scale;
+        var y = Math.Min(start.Y, end.Y) / scale;
+        ViewModel?.SelectInRect(x, y, width / scale, height / scale, additive);
+    }
+
+    private void AbortMarquee()
+    {
+        _marqueeing = false;
+        MarqueeBox.Visibility = Visibility.Collapsed;
+
+        if (DesignSurface.IsMouseCaptured)
             DesignSurface.ReleaseMouseCapture();
     }
 

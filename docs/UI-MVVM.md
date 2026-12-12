@@ -15,7 +15,7 @@
 | `ViewModels/*.cs` | 每个窗口一个 ViewModel，绑定源 |
 | `Services/*.cs` | 摄像头预览抓帧、TPM 封装、首次运行标记、AppHost↔界面通道 |
 | `*.xaml.cs` | 只剩 `InitializeComponent` + `DataContext` 装配 + 窗口生命周期（`Loaded`/`Closed`/原生定位） |
-| `LockScreenEditorView.xaml` / `.xaml.cs` | 锁屏布局编辑器的**视图**：整屏画布 + 悬浮工具条 + 悬浮属性面板；code-behind 只放鼠标拖拽 / 缩放手势与「退出」事件，状态全在 `LockScreenEditorViewModel` |
+| `LockScreenEditorView.xaml` / `.xaml.cs` | 锁屏布局编辑器的**视图**：整屏画布 + 悬浮工具条 + **右键位置弹出**的属性面板；code-behind 只放点选 / Ctrl 多选 / 框选 / 拖拽 / 缩放手势与「退出」事件，状态全在 `LockScreenEditorViewModel` |
 | `LockScreenEditorWindow.xaml` / `.xaml.cs` | 编辑器**宿主**：无边框 + `WindowState=Maximized` 覆盖整屏，内容就是 `LockScreenEditorView`；只有 DataContext 装配、Esc / 按钮退出 |
 
 ## 2. ViewModel 一览
@@ -42,13 +42,31 @@
   所以拖拽 / 缩放改动始终写回设计坐标，保存时原样进 `settings.json`。
 - 每个 `ComponentItemViewModel` 直接包着一个 `LockScreenComponent`（`LockScreenComponentFactory.Clone` 出来的副本），
   属性面板双向绑定到它；预览文字由 Kind + `Format` + 当前时间现算（Clock / Date）。
-- 命令：`AddCommand`（按 `SelectedAddKind` 加一个默认组件到画布中心）、`DeleteCommand`、`ResetCommand`（恢复 `Default()`）、
-  `SaveCommand`（`SettingsViewModel` 注入：写 `_settings.LockScreen` + `SettingsStore.Save` + `ApplySettings`）。
+- **选中是多选集合**：`SelectedItems` / `SelectionCount` / `HasSingleSelection` / `HasMultipleSelection` / `SelectionSummary`。
+  普通左键单选，Ctrl+点击 追加 / 取消（`ToggleSelection`），空白处拖拽框选（`SelectInRect`，Ctrl 框选是追加）；
+  拖动时整组一起移动（`BeginGroupDrag` / `DragSelectionBy` / `EndGroupDrag`，按开始拖动时的坐标 + 设计坐标增量回写）。
+- **对齐**：`AlignCommand`（参数 `Left`/`Center`/`Right`/`Top`/`Middle`/`Bottom`）
+  与 `DistributeCommand`（`Horizontal`/`Vertical`，至少 3 个选中才可用）。
+  多选以选中组件的外接矩形为基准，单选相对于**画布**；分布是「两端不动、中间空档均分」。
+- **属性面板不再常驻**：右键组件在鼠标位置弹出（`OpenPropertyPanel` / `TogglePropertyPanel` / `ClosePropertyPanel`），
+  点画布空白处、Esc、再右键同一个组件都会关闭。`PlacePropertyPanel` 先试右下、放不下翻到左上、最后钳进窗口，
+  面板不会越过屏幕边缘；面板实际高度由视图 `SizeChanged` 回送（`SetPropertyPanelSize`），窗口尺寸由 `SetHostSize` 回送。
+  多选时面板切成「N 个组件」的紧凑视图（`MultiFontSizeText` / `MultiColor` / `MultiSelectedAlign` / `MultiVisible`），只改共有属性。
+  双击组件是打开面板的次要入口。
+- 命令：`AddCommand`（按 `SelectedAddKind` 加一个默认组件到画布中心）、`DeleteCommand`（删掉所有选中）、
+  `ResetCommand`（恢复 `Default()`）、`SaveCommand`（`SettingsViewModel` 注入：写 `_settings.LockScreen` +
+  `SettingsStore.Save` + `ApplySettings`）。
 - 拖拽/缩放：code-behind 用 `e.GetPosition(DesignSurface)` 得到预览像素，除以 `PreviewScale` 换回设计坐标，
-  手柄通过模板里的 `Tag="resize"` 命中；设置窗口「取消」不会改到内存里的 settings（编辑器持有副本）。
+  手柄通过模板里的 `Tag="resize"` 命中（只有单选时手柄参与缩放，多选时拖动就是整组平移）；
+  设置窗口「取消」不会改到内存里的 settings（编辑器持有副本）。
+- 提示卡片（`Kind=Hint`）：遮罩与画布预览共用 `Styles/Controls.xaml` 的 `HintCardPadding` / `HintCardRadius` /
+  `HintCardTitleGap` / `HintCardFootnoteGap` token（设计稿像素），编辑器里再靠 `LayoutTransform` 按预览比例整体缩放，
+  所以内边距 / 圆角 / 行距 / 字重和真实遮罩一致；三行文案来自 `LockScreenHintTexts`（`OverlayViewModel` 的默认值也取它），
+  **不使用括号补充说明**（原来是「（或 Ctrl+Alt+Del 后用系统密码解锁）」）。
 - 宿主：`LockScreenEditorWindow`（全屏、无标题栏）。画布层铺满整屏、深色底（`OverlayBg`，与真实遮罩一致），
   `PreviewScale` 按整屏可用空间算，画布始终是 3413:1440——1080p 上是 1918×809，屏幕正好 3413×1440 时是 1:1。
-  工具条浮在顶部、属性面板浮在右侧（`PanelScrim` 半透明卡片），都不占画布空间。
+  工具条浮在顶部（第二行是选中摘要 + 6 个对齐 + 2 个分布按钮），属性面板按右键位置浮动（`PanelScrim` 半透明卡片），都不占画布空间。
+  Esc 先问视图 `TryHandleEscape()`：面板开着就只关面板、框选进行中就只取消框选，都没有才关窗。
 - 生命周期：ViewModel 由 `SettingsViewModel` 长期持有，窗口每次打开都是新视图，关窗不丢未保存的改动；
   视图在 `Unloaded` 里退订 ViewModel 的 `PropertyChanged`，避免长命 VM 拖着已销毁的视图。
 
@@ -138,6 +156,8 @@ Type.GetTypeFromCLSID(CLSID_SystemDeviceEnum) → ICreateDevEnum
 - 语义色：`Bg` `Card` `Fg` `Muted` `Accent` `Line`（沿用）+ `AccentHover` `Danger` `Success` `Warning` `Border`（新增）
   + `PanelScrim`（`Card` 的 86% 不透明度，全屏编辑器里浮在画布上的卡片底）
 - token：`UiFont`、`FontSizeCaption/Small/Body/Subtitle/Title/Display`、`RadiusSm/Md/Lg/Pill`、`SpaceSm/Md/Lg`
+  + `HintCardPadding` / `HintCardRadius` / `HintCardTitleGap` / `HintCardFootnoteGap`（提示卡片排版，设计稿像素，
+  遮罩与编辑器画布预览共用同一组，见 `LockScreenHintTexts`）
 - 控件样式键：`PrimaryButton` / `SecondaryButton` / `GhostButton` / `DangerButton` / `LinkButton` / `FieldBox` /
   `CardBorder` / `SectionTitle` / `FieldLabel` / `HintText` / `PillTabItem`（+ 隐式 `TabControl`/TabItem`） /
   `ChromeCaptionButton` / `ChromeCaptionCloseButton`

@@ -245,7 +245,7 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                     <TextBlock Text="锁屏布局" Style="{StaticResource SectionTitle}"/>
                                     <TextBlock Style="{StaticResource HintText}"
-                                               Text="在覆盖整屏的编辑器里拖动 / 缩放锁屏上的每个组件，画布按 3413×1440 设计稿等比铺满，并保持和真实遮罩一样的深色背景。编辑器里点「保存」才会写入 settings.json。"/>
+                                               Text="在覆盖整屏的编辑器里拖动 / 缩放锁屏上的每个组件：右键组件弹出属性面板，Ctrl+点击 或空白处拖拽框选多选，工具条上可做六向对齐与等间距分布。画布按 3413×1440 设计稿等比铺满，并保持和真实遮罩一样的深色背景。编辑器里点「保存」才会写入 settings.json。"/>
                                 </StackPanel>
 
                                 <Button Grid.Column="1" VerticalAlignment="Center" Margin="18,0,0,0"
