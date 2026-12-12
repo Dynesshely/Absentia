@@ -84,11 +84,17 @@ public sealed class CameraPreviewService : ICameraPreviewService
             }
             else
             {
-                if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
+                // 与主检测保持一致：DSHOW 优先（可共享），失败回退 MSMF。
+                if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.DSHOW) || !_cap.IsOpened())
                 {
-                    LastError = "摄像头打开失败（可能被其它程序占用）";
-                    CleanupCapture();
-                    return false;
+                    _cap.Dispose();
+                    _cap = new VideoCapture();
+                    if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
+                    {
+                        LastError = "摄像头打开失败（可能被其它程序占用）";
+                        CleanupCapture();
+                        return false;
+                    }
                 }
 
                 _cap.Set(VideoCaptureProperties.FrameWidth, 1280);

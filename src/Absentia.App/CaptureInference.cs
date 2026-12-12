@@ -113,21 +113,33 @@ public sealed class CaptureInference : IDisposable
 
         try
         {
+            // 后端选择很重要：DirectShow 走 Windows Frame Server，支持多个进程同时读取；
+            // Media Foundation 是独占的，会让 Zoom / OBS / 浏览器读不到摄像头。
+            // 所以优先 DSHOW，打不开再回退 MSMF（少数只有 MF 驱动的设备）。
             _cap = new VideoCapture();
-            if (!_cap.Open(_cameraIndex, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
+            if (_cap.Open(_cameraIndex, VideoCaptureAPIs.DSHOW) && _cap.IsOpened())
+            {
+                Log.Info("摄像头已打开（DirectShow，可与其它程序共享）");
+            }
+            else
             {
                 _cap.Dispose();
-                _cap = null;
-                LastError = "摄像头打开失败（可能被其它程序占用）";
-                Log.Warn(LastError);
-                return false;
+                _cap = new VideoCapture();
+                if (!_cap.Open(_cameraIndex, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
+                {
+                    _cap.Dispose();
+                    _cap = null;
+                    LastError = "摄像头打开失败（可能被其它程序占用）";
+                    Log.Warn(LastError);
+                    return false;
+                }
+                Log.Info("摄像头已打开（Media Foundation 回退，此模式下会独占设备）");
             }
 
             _cap.Set(VideoCaptureProperties.FrameWidth, 1280);
             _cap.Set(VideoCaptureProperties.FrameHeight, 720);
             IsAvailable = true;
             LastError = null;
-            Log.Info("摄像头已打开");
             return true;
         }
         catch (Exception ex)
