@@ -42,6 +42,14 @@ public partial class LockScreenEditorView : UserControl
     private bool _marqueeAdditive;
     private Point _marqueeStart;
 
+    // ---- 属性面板里的「画面位置」白框拖动 ----
+    private bool _cropDragging;
+    private Point _cropDragStart;
+    private double _cropOriginOffsetX;
+    private double _cropOriginOffsetY;
+    private double _cropTravelX;
+    private double _cropTravelY;
+
     private LockScreenEditorViewModel? _subscribedViewModel;
 
     public LockScreenEditorView()
@@ -361,6 +369,71 @@ public partial class LockScreenEditorView : UserControl
 
         if (releaseCapture && DesignSurface.IsMouseCaptured)
             DesignSurface.ReleaseMouseCapture();
+    }
+
+    // ---------------- 画面位置：拖动白框 ----------------
+    // 白框的几何（尺寸 / 可移动范围）由 Core 的 VideoCropGeometry 算好并绑到 Border 上，
+    // 这里只做一件事：把鼠标位移 ÷ 可移动范围换算成 0~1 的 offset 增量。
+    // 用「按下时记下起点」的方式（与画布拖动组件同一套做法），避免逐帧累积误差。
+
+    private void VideoCropThumb_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (ViewModel?.SelectedItem is not { } item || !item.IsVideoCropEnabled)
+            return;
+
+        e.Handled = true;
+        _cropDragging = true;
+        _cropDragStart = e.GetPosition(VideoCropThumb);
+        _cropOriginOffsetX = item.BackgroundVideoOffsetX;
+        _cropOriginOffsetY = item.BackgroundVideoOffsetY;
+        _cropTravelX = item.CropTravelX;
+        _cropTravelY = item.CropTravelY;
+        VideoCropThumb.CaptureMouse();
+    }
+
+    private void VideoCropThumb_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_cropDragging || ViewModel?.SelectedItem is not { } item)
+            return;
+
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndCropDrag();
+            return;
+        }
+
+        var position = e.GetPosition(VideoCropThumb);
+
+        // 可移动范围为 0 的方向（画面没有溢出）不参与拖动：位移除以 0 会得到无穷大
+        if (_cropTravelX > 0.5)
+            item.BackgroundVideoOffsetX = _cropOriginOffsetX + (position.X - _cropDragStart.X) / _cropTravelX;
+
+        if (_cropTravelY > 0.5)
+            item.BackgroundVideoOffsetY = _cropOriginOffsetY + (position.Y - _cropDragStart.Y) / _cropTravelY;
+
+        e.Handled = true;
+    }
+
+    private void VideoCropThumb_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_cropDragging)
+            return;
+
+        e.Handled = true;
+        EndCropDrag();
+    }
+
+    private void VideoCropThumb_LostMouseCapture(object sender, MouseEventArgs e) => EndCropDrag(releaseCapture: false);
+
+    private void EndCropDrag(bool releaseCapture = true)
+    {
+        if (!_cropDragging)
+            return;
+
+        _cropDragging = false;
+
+        if (releaseCapture && VideoCropThumb.IsMouseCaptured)
+            VideoCropThumb.ReleaseMouseCapture();
     }
 
     // ---------------- 框选 ----------------

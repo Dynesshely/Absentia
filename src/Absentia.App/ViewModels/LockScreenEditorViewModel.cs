@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -86,8 +87,8 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private ImageSource? _canvasBackgroundFrame;
     private ImageSource? _canvasBackgroundVideoPreview;
     private string _canvasVideoStretch = LockScreenBackground.DefaultVideoStretch;
-    private string _canvasVideoAlignX = VideoAlignment.DefaultX;
-    private string _canvasVideoAlignY = VideoAlignment.DefaultY;
+    private double _canvasVideoOffsetX = VideoOffset.Default;
+    private double _canvasVideoOffsetY = VideoOffset.Default;
     private double _canvasBackgroundOpacity = 1.0;
     private double _canvasBackgroundBlur;
     private bool _canvasShowColor;
@@ -96,11 +97,17 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private bool _canvasShowVideoPreview;
     private bool _canvasShowTransparent;
 
-    // 视频壁纸的「真实画面」矩形：视频宽高从 mp4 头里读，矩形按填充方式算（见 VideoPreviewLayout）
+    // 视频壁纸的「真实画面」矩形：视频宽高从 mp4 头里读，矩形按填充方式 + offset 算（见 VideoPlacement）
     private int _canvasVideoWidth;
     private int _canvasVideoHeight;
-    private double _canvasVideoPreviewWidth;
-    private double _canvasVideoPreviewHeight;
+    private double _canvasVideoRectX;
+    private double _canvasVideoRectY;
+    private double _canvasVideoRectWidth;
+    private double _canvasVideoRectHeight;
+
+    /// <summary>上一次读 mp4 头用的「路径 + 修改时间」：拖白框会高频重算，同一文件不该反复读盘。</summary>
+    private string? _canvasVideoSizeKey;
+
     private bool _canvasWallpaperAttached;
 
     /// <param name="layout">要编辑的布局（会被复制，不会改到传进来的实例）。</param>
@@ -720,38 +727,67 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 画布上视频画面的横向位置（WPF <c>HorizontalAlignment</c> 的名字）。
-    /// 与真实遮罩同源：<see cref="VideoAlignment.EffectiveX"/> 只在 UniformToFill 下用用户选的位置，
-    /// 其它填充方式居中，所以编辑器里看到的裁切方向与锁屏一致。
+    /// 画布上视频画面的横向位置，0~1（与锁屏遮罩同一个字段、同一套语义）。
+    /// 与真实遮罩同源：只有 UniformToFill 下 <see cref="VideoPlacement"/> 才按 offset 挪画面，
+    /// 其它填充方式一律居中，所以编辑器里看到的裁切位置与锁屏一致。
     /// </summary>
-    public string CanvasVideoAlignX
+    public double CanvasVideoOffsetX
     {
-        get => _canvasVideoAlignX;
-        private set => SetProperty(ref _canvasVideoAlignX, value);
+        get => _canvasVideoOffsetX;
+        private set
+        {
+            if (!SetProperty(ref _canvasVideoOffsetX, value))
+                return;
+
+            RefreshCanvasVideoBounds();
+        }
     }
 
-    /// <summary>画布上视频画面的纵向位置，规则同 <see cref="CanvasVideoAlignX"/>。</summary>
-    public string CanvasVideoAlignY
+    /// <summary>画布上视频画面的纵向位置，规则同 <see cref="CanvasVideoOffsetX"/>。</summary>
+    public double CanvasVideoOffsetY
     {
-        get => _canvasVideoAlignY;
-        private set => SetProperty(ref _canvasVideoAlignY, value);
+        get => _canvasVideoOffsetY;
+        private set
+        {
+            if (!SetProperty(ref _canvasVideoOffsetY, value))
+                return;
+
+            RefreshCanvasVideoBounds();
+        }
+    }
+
+    /// <summary>
+    /// 画布上「视频画面」矩形左上角的 X（预览像素）。由 <see cref="VideoPlacement"/> 按视频真实宽高比、
+    /// 填充方式与 offset 算出，XAML 用 Canvas.Left 摆 preview 图 —— 超出画布的部分由画布裁掉。
+    /// </summary>
+    public double CanvasVideoRectX
+    {
+        get => _canvasVideoRectX;
+        private set => SetProperty(ref _canvasVideoRectX, value);
+    }
+
+    /// <summary>画布上「视频画面」矩形左上角的 Y（预览像素），与 <see cref="CanvasVideoRectX"/> 同源。</summary>
+    public double CanvasVideoRectY
+    {
+        get => _canvasVideoRectY;
+        private set => SetProperty(ref _canvasVideoRectY, value);
     }
 
     /// <summary>
     /// 画布上「视频画面」矩形的宽（预览像素）。按视频真实宽高比 × 填充方式算出来，
     /// 由 XAML 绑到包住 preview 图的那层 Grid 上；读不到视频尺寸时 = 画布宽（退回按画布比例铺满）。
     /// </summary>
-    public double CanvasVideoPreviewWidth
+    public double CanvasVideoRectWidth
     {
-        get => _canvasVideoPreviewWidth;
-        private set => SetProperty(ref _canvasVideoPreviewWidth, value);
+        get => _canvasVideoRectWidth;
+        private set => SetProperty(ref _canvasVideoRectWidth, value);
     }
 
-    /// <summary>画布上「视频画面」矩形的高（预览像素），与 <see cref="CanvasVideoPreviewWidth"/> 同源。</summary>
-    public double CanvasVideoPreviewHeight
+    /// <summary>画布上「视频画面」矩形的高（预览像素），与 <see cref="CanvasVideoRectWidth"/> 同源。</summary>
+    public double CanvasVideoRectHeight
     {
-        get => _canvasVideoPreviewHeight;
-        private set => SetProperty(ref _canvasVideoPreviewHeight, value);
+        get => _canvasVideoRectHeight;
+        private set => SetProperty(ref _canvasVideoRectHeight, value);
     }
 
     public double CanvasBackgroundOpacity
@@ -805,11 +841,19 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         var active = LockScreenBackground.Find(layout);
         var mode = active?.BackgroundMode ?? BackgroundMode.None;
 
+        // 非视频模式：清掉缓存的视频尺寸，属性面板的白框随之置灰
+        if (mode != BackgroundMode.WallpaperEngineVideo)
+            UpdateCanvasVideoSize(null);
+
         CanvasBackgroundOpacity = LockScreenBackground.ClampOpacity(active?.BackgroundOpacity ?? 1.0);
         CanvasBackgroundBlur = LockScreenBackground.ClampBlur(active?.BackgroundBlur ?? 0.0);
         CanvasVideoStretch = LockScreenBackground.NormalizeVideoStretch(active?.BackgroundVideoStretch);
-        CanvasVideoAlignX = VideoAlignment.EffectiveX(active?.BackgroundVideoAlignX, CanvasVideoStretch);
-        CanvasVideoAlignY = VideoAlignment.EffectiveY(active?.BackgroundVideoAlignY, CanvasVideoStretch);
+
+        // 老配置只有 align、没有 offset 时，模型 getter 已经换算好了（Left=0 / Center=0.5 / Right=1）；
+        // 不按填充方式把 offset 压回 0.5 —— VideoPlacement 自己在非 UniformToFill 下忽略它，
+        // 这样用户切到「完整显示」再切回来，拖好的位置还在。
+        CanvasVideoOffsetX = VideoOffset.Clamp(active?.BackgroundVideoOffsetX ?? VideoOffset.Default);
+        CanvasVideoOffsetY = VideoOffset.Clamp(active?.BackgroundVideoOffsetY ?? VideoOffset.Default);
 
         var color = BackgroundVisuals.SolidBrush(active?.BackgroundColor);
         CanvasBackgroundBrush = color;
@@ -848,6 +892,10 @@ public sealed class LockScreenEditorViewModel : ObservableObject
                 break;
 
             case BackgroundMode.WallpaperEngineVideo:
+                // 视频真实宽高（mp4 的 tkhd）：属性面板的白框要靠它算可见比例。
+                // 放在 preview 图之前读 —— 没有 preview.jpg 的视频也要能拖白框（画布没有缩略图可看而已）。
+                UpdateCanvasVideoSize(active);
+
                 var videoPreview = BackgroundVisuals.LoadImage(LockScreenBackground.ResolveVideoPreviewPath(active));
                 if (videoPreview is null)
                 {
@@ -857,18 +905,6 @@ public sealed class LockScreenEditorViewModel : ObservableObject
                 }
                 else
                 {
-                    // 视频真实宽高（mp4 的 tkhd）；读不到就是 0，RefreshCanvasVideoBounds 会退回画布比例
-                    if (Mp4VideoSize.TryRead(LockScreenBackground.ResolveVideoPath(active), out var videoWidth, out var videoHeight))
-                    {
-                        _canvasVideoWidth = videoWidth;
-                        _canvasVideoHeight = videoHeight;
-                    }
-                    else
-                    {
-                        _canvasVideoWidth = 0;
-                        _canvasVideoHeight = 0;
-                    }
-
                     CanvasBackgroundVideoPreview = videoPreview;
                     CanvasShowVideoPreview = true;
                     RefreshCanvasVideoBounds();
@@ -899,16 +935,62 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     /// </summary>
     private void RefreshCanvasVideoBounds()
     {
-        var bounds = VideoPreviewLayout.Compute(
+        // 与锁屏遮罩共用同一个公式：宽度 / 高度按填充方式算，位置在 UniformToFill 下由 offset 决定
+        var rect = VideoPlacement.Compute(
             PreviewCanvasWidth,
             PreviewCanvasHeight,
             _canvasVideoWidth,
             _canvasVideoHeight,
             _canvasVideoStretch,
+            _canvasVideoOffsetX,
+            _canvasVideoOffsetY,
             _previewScale);
 
-        CanvasVideoPreviewWidth = Math.Round(bounds.Width, 2);
-        CanvasVideoPreviewHeight = Math.Round(bounds.Height, 2);
+        CanvasVideoRectX = Math.Round(rect.X, 2);
+        CanvasVideoRectY = Math.Round(rect.Y, 2);
+        CanvasVideoRectWidth = Math.Round(rect.Width, 2);
+        CanvasVideoRectHeight = Math.Round(rect.Height, 2);
+    }
+
+    /// <summary>
+    /// 读视频真实宽高（mp4 的 tkhd）并推给背景组件 —— 属性面板白框的尺寸 / 可移动范围全靠它。
+    /// 用「路径 + 修改时间」做 key：拖白框会高频重算画布背景，同一文件不该反复读盘。
+    /// </summary>
+    private void UpdateCanvasVideoSize(LockScreenComponent? component)
+    {
+        var videoPath = LockScreenBackground.ResolveVideoPath(component);
+        string? key = null;
+
+        if (videoPath is not null)
+        {
+            try
+            {
+                key = videoPath + "|" + File.GetLastWriteTimeUtc(videoPath).Ticks;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                key = videoPath;
+            }
+        }
+
+        if (string.Equals(key, _canvasVideoSizeKey, StringComparison.Ordinal))
+            return;
+
+        _canvasVideoSizeKey = key;
+
+        if (videoPath is not null && Mp4VideoSize.TryRead(videoPath, out var width, out var height))
+        {
+            _canvasVideoWidth = width;
+            _canvasVideoHeight = height;
+        }
+        else
+        {
+            _canvasVideoWidth = 0;
+            _canvasVideoHeight = 0;
+        }
+
+        Components.FirstOrDefault(item => item.IsBackground)?.SetVideoPixelSize(_canvasVideoWidth, _canvasVideoHeight);
+        RefreshCanvasVideoBounds();
     }
 
     private void AttachCanvasWallpaper()

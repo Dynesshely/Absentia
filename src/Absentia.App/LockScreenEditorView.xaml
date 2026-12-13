@@ -22,8 +22,7 @@
         <mvvm:TextAlignConverter x:Key="TextAlign"/>
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
-        <mvvm:VideoAlignXConverter x:Key="VideoAlignX"/>
-        <mvvm:VideoAlignYConverter x:Key="VideoAlignY"/>
+        <mvvm:CropMaskGeometryConverter x:Key="CropMask"/>
 
         <!-- transparent 模式在画布上的表示：棋盘格 = 这一层什么都不画，透出下面的画面 -->
         <DrawingBrush x:Key="TransparentChecker" TileMode="Tile" Stretch="None"
@@ -235,22 +234,24 @@
                                 （preview.gif / preview.jpg 是正方形缩略图，直接 UniformToFill 到
                                 3413×1440 会得到一个方形的裁切结果，看起来就是「比例错了」）。
 
-                                这里的做法：外层 Grid 的宽高由 VM 按「视频真实宽高比（mp4 tkhd）×
-                                填充方式」算好（VideoPreviewLayout），居中摆放、超出画布的部分由
-                                CanvasBackground 的 ClipToBounds 裁掉；preview 图只作为「画面内容」
-                                在这块正确比例的矩形里 UniformToFill 铺满。
-                                于是 UniformToFill / Uniform / Fill / None 与真实视频在锁屏上的
-                                表现一致，读不到视频尺寸时退回按画布比例铺满。
+                                这里的做法：用 Canvas 承载一块「按视频真实宽高比（mp4 tkhd）× 填充方式」
+                                算出来的矩形（VideoPlacement，与遮罩窗口同一个公式），用 Canvas.Left/Top
+                                摆到 offset 指定的位置，超出画布的部分由 Canvas 的 ClipToBounds 裁掉；
+                                preview 图只作为「画面内容」在这块正确比例的矩形里 UniformToFill 铺满。
+                                于是 UniformToFill（含连续 offset）/ Uniform / Fill / None 与真实视频
+                                在锁屏上的表现一致，读不到视频尺寸时退回按画布比例铺满。
                             -->
-                            <Grid Width="{Binding CanvasVideoPreviewWidth}"
-                                  Height="{Binding CanvasVideoPreviewHeight}"
-                                  HorizontalAlignment="{Binding CanvasVideoAlignX, Converter={StaticResource VideoAlignX}}"
-                                  VerticalAlignment="{Binding CanvasVideoAlignY, Converter={StaticResource VideoAlignY}}"
-                                  ClipToBounds="True"
-                                  Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}">
-                                <Image Source="{Binding CanvasBackgroundVideoPreview}" Stretch="UniformToFill"
-                                       RenderOptions.BitmapScalingMode="HighQuality"/>
-                            </Grid>
+                            <Canvas ClipToBounds="True"
+                                    Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}">
+                                <Grid Width="{Binding CanvasVideoRectWidth}"
+                                      Height="{Binding CanvasVideoRectHeight}"
+                                      Canvas.Left="{Binding CanvasVideoRectX}"
+                                      Canvas.Top="{Binding CanvasVideoRectY}"
+                                      ClipToBounds="True">
+                                    <Image Source="{Binding CanvasBackgroundVideoPreview}" Stretch="UniformToFill"
+                                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                                </Grid>
+                            </Canvas>
                         </Grid>
                     </Grid>
 
@@ -579,51 +580,80 @@
                                                    Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布上的预览按视频真实宽高比展示同一套规则（WE 的 preview 图是正方形缩略图，只当作画面内容铺进正确比例的矩形里）。"/>
 
                                         <!--
-                                            画面位置（九宫格）：比例不符的视频在 UniformToFill 下会被裁掉一条边，
-                                            这里选保留画面的哪一块。只在 UniformToFill 下可点 —— 其它填充方式不会裁切
-                                            （Uniform 完整显示 / Fill 拉伸 / None 原始），所以整组置灰并由下面的
-                                            提示说明原因（IsVideoAlignmentEnabled / VideoAlignmentHint）。
-                                            九宫格的数据来自 Core 的 VideoAlignment.Presets（选中态由 VM 同步），
-                                            画布预览与真实遮罩的 MediaElement 都按这两个字段摆位。
+                                            画面位置：缩略图 + 可拖动白框。
+                                            白框 = 当前可见区域：尺寸由「视频比例 vs 画布比例」决定（16:9 视频放进
+                                            2.37:1 画布 → 宽占满、高占 75%），拖动只改位置（offsetX/offsetY 0~1），
+                                            画面比例不变。几何全在 Core 的 VideoCropGeometry 里算（Crop* 属性），
+                                            鼠标拖动由视图 code-behind 翻译成 offset 增量。
+                                            只在 UniformToFill 且知道视频真实宽高时可拖，其余情况置灰并说明原因
+                                            （IsVideoCropEnabled / VideoCropHint）。
                                         -->
-                                        <TextBlock Text="画面位置" Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
-                                        <StackPanel IsEnabled="{Binding SelectedItem.IsVideoAlignmentEnabled}">
-                                            <ItemsControl ItemsSource="{Binding SelectedItem.VideoAlignmentOptions}"
-                                                          HorizontalAlignment="Left">
-                                                <ItemsControl.ItemsPanel>
-                                                    <ItemsPanelTemplate>
-                                                        <UniformGrid Columns="3"/>
-                                                    </ItemsPanelTemplate>
-                                                </ItemsControl.ItemsPanel>
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Button Content="{Binding Label}"
-                                                                Width="46" Height="28" Margin="0,0,4,4" Padding="0"
-                                                                FontSize="{StaticResource FontSizeCaption}"
-                                                                ToolTip="{Binding ToolTip}"
-                                                                Command="{Binding Command}"
-                                                                CommandParameter="{Binding Parameter}">
-                                                            <Button.Style>
-                                                                <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                                                            <Setter Property="Background" Value="#335AA0FF"/>
-                                                                            <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
-                                                                            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </Button.Style>
-                                                        </Button>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
+                                        <TextBlock Text="画面位置（拖动白框选择可见区域）"
+                                                   Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
+                                        <Grid x:Name="VideoCropThumb"
+                                              Width="{Binding SelectedItem.CropThumbnailWidth}"
+                                              Height="{Binding SelectedItem.CropThumbnailHeight}"
+                                              HorizontalAlignment="Left"
+                                              Background="{StaticResource SurfaceAlt}"
+                                              ClipToBounds="True"
+                                              Opacity="{Binding SelectedItem.VideoCropOpacity}"
+                                              IsEnabled="{Binding SelectedItem.IsVideoCropEnabled}"
+                                              Cursor="SizeAll"
+                                              ToolTip="白框就是锁屏上真正看得见的那一块：按住拖动即可改变位置（画面比例不变）"
+                                              MouseLeftButtonDown="VideoCropThumb_MouseLeftButtonDown"
+                                              MouseMove="VideoCropThumb_MouseMove"
+                                              MouseLeftButtonUp="VideoCropThumb_MouseLeftButtonUp"
+                                              LostMouseCapture="VideoCropThumb_LostMouseCapture">
+                                            <!--
+                                                完整视频画面。用 Uniform（不是 UniformToFill）：
+                                                缩略图高度一般就等于视频比例，两者结果一样；而竖屏视频的缩略图被夹到
+                                                96~240 时，Uniform 会把整幅画面缩进盒子里（两侧留边），
+                                                与 Core 的 VideoCropGeometry 的 contain 假定一致，白框才不会对不上画面。
+                                            -->
+                                            <Image Source="{Binding CanvasBackgroundVideoPreview}"
+                                                   Stretch="Uniform"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   IsHitTestVisible="False"/>
+
+                                            <Canvas>
+                                                <!-- 白框外面压暗，白框里面保持原样 -->
+                                                <Path Fill="#99000000" IsHitTestVisible="False">
+                                                    <Path.Data>
+                                                        <MultiBinding Converter="{StaticResource CropMask}">
+                                                            <Binding Path="SelectedItem.CropThumbnailWidth"/>
+                                                            <Binding Path="SelectedItem.CropThumbnailHeight"/>
+                                                            <Binding Path="SelectedItem.CropFrameX"/>
+                                                            <Binding Path="SelectedItem.CropFrameY"/>
+                                                            <Binding Path="SelectedItem.CropFrameWidth"/>
+                                                            <Binding Path="SelectedItem.CropFrameHeight"/>
+                                                        </MultiBinding>
+                                                    </Path.Data>
+                                                </Path>
+
+                                                <!-- 白框：尺寸固定，只移动位置 -->
+                                                <Border Width="{Binding SelectedItem.CropFrameWidth}"
+                                                        Height="{Binding SelectedItem.CropFrameHeight}"
+                                                        Canvas.Left="{Binding SelectedItem.CropFrameX}"
+                                                        Canvas.Top="{Binding SelectedItem.CropFrameY}"
+                                                        BorderBrush="White" BorderThickness="2"
+                                                        Background="Transparent"
+                                                        IsHitTestVisible="False"/>
+                                            </Canvas>
+
+                                            <!-- 外框描边：不属于缩略图坐标系，所以单独盖一层，避免盒子的内边距影响白框几何 -->
+                                            <Border BorderBrush="{StaticResource Border}" BorderThickness="1"
+                                                    CornerRadius="{StaticResource RadiusSm}"
+                                                    IsHitTestVisible="False"/>
+                                        </Grid>
+
+                                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                            <TextBlock Style="{StaticResource HintText}"
+                                                       Text="{Binding SelectedItem.VideoOffsetYText}"/>
+                                            <TextBlock Style="{StaticResource HintText}" Margin="12,0,0,0"
+                                                       Text="{Binding SelectedItem.VideoOffsetXText}"/>
                                         </StackPanel>
-                                        <TextBlock Style="{StaticResource HintText}" Margin="0,2,0,0"
-                                                   Text="{Binding SelectedItem.VideoAlignmentLabel, StringFormat=当前：{0}}"
-                                                   Visibility="{Binding SelectedItem.IsVideoAlignmentEnabled, Converter={StaticResource BoolToVis}}"/>
                                         <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                                   Text="{Binding SelectedItem.VideoAlignmentHint}"/>
+                                                   Text="{Binding SelectedItem.VideoCropHint}"/>
 
                                         <Border Margin="0,10,0,0" Padding="10" CornerRadius="8"
                                                 Background="{StaticResource SurfaceAlt}"

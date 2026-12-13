@@ -28,46 +28,6 @@ public sealed record BackgroundModeOption(BackgroundMode Mode, string Label);
 public sealed record VideoStretchOption(string Value, string Label);
 
 /// <summary>
-/// 属性面板「画面位置」九宫格里的一枚按钮：一组对齐组合 + 选中态。
-/// 九宫格由 XAML 的 3 列 UniformGrid 铺开，所以这里只提供标签、命令参数与是否选中。
-/// </summary>
-public sealed class VideoAlignmentOptionViewModel : ObservableObject
-{
-    private bool _isSelected;
-
-    public VideoAlignmentOptionViewModel(VideoAlignmentPreset preset, RelayCommand<string> command)
-    {
-        Preset = preset ?? throw new ArgumentNullException(nameof(preset));
-        Command = command ?? throw new ArgumentNullException(nameof(command));
-    }
-
-    /// <summary>Core 里的那一条（横向 / 纵向规范值 + 中文标签）。</summary>
-    public VideoAlignmentPreset Preset { get; }
-
-    /// <summary>点它要执行的命令（由 <see cref="ComponentItemViewModel"/> 提供）。</summary>
-    public RelayCommand<string> Command { get; }
-
-    public string X => Preset.X;
-
-    public string Y => Preset.Y;
-
-    public string Label => Preset.Label;
-
-    /// <summary>悬停说明（含英文规范值，方便对照 settings.json）。</summary>
-    public string ToolTip => $"{Preset.Label}（{Preset.X} / {Preset.Y}）";
-
-    /// <summary>命令参数，形如 <c>Left,Top</c>（Core 里两个规范值）。</summary>
-    public string Parameter => Preset.X + "," + Preset.Y;
-
-    /// <summary>这一格是不是当前选中的组合（九宫格高亮用它）。</summary>
-    public bool IsSelected
-    {
-        get => _isSelected;
-        internal set => SetProperty(ref _isSelected, value);
-    }
-}
-
-/// <summary>
 /// 画布上的一个组件：包装 Core 的 <see cref="LockScreenComponent"/>，负责三件事：
 /// <list type="number">
 /// <item>把编辑结果直接写回模型对象（模型仍是渲染层唯一的数据源）；</item>
@@ -171,7 +131,10 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     private readonly LockScreenComponent _component;
     private readonly List<FontOption> _fontOptions;
-    private readonly List<VideoAlignmentOptionViewModel> _videoAlignmentOptions;
+
+    /// <summary>视频真实像素宽高（从 mp4 tkhd 读，0 = 未知）；属性面板的白框靠它算可见比例。</summary>
+    private int _videoPixelWidth;
+    private int _videoPixelHeight;
 
     private double _scale;
     private double _canvasWidth;
@@ -225,11 +188,6 @@ public sealed class ComponentItemViewModel : ObservableObject
 
         BrowseBackgroundImageCommand = new RelayCommand(BrowseBackgroundImage);
         PickWallpaperEngineVideoCommand = new RelayCommand(PickWallpaperEngineVideo);
-        SetVideoAlignmentCommand = new RelayCommand<string>(ApplyVideoAlignment);
-        _videoAlignmentOptions = VideoAlignment.Presets
-            .Select(preset => new VideoAlignmentOptionViewModel(preset, SetVideoAlignmentCommand))
-            .ToList();
-        SyncVideoAlignmentSelection();
     }
 
     /// <summary>模型字段被改动（拖拽 / 属性面板 / 命令）时触发，编辑器用它标记「有未保存修改」。</summary>
@@ -247,9 +205,6 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     /// <summary>「选择壁纸…」：打开 Wallpaper Engine 视频壁纸选择器，把视频路径填进 BackgroundWeVideoPath。</summary>
     public RelayCommand PickWallpaperEngineVideoCommand { get; }
-
-    /// <summary>九宫格命令：参数形如 <c>Left,Top</c>，同时写横向与纵向两个字段。</summary>
-    public RelayCommand<string> SetVideoAlignmentCommand { get; }
 
     // ---------------- 只读 / 分类 ----------------
 
@@ -638,67 +593,139 @@ public sealed class ComponentItemViewModel : ObservableObject
         }
     }
 
-    // ---- 画面位置（九宫格）--------------------------------------------------
-    // 只在 UniformToFill 下有意义：画面被等比放大到铺满画布，多出来的那条边会被裁掉，
-    // 用户在这里选保留哪一块。其它填充方式的九宫格置灰（见 IsVideoAlignmentEnabled）。
-
-    /// <summary>九宫格的九枚按钮（顺序与 Core 的 <see cref="VideoAlignment.Presets"/> 一致）。</summary>
-    public IReadOnlyList<VideoAlignmentOptionViewModel> VideoAlignmentOptions => _videoAlignmentOptions;
+    // ---- 画面位置：缩略图 + 可拖动白框 -------------------------------------
+    // 语义（与锁屏遮罩完全一致）：offset 是「可见窗口在溢出画面中的相对位置」，0~1。
+    // 纵向：0 = 露出画面顶部（裁掉底部）、1 = 露出底部、0.5 居中；横向同理。
+    // 白框 = 当前可见区域，尺寸固定（UniformToFill 不改变比例，只是裁掉一部分），只移动位置。
+    // 只有 UniformToFill 有溢出，其它填充方式没有可拖动空间（见 IsVideoCropAvailable）。
 
     /// <summary>
-    /// 横向「画面位置」：Left / Center / Right。读写都按 Core 的规则收敛（别名 / 大小写 / 数字都认），
-    /// 认不出退回 Center，所以九宫格永远能高亮到一个格子。
+    /// 缩略图宽度（属性面板里的像素），固定值；高度按视频比例算（见 <see cref="CropThumbnailHeight"/>）。
+    /// 必须是**属性**而不是 const：XAML 绑定只能绑属性 / 字段，绑不到 const（常量是静态的，WPF 会静默失败）。
     /// </summary>
-    public string BackgroundVideoAlignX
+    public double CropThumbnailWidth => 288;
+
+    /// <summary>缩略图高度下限 / 上限：竖屏视频的缩略图不能高到把属性面板撑爆，也不能矮到看不清。</summary>
+    private const double CropThumbnailMinHeight = 96;
+    private const double CropThumbnailMaxHeight = 240;
+
+    /// <summary>
+    /// 缩略图高度：按视频真实宽高比算（16:9 → 162），夹在 96~240 之间；
+    /// 尺寸未知（webm / mkv）时用 16:9 占位。缩略图里画的是**完整视频画面**，
+    /// 白框只是它上面的一枚装饰框，所以缩略图比例不必严格等于视频比例（几何计算用的是 contain）。
+    /// </summary>
+    public double CropThumbnailHeight
     {
-        get => _component.BackgroundVideoAlignX;
-        set
+        get
         {
-            var next = VideoAlignment.NormalizeX(value);
-            if (string.Equals(_component.BackgroundVideoAlignX, next, StringComparison.Ordinal))
-                return;
+            if (_videoPixelWidth <= 0 || _videoPixelHeight <= 0)
+                return Math.Round(CropThumbnailWidth * 9 / 16, 2);
 
-            _component.BackgroundVideoAlignX = next;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(VideoAlignmentLabel));
-            SyncVideoAlignmentSelection();
-            MarkChanged();
-        }
-    }
-
-    /// <summary>纵向「画面位置」：Top / Center / Bottom。规则与 <see cref="BackgroundVideoAlignX"/> 相同。</summary>
-    public string BackgroundVideoAlignY
-    {
-        get => _component.BackgroundVideoAlignY;
-        set
-        {
-            var next = VideoAlignment.NormalizeY(value);
-            if (string.Equals(_component.BackgroundVideoAlignY, next, StringComparison.Ordinal))
-                return;
-
-            _component.BackgroundVideoAlignY = next;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(VideoAlignmentLabel));
-            SyncVideoAlignmentSelection();
-            MarkChanged();
+            var height = CropThumbnailWidth * _videoPixelHeight / _videoPixelWidth;
+            return Math.Round(Math.Clamp(height, CropThumbnailMinHeight, CropThumbnailMaxHeight), 2);
         }
     }
 
     /// <summary>
-    /// 九宫格是否可点：只有「铺满并裁切」（UniformToFill）会真的裁掉画面的一部分。
-    /// Uniform 完整显示、Fill 拉伸、None 原始尺寸，这三种下位置字段不参与渲染（见
-    /// <see cref="VideoAlignment.EffectiveX"/>），所以置灰并给出提示。
+    /// 横向「画面位置」0~1（0 = 画面左边缘贴容器左边，1 = 右边缘贴右边，0.5 居中）。
+    /// 读写都过 Core 的 <see cref="VideoOffset.Clamp"/>，白框拖到画布外也不会写出越界值。
     /// </summary>
-    public bool IsVideoAlignmentEnabled => VideoAlignment.IsCropOnly(_component.BackgroundVideoStretch);
+    public double BackgroundVideoOffsetX
+    {
+        get => VideoOffset.Clamp(_component.BackgroundVideoOffsetX);
+        set
+        {
+            var next = VideoOffset.Clamp(Math.Round(value, 4));
+            if (Math.Abs(_component.BackgroundVideoOffsetX - next) < 0.000001)
+                return;
 
-    /// <summary>当前选中组合的中文标签（「左上」/「居中」/…），属性面板做一句摘要。</summary>
-    public string VideoAlignmentLabel =>
-        VideoAlignment.LabelFor(_component.BackgroundVideoAlignX, _component.BackgroundVideoAlignY);
+            _component.BackgroundVideoOffsetX = next;
+            OnPropertyChanged();
+            NotifyVideoCropChanged();
+            MarkChanged();
+        }
+    }
 
-    /// <summary>九宫格下面的提示：可用时说明语义，置灰时说明为什么。</summary>
-    public string VideoAlignmentHint => IsVideoAlignmentEnabled
-        ? "只有「铺满并裁切」会裁掉画面的一部分：九宫格选保留哪一块，其余被裁；视频比例与画布一致时选哪个都一样。"
-        : $"画面位置只在「铺满并裁切」下起作用。当前是「{VideoStretchLabel}」，画面不会被裁掉，所以九宫格已置灰。";
+    /// <summary>纵向「画面位置」0~1（0 = 露出画面顶部，1 = 露出底部，0.5 居中）。</summary>
+    public double BackgroundVideoOffsetY
+    {
+        get => VideoOffset.Clamp(_component.BackgroundVideoOffsetY);
+        set
+        {
+            var next = VideoOffset.Clamp(Math.Round(value, 4));
+            if (Math.Abs(_component.BackgroundVideoOffsetY - next) < 0.000001)
+                return;
+
+            _component.BackgroundVideoOffsetY = next;
+            OnPropertyChanged();
+            NotifyVideoCropChanged();
+            MarkChanged();
+        }
+    }
+
+    /// <summary>当前填充方式下画面到底会不会溢出：只有「铺满并裁切」会裁，才有可拖动的余量。</summary>
+    public bool IsVideoCropAvailable => VideoAlignment.IsCropOnly(_component.BackgroundVideoStretch);
+
+    /// <summary>
+    /// 白框能不能拖：既要填充方式会裁切，又得知道视频真实宽高（否则算不出可见比例）。
+    /// webm / mkv 读不到尺寸时置灰 —— 锁屏上仍然按居中铺满（等于改动前的行为）。
+    /// </summary>
+    public bool IsVideoCropEnabled => IsVideoCropAvailable && _videoPixelWidth > 0 && _videoPixelHeight > 0;
+
+    /// <summary>白框的透明度：置灰时压暗到 0.45，让人一眼看出「这里现在不能拖」。</summary>
+    public double VideoCropOpacity => IsVideoCropEnabled ? 1.0 : 0.45;
+
+    private VideoCropGeometry.CropFrame CropFrame => VideoCropGeometry.Compute(
+        CropThumbnailWidth,
+        CropThumbnailHeight,
+        _videoPixelWidth,
+        _videoPixelHeight,
+        _canvasWidth,
+        _canvasHeight,
+        BackgroundVideoOffsetX,
+        BackgroundVideoOffsetY);
+
+    /// <summary>白框左边（缩略图局部像素）。</summary>
+    public double CropFrameX => Math.Round(CropFrame.X, 2);
+
+    /// <summary>白框上边（缩略图局部像素）。</summary>
+    public double CropFrameY => Math.Round(CropFrame.Y, 2);
+
+    /// <summary>白框宽（缩略图局部像素，固定不随 offset 变）。</summary>
+    public double CropFrameWidth => Math.Round(CropFrame.Width, 2);
+
+    /// <summary>白框高（缩略图局部像素，固定不随 offset 变）。</summary>
+    public double CropFrameHeight => Math.Round(CropFrame.Height, 2);
+
+    /// <summary>白框横向还能走多远（像素）—— 拖动时用它把鼠标位移换算成 offset；0 表示横向没余量。</summary>
+    public double CropTravelX => CropFrame.TravelX;
+
+    /// <summary>白框纵向还能走多远（像素）。</summary>
+    public double CropTravelY => CropFrame.TravelY;
+
+    /// <summary>横向百分比文案（「水平 50%」）。</summary>
+    public string VideoOffsetXText => "水平 " + VideoOffset.ToPercentText(BackgroundVideoOffsetX);
+
+    /// <summary>纵向百分比文案（「垂直 35%」）。</summary>
+    public string VideoOffsetYText => "垂直 " + VideoOffset.ToPercentText(BackgroundVideoOffsetY);
+
+    /// <summary>缩略图下面的说明：可用时讲清白框的语义，不可用时说明为什么置灰。</summary>
+    public string VideoCropHint
+    {
+        get
+        {
+            if (!IsVideoCropAvailable)
+                return $"画面位置只在「铺满并裁切」下起作用。当前是「{VideoStretchLabel}」，画面不会被裁掉，所以白框已置灰。";
+
+            if (_videoPixelWidth <= 0 || _videoPixelHeight <= 0)
+                return "视频尺寸未知（webm / mkv 或文件头不可读），算不出画面会溢出多少，白框暂时不能拖；锁屏上仍按居中铺满。";
+
+            if (CropTravelX < 0.5 && CropTravelY < 0.5)
+                return "视频比例与画布一致，画面没有溢出，白框已铺满缩略图 —— 拖动不会改变可见范围。";
+
+            return "白框就是锁屏上真正看得见的那一块：按住白框拖动，画面比例不变，只是改变裁掉哪一边。";
+        }
+    }
 
     private string VideoStretchLabel => LockScreenBackground.NormalizeVideoStretch(_component.BackgroundVideoStretch) switch
     {
@@ -707,6 +734,38 @@ public sealed class ComponentItemViewModel : ObservableObject
         "None" => "原始尺寸居中",
         _ => "铺满并裁切",
     };
+
+    /// <summary>
+    /// 视频真实像素宽高（从 mp4 的 tkhd 读）。由编辑器算出后推过来；0 表示未知。
+    /// 白框的尺寸 / 可移动范围完全由它和画布比例决定，所以换了视频必须重新推一次。
+    /// </summary>
+    internal void SetVideoPixelSize(int width, int height)
+    {
+        if (_videoPixelWidth == width && _videoPixelHeight == height)
+            return;
+
+        _videoPixelWidth = width;
+        _videoPixelHeight = height;
+        NotifyVideoCropChanged();
+    }
+
+    /// <summary>白框相关的派生属性（几何 + 文案 + 可否拖动）一起刷新。</summary>
+    private void NotifyVideoCropChanged()
+    {
+        OnPropertyChanged(nameof(CropThumbnailHeight));
+        OnPropertyChanged(nameof(IsVideoCropAvailable));
+        OnPropertyChanged(nameof(IsVideoCropEnabled));
+        OnPropertyChanged(nameof(VideoCropOpacity));
+        OnPropertyChanged(nameof(CropFrameX));
+        OnPropertyChanged(nameof(CropFrameY));
+        OnPropertyChanged(nameof(CropFrameWidth));
+        OnPropertyChanged(nameof(CropFrameHeight));
+        OnPropertyChanged(nameof(CropTravelX));
+        OnPropertyChanged(nameof(CropTravelY));
+        OnPropertyChanged(nameof(VideoOffsetXText));
+        OnPropertyChanged(nameof(VideoOffsetYText));
+        OnPropertyChanged(nameof(VideoCropHint));
+    }
 
     /// <summary>纯色（#RRGGBB / #AARRGGBB）。与文字颜色 <see cref="Color"/> 是两个字段。</summary>
     public string BackgroundColor
@@ -822,12 +881,8 @@ public sealed class ComponentItemViewModel : ObservableObject
         OnPropertyChanged(nameof(IsBackgroundVideoMode));
         OnPropertyChanged(nameof(BackgroundVideoStretch));
         OnPropertyChanged(nameof(SelectedVideoStretch));
-        OnPropertyChanged(nameof(BackgroundVideoAlignX));
-        OnPropertyChanged(nameof(BackgroundVideoAlignY));
-        OnPropertyChanged(nameof(VideoAlignmentLabel));
-        OnPropertyChanged(nameof(IsVideoAlignmentEnabled));
-        OnPropertyChanged(nameof(VideoAlignmentHint));
-        SyncVideoAlignmentSelection();
+        // 填充方式一变，白框能不能拖 / 几何 / 提示文案都要跟着变
+        NotifyVideoCropChanged();
         MarkChanged();
     }
 
@@ -865,33 +920,6 @@ public sealed class ComponentItemViewModel : ObservableObject
 
         if (SelectedMode != BackgroundMode.WallpaperEngineVideo)
             SelectedBackgroundMode = BackgroundModeChoiceList.First(o => o.Mode == BackgroundMode.WallpaperEngineVideo);
-    }
-
-    /// <summary>九宫格点击：参数形如 "Left,Top"，两个值都按 Core 的规则收敛后写回模型。</summary>
-    private void ApplyVideoAlignment(string? parameter)
-    {
-        if (string.IsNullOrWhiteSpace(parameter))
-            return;
-
-        var parts = parameter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length != 2)
-            return;
-
-        BackgroundVideoAlignX = parts[0];
-        BackgroundVideoAlignY = parts[1];
-    }
-
-    /// <summary>把九宫格高亮同步到模型里的两个字段（属性面板一改、填充方式一变都刷新）。</summary>
-    private void SyncVideoAlignmentSelection()
-    {
-        var x = VideoAlignment.NormalizeX(_component.BackgroundVideoAlignX);
-        var y = VideoAlignment.NormalizeY(_component.BackgroundVideoAlignY);
-
-        foreach (var option in _videoAlignmentOptions)
-        {
-            option.IsSelected = string.Equals(option.X, x, StringComparison.Ordinal)
-                && string.Equals(option.Y, y, StringComparison.Ordinal);
-        }
     }
 
     // ---------------- 属性面板的下拉代理 ----------------

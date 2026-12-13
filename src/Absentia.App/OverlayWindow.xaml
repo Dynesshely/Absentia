@@ -27,9 +27,6 @@
         <mvvm:TextAlignConverter x:Key="TextAlign"/>
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
-        <mvvm:VideoStretchConverter x:Key="VideoStretch"/>
-        <mvvm:VideoAlignXConverter x:Key="VideoAlignX"/>
-        <mvvm:VideoAlignYConverter x:Key="VideoAlignY"/>
 
         <!-- 所有组件共用的一套只读文本外观：颜色/字体/字号/对齐/字重全部来自组件属性 -->
         <Style x:Key="ComponentTextBlock" TargetType="TextBlock">
@@ -117,34 +114,40 @@
               实时画面 —— wallpaperEngine 模式（Windows.Graphics.Capture）；
               视频 —— wallpaperEngineVideo 模式：MediaElement 直接播 WE 的视频壁纸。
                      LoadedBehavior=Manual 让代码隐藏层显式 Play()（窗口建好之前不播），
-                     IsMuted=True 不加声，循环由 MediaEnded 回到 0 再播实现，
+                     IsMuted=True 不加声，循环由 MediaEnded 回到 0 再播实现。
                      填充方式由背景组件的 backgroundVideoStretch 决定（默认 UniformToFill，
-                     与其它背景层保持同一种铺法；可改成 Uniform / Fill / None），
-                     见 VideoStretchConverter。
-                     「画面位置」由 backgroundVideoAlignX / Y 决定：UniformToFill 下内容比容器大，
-                     HorizontalAlignment / VerticalAlignment 决定露出画面的哪一部分（WPF 既有语义），
-                     其它填充方式由 VideoAlignment.EffectiveX / Y 收敛成居中。
+                     与其它背景层保持同一种铺法；可改成 Uniform / Fill / None）。
+                     「画面位置」是连续的 backgroundVideoOffsetX / Y（0~1）：代码隐藏层用
+                     VideoPlacement 算出画面的绝对矩形（Canvas.Left/Top + 与视频比例一致的宽高）。
+                     不用 HorizontalAlignment / VerticalAlignment —— 那两个属性只有三档，
+                     而且渲染层拿不到「溢出量」，没法精确平移到用户拖出来的位置；
+                     这里显式 Stretch=Fill + 由代码设置尺寸，等价于 UniformToFill 但不依赖内部对齐语义。
             模糊由代码隐藏层套 BlurEffect（Radius 要按窗口缩放换算，XAML 里算不了）。
         -->
-        <Grid x:Name="BackgroundHost" Opacity="{Binding BackgroundOpacity}">
+        <Grid x:Name="BackgroundHost" Opacity="{Binding BackgroundOpacity}" ClipToBounds="True">
             <Rectangle Fill="{Binding BackgroundBrush}"
                        Visibility="{Binding ShowBackgroundColor, Converter={StaticResource BoolToVis}}"/>
             <Image Source="{Binding BackgroundImage}" Stretch="UniformToFill"
                    Visibility="{Binding ShowBackgroundImage, Converter={StaticResource BoolToVis}}"/>
             <Image Source="{Binding BackgroundFrame}" Stretch="UniformToFill"
                    Visibility="{Binding ShowWallpaper, Converter={StaticResource BoolToVis}}"/>
-            <MediaElement x:Name="BackgroundVideo"
-                          Stretch="{Binding BackgroundVideoStretch, Converter={StaticResource VideoStretch}}"
-                          HorizontalAlignment="{Binding BackgroundVideoAlignX, Converter={StaticResource VideoAlignX}}"
-                          VerticalAlignment="{Binding BackgroundVideoAlignY, Converter={StaticResource VideoAlignY}}"
-                          IsMuted="True"
-                          LoadedBehavior="Manual"
-                          UnloadedBehavior="Manual"
-                          ScrubbingEnabled="False"
-                          Visibility="{Binding ShowBackgroundVideo, Converter={StaticResource BoolToVis}}"
-                          MediaOpened="OnBackgroundVideoOpened"
-                          MediaEnded="OnBackgroundVideoEnded"
-                          MediaFailed="OnBackgroundVideoFailed"/>
+            <!--
+                视频层用 Canvas 承载：MediaElement 的宽高与左上角由代码隐藏层算（VideoPlacement），
+                超出窗口的部分由 Canvas 的 ClipToBounds 裁掉 —— 于是「白框拖到哪就露哪」是精确的，
+                而不是三档对齐能表达的粒度。
+            -->
+            <Canvas x:Name="VideoHost" ClipToBounds="True"
+                    Visibility="{Binding ShowBackgroundVideo, Converter={StaticResource BoolToVis}}">
+                <MediaElement x:Name="BackgroundVideo"
+                              Stretch="Fill"
+                              IsMuted="True"
+                              LoadedBehavior="Manual"
+                              UnloadedBehavior="Manual"
+                              ScrubbingEnabled="False"
+                              MediaOpened="OnBackgroundVideoOpened"
+                              MediaEnded="OnBackgroundVideoEnded"
+                              MediaFailed="OnBackgroundVideoFailed"/>
+            </Canvas>
         </Grid>
 
         <Viewbox Stretch="Fill" StretchDirection="Both">

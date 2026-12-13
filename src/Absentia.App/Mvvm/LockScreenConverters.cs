@@ -156,72 +156,43 @@ public sealed class ComponentKindFontWeightConverter : IValueConverter
 }
 
 /// <summary>
-/// 视频壁纸的填充方式字符串（<c>UniformToFill</c> / <c>Uniform</c> / <c>Fill</c> / <c>None</c>）
-/// → <see cref="Stretch"/>。Core 不依赖 WPF，所以字符串到枚举的换算是 App 侧的事；
-/// 解析复用 Core 的宽松规则（别名 / 大小写 / 数字都认，未知值按 UniformToFill），
-/// 遮罩的 MediaElement 与编辑器画布预览图共用这一个转换器。
+/// 视频壁纸「画面位置」白框外面那圈压暗层：整张缩略图减去白框，用奇偶填充规则挖一个洞。
+/// 六个绑定值依次是缩略图宽、高、白框 X、Y、宽、高（都来自
+/// <see cref="ComponentItemViewModel"/> 的 Crop* 属性）。
+/// <para>
+/// 为什么用 Geometry 而不是画四块矩形：白框可以同时在两个方向移动，四块矩形的边界要跟着算，
+/// 一处算错就会在缩略图上留下缝；奇偶填充一个形状就够，而且天然支持「白框比缩略图还大」这种边界情况
+/// （内矩形超出外矩形时只剩外矩形，不会崩）。
+/// </para>
 /// </summary>
-public sealed class VideoStretchConverter : IValueConverter
+public sealed class CropMaskGeometryConverter : IMultiValueConverter
 {
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        value is string text ? ToStretch(text) : Stretch.UniformToFill;
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
-
-    /// <summary>字符串 → WPF Stretch；识别不出时退回 UniformToFill（改动前写死的值）。</summary>
-    public static Stretch ToStretch(string? text) => LockScreenBackground.NormalizeVideoStretch(text) switch
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
     {
-        "None" => Stretch.None,
-        "Fill" => Stretch.Fill,
-        "Uniform" => Stretch.Uniform,
-        _ => Stretch.UniformToFill,
-    };
-}
+        if (values.Length < 6)
+            return Geometry.Empty;
 
-/// <summary>
-/// 视频壁纸横向「画面位置」（<see cref="LockScreenComponent.BackgroundVideoAlignX"/>）→ WPF
-/// <see cref="HorizontalAlignment"/>。只有 UniformToFill 下才有意义：内容比容器大时对齐方式决定
-/// 裁掉哪一边（WPF 既有语义）。
-/// </summary>
-public sealed class VideoAlignXConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        ToHorizontalAlignment(value as string);
+        var thumbnailWidth = ToNumber(values[0]);
+        var thumbnailHeight = ToNumber(values[1]);
+        if (thumbnailWidth <= 0 || thumbnailHeight <= 0)
+            return Geometry.Empty;
 
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        var group = new GeometryGroup { FillRule = FillRule.EvenOdd };
+        group.Children.Add(new RectangleGeometry(new Rect(0, 0, thumbnailWidth, thumbnailHeight)));
+        group.Children.Add(new RectangleGeometry(new Rect(
+            ToNumber(values[2]),
+            ToNumber(values[3]),
+            Math.Max(0, ToNumber(values[4])),
+            Math.Max(0, ToNumber(values[5])))));
+        group.Freeze();
+        return group;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
 
-    /// <summary>字符串 → HorizontalAlignment；识别不出时退回 Center（改动前写死的居中裁切）。</summary>
-    public static HorizontalAlignment ToHorizontalAlignment(string? text) =>
-        VideoAlignment.NormalizeX(text) switch
-        {
-            "Left" => HorizontalAlignment.Left,
-            "Right" => HorizontalAlignment.Right,
-            _ => HorizontalAlignment.Center,
-        };
-}
-
-/// <summary>
-/// 视频壁纸纵向「画面位置」（<see cref="LockScreenComponent.BackgroundVideoAlignY"/>）→ WPF
-/// <see cref="VerticalAlignment"/>，规则与 <see cref="VideoAlignXConverter"/> 对称。
-/// </summary>
-public sealed class VideoAlignYConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        ToVerticalAlignment(value as string);
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
-
-    /// <summary>字符串 → VerticalAlignment；识别不出时退回 Center。</summary>
-    public static VerticalAlignment ToVerticalAlignment(string? text) =>
-        VideoAlignment.NormalizeY(text) switch
-        {
-            "Top" => VerticalAlignment.Top,
-            "Bottom" => VerticalAlignment.Bottom,
-            _ => VerticalAlignment.Center,
-        };
+    private static double ToNumber(object? value) =>
+        value is double number && !double.IsNaN(number) && !double.IsInfinity(number) ? number : 0d;
 }
 
 /// <summary>数值偏移（参数如 "+2.5"）：提示卡片里高亮行比正文大一档，但不额外加字段。</summary>

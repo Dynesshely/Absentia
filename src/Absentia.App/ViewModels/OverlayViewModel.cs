@@ -30,8 +30,8 @@ public sealed class OverlayViewModel : ObservableObject
     private ImageSource? _backgroundFrame;
     private Uri? _backgroundVideoSource;
     private string _backgroundVideoStretch = LockScreenBackground.DefaultVideoStretch;
-    private string _backgroundVideoAlignX = VideoAlignment.DefaultX;
-    private string _backgroundVideoAlignY = VideoAlignment.DefaultY;
+    private double _backgroundVideoOffsetX = VideoOffset.Default;
+    private double _backgroundVideoOffsetY = VideoOffset.Default;
     private Brush? _backgroundPlaceholder;
     private double _backgroundOpacity = 1.0;
     private double _backgroundBlur;
@@ -129,9 +129,9 @@ public sealed class OverlayViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 视频层的填充方式（WPF <c>Stretch</c> 的名字，见 <see cref="LockScreenComponent.BackgroundVideoStretch"/>）。
-    /// 遮罩的 MediaElement 通过 <c>VideoStretchConverter</c> 绑到这里；默认 UniformToFill，
-    /// 与加这个选项之前写死的值一致。
+    /// 视频层的填充方式（<c>UniformToFill</c> / <c>Uniform</c> / <c>Fill</c> / <c>None</c>，
+    /// 见 <see cref="LockScreenComponent.BackgroundVideoStretch"/>）。遮罩窗口把它交给
+    /// <see cref="VideoPlacement"/> 去算画面的绝对尺寸；默认 UniformToFill，与加这个选项之前写死的值一致。
     /// </summary>
     public string BackgroundVideoStretch
     {
@@ -140,22 +140,22 @@ public sealed class OverlayViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 视频层的横向「画面位置」（WPF <c>HorizontalAlignment</c> 的名字，见
-    /// <see cref="LockScreenComponent.BackgroundVideoAlignX"/>）。由
-    /// <see cref="VideoAlignment.EffectiveX"/> 收敛：只有 UniformToFill 用用户选的位置，
-    /// 其它填充方式一律 Center（等于加这个选项之前的样子）。
+    /// 视频层的横向「画面位置」，连续值 0~1（见 <see cref="LockScreenComponent.BackgroundVideoOffsetX"/>）：
+    /// 0 = 画面左边缘贴容器左边，1 = 右边缘贴右边，0.5 居中。
+    /// 遮罩窗口用 <see cref="VideoPlacement"/> 把它算成画面的绝对矩形；只有 UniformToFill 会溢出、
+    /// 才有可调余量，其它填充方式 <see cref="VideoPlacement"/> 一律居中（等于加这个选项之前的样子）。
     /// </summary>
-    public string BackgroundVideoAlignX
+    public double BackgroundVideoOffsetX
     {
-        get => _backgroundVideoAlignX;
-        private set => SetProperty(ref _backgroundVideoAlignX, value);
+        get => _backgroundVideoOffsetX;
+        private set => SetProperty(ref _backgroundVideoOffsetX, value);
     }
 
-    /// <inheritdoc cref="BackgroundVideoAlignX"/>
-    public string BackgroundVideoAlignY
+    /// <inheritdoc cref="BackgroundVideoOffsetX"/>
+    public double BackgroundVideoOffsetY
     {
-        get => _backgroundVideoAlignY;
-        private set => SetProperty(ref _backgroundVideoAlignY, value);
+        get => _backgroundVideoOffsetY;
+        private set => SetProperty(ref _backgroundVideoOffsetY, value);
     }
 
     /// <summary>视频层要不要显示；播放失败（<see cref="ReportVideoFailure"/>）后会切回 false。</summary>
@@ -210,8 +210,12 @@ public sealed class OverlayViewModel : ObservableObject
         BackgroundOpacity = LockScreenBackground.ClampOpacity(background?.BackgroundOpacity ?? 1.0);
         BackgroundBlur = LockScreenBackground.ClampBlur(background?.BackgroundBlur ?? 0.0);
         BackgroundVideoStretch = LockScreenBackground.NormalizeVideoStretch(background?.BackgroundVideoStretch);
-        BackgroundVideoAlignX = VideoAlignment.EffectiveX(background?.BackgroundVideoAlignX, BackgroundVideoStretch);
-        BackgroundVideoAlignY = VideoAlignment.EffectiveY(background?.BackgroundVideoAlignY, BackgroundVideoStretch);
+
+        // 老配置只有 align、没有 offset 时，BackgroundVideoOffsetX/Y 的 getter 已经按
+        // Left=0 / Center=0.5 / Right=1 换算好了，这里不需要再判断一次。
+        // 不按填充方式把 offset 压成 0.5：切回 UniformToFill 时用户的调整还在（VideoPlacement 自己会忽略）。
+        BackgroundVideoOffsetX = VideoOffset.Clamp(background?.BackgroundVideoOffsetX ?? VideoOffset.Default);
+        BackgroundVideoOffsetY = VideoOffset.Clamp(background?.BackgroundVideoOffsetY ?? VideoOffset.Default);
 
         var color = BackgroundVisuals.SolidBrush(background?.BackgroundColor);
         _backgroundPlaceholder = null;

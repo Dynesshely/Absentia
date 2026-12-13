@@ -160,12 +160,17 @@ public sealed class LockScreenComponent
     private string _backgroundVideoAlignY = VideoAlignment.DefaultY;
 
     /// <summary>
-    /// wallpaperEngineVideo 模式的「画面位置」横向：<c>Left</c> / <c>Center</c>（默认）/ <c>Right</c>。
+    /// wallpaperEngineVideo 模式的「画面位置」横向**兼容字段**：<c>Left</c> / <c>Center</c>（默认）/ <c>Right</c>。
     /// <para>
-    /// 只对 <c>UniformToFill</c> 有意义：等比放大后被裁掉的那条边上，保留画面的哪一侧。渲染层把它
-    /// 翻译成 WPF <c>MediaElement</c> 的 <c>HorizontalAlignment</c>（<c>UniformToFill</c> 下内容比容器大，
-    /// 对齐方式决定露出哪一块，这是 WPF 既有语义）。其它填充方式下渲染层按 Center 处理
-    /// （见 <see cref="VideoAlignment.EffectiveX"/>）。
+    /// 加连续 offset（<see cref="BackgroundVideoOffsetX"/>）之前，这是唯一的位置字段，由九宫格写入。
+    /// 现在渲染层只认 offset，这个字段保留的目的只有一个：**别让老配置失效**——
+    /// 老 settings.json 里只有 align、没有 offset，读取时按 Left=0 / Center=0.5 / Right=1 换算成 offset；
+    /// 保存时两个都写，旧读者看到的是最接近的那一档（见 <see cref="VideoOffset"/>）。
+    /// </para>
+    /// <para>
+    /// 反向同步：写 <see cref="BackgroundVideoOffsetX"/> 时会把最接近的一档写回这里（<see cref="VideoOffset.ToAlignX"/>）；
+    /// 而写这里（老代码 / 手改配置）只在 offset 从未被显式设置过时才影响 offset —— 一旦用户拖过白框，
+    /// offset 就是唯一事实来源，align 只是一个跟随的影子，不会把用户拖好的位置改回去。
     /// </para>
     /// <para>
     /// 存字符串而不是 WPF 枚举：Core 不依赖 WPF；C++ overlay 与手写 settings.json 也能直接读写。
@@ -181,14 +186,62 @@ public sealed class LockScreenComponent
     }
 
     /// <summary>
-    /// wallpaperEngineVideo 模式的「画面位置」纵向：<c>Top</c> / <c>Center</c>（默认）/ <c>Bottom</c>。
-    /// 规则与 <see cref="BackgroundVideoAlignX"/> 相同，走 <see cref="VideoAlignYJsonConverter"/> 的宽松解析。
+    /// wallpaperEngineVideo 模式的「画面位置」纵向**兼容字段**：<c>Top</c> / <c>Center</c>（默认）/ <c>Bottom</c>。
+    /// 规则与 <see cref="BackgroundVideoAlignX"/> 相同（Top = 0 / Center = 0.5 / Bottom = 1），
+    /// 走 <see cref="VideoAlignYJsonConverter"/> 的宽松解析。
     /// </summary>
     [JsonConverter(typeof(VideoAlignYJsonConverter))]
     public string BackgroundVideoAlignY
     {
         get => _backgroundVideoAlignY;
         set => _backgroundVideoAlignY = VideoAlignment.NormalizeY(value);
+    }
+
+    private double? _backgroundVideoOffsetX;
+    private double? _backgroundVideoOffsetY;
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式的「画面位置」横向，连续值 0.0~1.0（默认 0.5 = 居中）。
+    /// <para>
+    /// 语义：<see cref="VideoOffset"/> 描述「可见窗口在溢出画面中的相对位置」——
+    /// 0 = 画面左边缘贴容器左边（露出画面左侧），1 = 右边缘贴右边，0.5 居中。
+    /// 只对 <c>UniformToFill</c> 有意义：其它填充方式不会溢出，渲染层按居中处理
+    /// （见 <see cref="VideoPlacement"/>）。
+    /// </para>
+    /// <para>
+    /// 兼容：老配置里只有 <see cref="BackgroundVideoAlignX"/> 时，这里按
+    /// Left = 0 / Center = 0.5 / Right = 1 换算（读数时才算，字段保持「未显式设置」）。
+    /// 写这里时会把最接近的一档同步回 <see cref="BackgroundVideoAlignX"/>，保存出来的
+    /// settings.json 同时带 offset 与 align，新旧读者都读得懂。
+    /// </para>
+    /// </summary>
+    [JsonConverter(typeof(VideoOffsetJsonConverter))]
+    public double BackgroundVideoOffsetX
+    {
+        get => _backgroundVideoOffsetX ?? VideoOffset.FromAlignX(_backgroundVideoAlignX);
+        set
+        {
+            var next = VideoOffset.Clamp(value);
+            _backgroundVideoOffsetX = next;
+            _backgroundVideoAlignX = VideoOffset.ToAlignX(next);
+        }
+    }
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式的「画面位置」纵向，连续值 0.0~1.0（默认 0.5 = 居中）。
+    /// 0 = 露出画面顶部（裁掉底部），1 = 露出底部，0.5 居中；兼容规则同
+    /// <see cref="BackgroundVideoOffsetX"/>（Top = 0 / Center = 0.5 / Bottom = 1）。
+    /// </summary>
+    [JsonConverter(typeof(VideoOffsetJsonConverter))]
+    public double BackgroundVideoOffsetY
+    {
+        get => _backgroundVideoOffsetY ?? VideoOffset.FromAlignY(_backgroundVideoAlignY);
+        set
+        {
+            var next = VideoOffset.Clamp(value);
+            _backgroundVideoOffsetY = next;
+            _backgroundVideoAlignY = VideoOffset.ToAlignY(next);
+        }
     }
 
     /// <summary>color 模式（以及 image 加载失败时的兜底）的纯色，#RRGGBB 或 #AARRGGBB。</summary>

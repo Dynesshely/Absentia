@@ -100,6 +100,10 @@ public static class LockScreenComponentFactory
             BackgroundVideoStretch = source.BackgroundVideoStretch,
             BackgroundVideoAlignX = source.BackgroundVideoAlignX,
             BackgroundVideoAlignY = source.BackgroundVideoAlignY,
+            // offset 必须在 align 之后写：赋值会把最接近的一档同步回 align，
+            // 于是在 Clone 里 align 与 offset 也是一致的（老配置的 align-only 值被保留成同一档）。
+            BackgroundVideoOffsetX = source.BackgroundVideoOffsetX,
+            BackgroundVideoOffsetY = source.BackgroundVideoOffsetY,
             BackgroundColor = source.BackgroundColor,
             BackgroundOpacity = source.BackgroundOpacity,
             BackgroundBlur = source.BackgroundBlur,

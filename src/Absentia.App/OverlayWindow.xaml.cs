@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -21,8 +22,17 @@ public partial class OverlayWindow : Window
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
-        SizeChanged += (_, _) => ApplyBackgroundBlur();
-        Loaded += (_, _) => ApplyVideoSource();
+        SizeChanged += (_, _) =>
+        {
+            // 窗口尺寸变了：模糊半径要按新的缩放换算，视频画面的绝对矩形也要重算
+            ApplyBackgroundBlur();
+            ApplyVideoPlacement();
+        };
+        Loaded += (_, _) =>
+        {
+            ApplyVideoSource();
+            ApplyVideoPlacement();
+        };
         Closed += OnClosed;
     }
 
@@ -88,6 +98,11 @@ public partial class OverlayWindow : Window
             case nameof(OverlayViewModel.BackgroundVideoSource):
                 ApplyVideoSource();
                 break;
+            case nameof(OverlayViewModel.BackgroundVideoStretch):
+            case nameof(OverlayViewModel.BackgroundVideoOffsetX):
+            case nameof(OverlayViewModel.BackgroundVideoOffsetY):
+                ApplyVideoPlacement();
+                break;
         }
     }
 
@@ -112,6 +127,10 @@ public partial class OverlayWindow : Window
         {
             if (BackgroundVideo.Source != source)
                 BackgroundVideo.Source = source;
+
+            // 画面位置（offset）在 Source 设好之后就要跟上：MediaOpened 之前 NaturalVideoWidth 为 0，
+            // VideoPlacement 会退回「铺满窗口 + 居中」（等于改动前的行为），首帧到达后再精确摆放。
+            ApplyVideoPlacement();
 
             BackgroundVideo.Position = TimeSpan.Zero;
             BackgroundVideo.Play();
@@ -149,6 +168,9 @@ public partial class OverlayWindow : Window
 
         try
         {
+            // 首帧到达后才知道视频真实宽高：这一刻才能算出画面该占多大、偏移多少
+            ApplyVideoPlacement();
+
             // MediaElement 没有 SyncState 之类的只读状态可查，再次 Play() 对"已经在播"是幂等的
             BackgroundVideo.Play();
         }
@@ -173,6 +195,45 @@ public partial class OverlayWindow : Window
         {
             Log.Warn("背景：视频循环播放失败 - " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 按当前 offset 摆放视频画面（绝对定位，等价于把 UniformToFill 的结果平移到用户拖出来的位置）。
+    /// <para>
+    /// 为什么不用 <c>HorizontalAlignment</c> / <c>VerticalAlignment</c>：那两个属性只有三档，
+    /// 而且渲染层拿不到「内容比容器大多少」，没法把画面精确移动 0~1 之间的任意比例。
+    /// 这里改成「显式宽高 + Canvas 定位」：宽高由 <see cref="VideoPlacement"/> 按视频真实宽高比
+    /// 与填充方式算出（Stretch=Fill 配上正确的比例等价于 UniformToFill），
+    /// 位置在 UniformToFill 下是 <c>-offset × 溢出量</c>，其它填充方式居中。
+    /// </para>
+    /// <para>
+    /// 视频还没打开（<c>NaturalVideoWidth = 0</c>）时 VideoPlacement 退回「铺满窗口、居中」，
+    /// 也就是改动前的表现，不会出现一闪而过的错位。
+    /// </para>
+    /// </summary>
+    private void ApplyVideoPlacement()
+    {
+        var hostWidth = BackgroundHost.ActualWidth;
+        var hostHeight = BackgroundHost.ActualHeight;
+        if (hostWidth <= 0 || hostHeight <= 0)
+            return;
+
+        var rect = VideoPlacement.Compute(
+            hostWidth,
+            hostHeight,
+            BackgroundVideo.NaturalVideoWidth,
+            BackgroundVideo.NaturalVideoHeight,
+            _viewModel?.BackgroundVideoStretch ?? LockScreenBackground.DefaultVideoStretch,
+            _viewModel?.BackgroundVideoOffsetX ?? VideoOffset.Default,
+            _viewModel?.BackgroundVideoOffsetY ?? VideoOffset.Default);
+
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return;
+
+        BackgroundVideo.Width = rect.Width;
+        BackgroundVideo.Height = rect.Height;
+        Canvas.SetLeft(BackgroundVideo, rect.X);
+        Canvas.SetTop(BackgroundVideo, rect.Y);
     }
 
     /// <summary>解码器缺失 / 文件损坏 / 不支持的容器：退回纯色，日志里留下原因。</summary>
