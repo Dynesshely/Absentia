@@ -89,10 +89,12 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     private static readonly BackgroundModeOption[] BackgroundModeChoiceList =
     [
-        new(BackgroundMode.None, "不画背景"),
+        new(BackgroundMode.None, "不画背景（遮罩底色）"),
         new(BackgroundMode.Color, "纯色"),
         new(BackgroundMode.Image, "静态图片"),
-        new(BackgroundMode.WallpaperEngine, "Wallpaper Engine 动态壁纸"),
+        new(BackgroundMode.WallpaperEngine, "Wallpaper Engine 动态壁纸（自抓帧）"),
+        new(BackgroundMode.WallpaperEngineVideo, "Wallpaper Engine 视频壁纸（直接播放）"),
+        new(BackgroundMode.Transparent, "透明（用系统的锁屏壁纸）"),
     ];
 
     private static readonly IReadOnlyDictionary<ComponentKind, string> KindLabels =
@@ -163,6 +165,7 @@ public sealed class ComponentItemViewModel : ObservableObject
         });
 
         BrowseBackgroundImageCommand = new RelayCommand(BrowseBackgroundImage);
+        PickWallpaperEngineVideoCommand = new RelayCommand(PickWallpaperEngineVideo);
     }
 
     /// <summary>模型字段被改动（拖拽 / 属性面板 / 命令）时触发，编辑器用它标记「有未保存修改」。</summary>
@@ -177,6 +180,9 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     /// <summary>「浏览…」：选一张本地图片填进 BackgroundImagePath。</summary>
     public RelayCommand BrowseBackgroundImageCommand { get; }
+
+    /// <summary>「选择壁纸…」：打开 Wallpaper Engine 视频壁纸选择器，把视频路径填进 BackgroundWeVideoPath。</summary>
+    public RelayCommand PickWallpaperEngineVideoCommand { get; }
 
     // ---------------- 只读 / 分类 ----------------
 
@@ -429,15 +435,30 @@ public sealed class ComponentItemViewModel : ObservableObject
     /// <summary>属性面板里「图片路径」这一组是否显示。</summary>
     public bool ShowBackgroundImageFields => IsBackground && SelectedMode == BackgroundMode.Image;
 
-    /// <summary>属性面板里「纯色」这一组是否显示（image 模式也显示，作为加载失败时的兜底色）。</summary>
-    public bool ShowBackgroundColorFields =>
-        IsBackground && SelectedMode is BackgroundMode.Color or BackgroundMode.Image or BackgroundMode.WallpaperEngine;
+    /// <summary>属性面板里「Wallpaper Engine 视频壁纸」这一组是否显示（路径 + 「选择壁纸…」按钮）。</summary>
+    public bool ShowBackgroundVideoFields => IsBackground && SelectedMode == BackgroundMode.WallpaperEngineVideo;
 
-    /// <summary>属性面板里透明度 / 模糊对三种可见模式都成立。</summary>
-    public bool ShowBackgroundTuning => IsBackground && SelectedMode != BackgroundMode.None;
+    /// <summary>属性面板里「纯色」这一组是否显示（image / 视频壁纸模式也显示，作为加载失败时的兜底色）。</summary>
+    public bool ShowBackgroundColorFields =>
+        IsBackground && SelectedMode is BackgroundMode.Color or BackgroundMode.Image
+            or BackgroundMode.WallpaperEngine or BackgroundMode.WallpaperEngineVideo;
+
+    /// <summary>
+    /// 属性面板里透明度 / 模糊：只对「自己画东西」的模式有意义。
+    /// transparent 一个像素都不画，调不透明度 / 模糊只会让人以为有变化，直接隐藏。
+    /// </summary>
+    public bool ShowBackgroundTuning =>
+        IsBackground && SelectedMode is BackgroundMode.Color or BackgroundMode.Image
+            or BackgroundMode.WallpaperEngine or BackgroundMode.WallpaperEngineVideo;
+
+    /// <summary>透明模式：整层不画，透出系统锁屏壁纸（Wallpaper Engine 的锁屏动态壁纸）。</summary>
+    public bool IsBackgroundTransparentMode => IsBackground && SelectedMode == BackgroundMode.Transparent;
 
     /// <summary>属性面板里是否显示「Wallpaper Engine 捕获状态」。</summary>
     public bool IsBackgroundWallpaperMode => IsBackground && SelectedMode == BackgroundMode.WallpaperEngine;
+
+    /// <summary>属性面板里是否显示「Wallpaper Engine 视频壁纸」的说明块。</summary>
+    public bool IsBackgroundVideoMode => ShowBackgroundVideoFields;
 
     internal BackgroundMode SelectedMode => _component.BackgroundMode;
 
@@ -472,6 +493,29 @@ public sealed class ComponentItemViewModel : ObservableObject
             NotifyBackgroundChanged();
         }
     }
+
+    /// <summary>
+    /// 视频壁纸的绝对路径（wallpaperEngineVideo 模式）。由选择器写入；为空 / 文件不存在时渲染层退回纯色。
+    /// </summary>
+    public string BackgroundWeVideoPath
+    {
+        get => _component.BackgroundWeVideoPath ?? string.Empty;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            if (string.Equals(_component.BackgroundWeVideoPath, next, StringComparison.Ordinal))
+                return;
+
+            _component.BackgroundWeVideoPath = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(BackgroundWeVideoFileName));
+            NotifyBackgroundChanged();
+        }
+    }
+
+    /// <summary>视频文件名（属性面板里显示「已选哪个」）。</summary>
+    public string BackgroundWeVideoFileName =>
+        string.IsNullOrEmpty(BackgroundWeVideoPath) ? string.Empty : Path.GetFileName(BackgroundWeVideoPath);
 
     /// <summary>纯色（#RRGGBB / #AARRGGBB）。与文字颜色 <see cref="Color"/> 是两个字段。</summary>
     public string BackgroundColor
@@ -565,6 +609,9 @@ public sealed class ComponentItemViewModel : ObservableObject
         BackgroundMode.Color => "背景 · 纯色 " + BackgroundColor,
         BackgroundMode.Image => "背景 · 图片" + (string.IsNullOrEmpty(BackgroundImagePath) ? "（未选）" : " · " + Path.GetFileName(BackgroundImagePath)),
         BackgroundMode.WallpaperEngine => "背景 · Wallpaper Engine",
+        BackgroundMode.WallpaperEngineVideo => "背景 · WE 视频壁纸"
+            + (string.IsNullOrEmpty(BackgroundWeVideoPath) ? "（未选）" : " · " + BackgroundWeVideoFileName),
+        BackgroundMode.Transparent => "背景 · 透明",
         _ => "背景 · 未启用",
     };
 
@@ -578,7 +625,10 @@ public sealed class ComponentItemViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowBackgroundImageFields));
         OnPropertyChanged(nameof(ShowBackgroundColorFields));
         OnPropertyChanged(nameof(ShowBackgroundTuning));
+        OnPropertyChanged(nameof(IsBackgroundTransparentMode));
         OnPropertyChanged(nameof(IsBackgroundWallpaperMode));
+        OnPropertyChanged(nameof(ShowBackgroundVideoFields));
+        OnPropertyChanged(nameof(IsBackgroundVideoMode));
         MarkChanged();
     }
 
@@ -599,6 +649,23 @@ public sealed class ComponentItemViewModel : ObservableObject
         // 选了图片却还停在「不画背景」的话，直接切到图片模式，省一次操作
         if (SelectedMode is BackgroundMode.None)
             SelectedBackgroundMode = BackgroundModeChoiceList.First(o => o.Mode == BackgroundMode.Image);
+    }
+
+    /// <summary>
+    /// 「选择壁纸…」：扫描 WE 的 workshop 目录（Core 的 WallpaperEngineVideoScanner），
+    /// 弹网格对话框选一个视频壁纸；选了就把绝对路径写进模型，并把背景模式切过去。
+    /// 取消（返回 null）时一个字段都不动。
+    /// </summary>
+    private void PickWallpaperEngineVideo()
+    {
+        var picked = WallpaperEngineVideoPickerWindow.Pick(BackgroundWeVideoPath);
+        if (picked is null)
+            return;
+
+        BackgroundWeVideoPath = picked.VideoPath;
+
+        if (SelectedMode != BackgroundMode.WallpaperEngineVideo)
+            SelectedBackgroundMode = BackgroundModeChoiceList.First(o => o.Mode == BackgroundMode.WallpaperEngineVideo);
     }
 
     // ---------------- 属性面板的下拉代理 ----------------

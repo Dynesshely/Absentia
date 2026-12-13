@@ -72,6 +72,17 @@ public sealed class LockSettings
     /// 不再解析全部 344 个内嵌 profile。
     /// </summary>
     public string HidMouseProfile { get; set; } = HidProfileCatalog.DefaultMouseProfileId;
+
+    /// <summary>
+    /// 模拟点击（HidPoke）成功之后、显示 overlay 之前等多少毫秒。
+    /// </summary>
+    /// <remarks>
+    /// LogonUI 收到点击后要 200~500ms 才从「锁屏第一屏」切到凭据界面；overlay 抢在切换途中
+    /// 盖上去，观感就是"闪一下"。默认 450ms，C++ 侧读的是 settings.json 的
+    /// <c>lock.pokeDelayMs</c>（cp/cp-test/Overlay.cpp 的 ParseLayout），两边默认值必须一致。
+    /// 这里声明成正式字段的另一个作用：不然每次保存设置都会把用户手改的这一项覆盖掉。
+    /// </remarks>
+    public int PokeDelayMs { get; set; } = 450;
 }
 
 public sealed class PauseSettings

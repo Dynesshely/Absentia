@@ -8,8 +8,8 @@
         ShowInTaskbar="False"
         ShowActivated="False"
         Topmost="True"
-        AllowsTransparency="False"
-        Background="{StaticResource OverlayBg}"
+        AllowsTransparency="True"
+        Background="Transparent"
         Cursor="None">
     <!--
         遮罩不再硬编码布局：组件模型（Absentia.Core.LockScreenLayout）给出设计稿坐标，
@@ -99,11 +99,23 @@
 
     <Grid x:Name="Root">
         <!--
+            整窗遮罩底色：除 transparent 以外的模式都铺这块（视觉与改动前完全一致）。
+            transparent 模式不铺，窗口本身是 AllowsTransparency 的分层窗口，
+            不铺底色就等于把桌面 / 壁纸原样透出来，只留下组件那一层像素。
+        -->
+        <Rectangle x:Name="WindowScrim" Fill="{StaticResource OverlayBg}"
+                   Visibility="{Binding ShowWindowScrim, Converter={StaticResource BoolToVis}}"/>
+
+        <!--
             背景层：永远是根容器的第一层，不参与组件列表的 z-order。
-            三层互相排斥（由 OverlayViewModel 的 Show* 决定）：
-              纯色 —— color 模式，以及 image 路径不可用 / wallpaperEngine 首帧未到时的占位；
+            四层互相排斥（由 OverlayViewModel 的 Show* 决定）：
+              纯色 —— color 模式，以及 image / 视频路径不可用、wallpaperEngine 首帧未到时的占位；
               图片 —— image 模式（Stretch=UniformToFill，等价 C++ 侧的等比裁切填充）；
-              实时画面 —— wallpaperEngine 模式（Windows.Graphics.Capture）。
+              实时画面 —— wallpaperEngine 模式（Windows.Graphics.Capture）；
+              视频 —— wallpaperEngineVideo 模式：MediaElement 直接播 WE 的视频壁纸。
+                     LoadedBehavior=Manual 让代码隐藏层显式 Play()（窗口建好之前不播），
+                     IsMuted=True 不加声，循环由 MediaEnded 回到 0 再播实现，
+                     Stretch=UniformToFill 与其它背景层保持同一种铺法。
             模糊由代码隐藏层套 BlurEffect（Radius 要按窗口缩放换算，XAML 里算不了）。
         -->
         <Grid x:Name="BackgroundHost" Opacity="{Binding BackgroundOpacity}">
@@ -113,6 +125,16 @@
                    Visibility="{Binding ShowBackgroundImage, Converter={StaticResource BoolToVis}}"/>
             <Image Source="{Binding BackgroundFrame}" Stretch="UniformToFill"
                    Visibility="{Binding ShowWallpaper, Converter={StaticResource BoolToVis}}"/>
+            <MediaElement x:Name="BackgroundVideo"
+                          Stretch="UniformToFill"
+                          IsMuted="True"
+                          LoadedBehavior="Manual"
+                          UnloadedBehavior="Manual"
+                          ScrubbingEnabled="False"
+                          Visibility="{Binding ShowBackgroundVideo, Converter={StaticResource BoolToVis}}"
+                          MediaOpened="OnBackgroundVideoOpened"
+                          MediaEnded="OnBackgroundVideoEnded"
+                          MediaFailed="OnBackgroundVideoFailed"/>
         </Grid>
 
         <Viewbox Stretch="Fill" StretchDirection="Both">

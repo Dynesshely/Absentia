@@ -1,8 +1,9 @@
 // SupervisorSvc.exe —— SYSTEM 常驻：
 //   1) 命名管道汇总在场状态（ABS / QUERY）
 //   2) 监听 WTS 会话锁屏事件，锁屏时把 Overlay 拉进 Winlogon 桌面，解锁时清理
-//   3) Wallpaper Engine 帧中转：收 Absentia 的帧管道 → 写 Global\AbsentiaWeFrame，
-//      供 Winlogon 桌面上的 Overlay 读（普通用户建不出 Global 对象，只有服务能建）
+//   3) Wallpaper Engine 帧通道：建 Global\AbsentiaWeFrame（普通用户建不出 Global 对象，
+//      只有服务能建），由 Absentia 直写像素（首选）；管道只传 CTL 控制信号与状态查询，
+//      旧的「管道搬像素」保留为兜底（见 WeFrameShared.h 顶部的两段数据流）
 #include <windows.h>
 #include <wtsapi32.h>
 #include <tlhelp32.h>
@@ -61,13 +62,100 @@ static void Log(const char* fmt, ...)
     fputc('\n', f); fclose(f);
 }
 
-static void StartOverlay()
+// ============================================================================
+//  单 overlay 保护（竞态修复）
+//
+//  修复前（2026-12-13 13:43:48 / 13:49:01 两次锁屏的 supervisor.log 都能看到）：
+//    * 拉起 overlay 有两条互不相干的路径：WatchThread 轮询 LogonUI（1.5s 一次）与
+//      WndProc 里的 WTS_SESSION_LOCK。同一次锁屏两条都会触发，各拉一个 Overlay.exe；
+//    * 原来的去重只看 g_overlayPid —— 那是 Supervisor.exe（launcher）的 pid，
+//      而 launcher 把 overlay 交给 winlogon token 后立刻退出（<100ms），
+//      于是这个守卫事实上永远失效（日志里 "overlay launcher started" 连发就是它）；
+//    * 两个 Overlay.exe 各装一个 WH_KEYBOARD_LL，前一个钩子 return 1 吞键，
+//      escape 序列要按好几轮才能把两个都关掉（overlay.log 两次 matched 相差 4 秒）。
+//
+//  修复：① 一把临界区把两条路径的拉起 / 清理串成一条线；
+//        ② 去重改成"本目录的 Overlay.exe 进程是否还活着"（按 image path 校验）；
+//        ③ Overlay.exe 自己还有一层 Local\AbsentiaOverlay.<session> 命名互斥量兜底。
+// ============================================================================
+static CRITICAL_SECTION g_overlayCs;
+static bool g_overlayCsReady = false;
+
+static bool ImagePathOf(DWORD pid, std::wstring& path)
 {
-    if (g_overlayPid != 0)
+    path.clear();
+    wchar_t img[MAX_PATH] = {};
+    DWORD size = MAX_PATH;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
+        return false;
+    const bool ok = QueryFullProcessImageNameW(h, 0, img, &size) != FALSE;
+    CloseHandle(h);
+    if (ok)
+        path.assign(img, size);
+    return ok;
+}
+
+// 本目录的 Overlay.exe 是否已有活着的实例。命中就通过 foundPid / foundSession 报回去。
+static bool OverlayAlreadyRunning(DWORD* foundPid, DWORD* foundSession)
+{
+    const std::wstring self = OverlayExe();
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return false;
+
+    bool found = false;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe))
     {
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, g_overlayPid);
-        if (h) { CloseHandle(h); Log("overlay already running pid=%lu", g_overlayPid); return; }
-        g_overlayPid = 0;
+        do
+        {
+            if (_wcsicmp(pe.szExeFile, L"Overlay.exe") != 0)
+                continue;
+
+            std::wstring path;
+            if (!ImagePathOf(pe.th32ProcessID, path))
+            {
+                Log("start overlay: 查不到 pid=%lu 的 image path，忽略它（Overlay 自己的互斥量会兜住）",
+                    (unsigned long)pe.th32ProcessID);
+                continue;
+            }
+
+            if (_wcsicmp(path.c_str(), self.c_str()) != 0)
+            {
+                Log("start overlay: 跳过非本目录的 Overlay.exe pid=%lu image=%ls",
+                    (unsigned long)pe.th32ProcessID, path.c_str());
+                continue;
+            }
+
+            if (foundPid) *foundPid = pe.th32ProcessID;
+            if (foundSession)
+            {
+                DWORD sid = 0;
+                ProcessIdToSessionId(pe.th32ProcessID, &sid);
+                *foundSession = sid;
+            }
+            found = true;
+            break;
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+// 调用方必须已持有 g_overlayCs
+static void StartOverlayLocked()
+{
+    DWORD existingPid = 0;
+    DWORD existingSession = 0;
+    if (OverlayAlreadyRunning(&existingPid, &existingSession))
+    {
+        Log("start overlay: 已有 overlay 在跑 pid=%lu session=%lu，跳过拉起（同一会话只留一个实例）",
+            (unsigned long)existingPid, (unsigned long)existingSession);
+        g_overlayPid = existingPid;   // 记下来，解锁时仍会按路径收掉
+        return;
     }
 
     std::wstring cmd = std::wstring(L"\"") + SupervisorExe() + L"\" \"" + OverlayExe() + L"\"";
@@ -87,35 +175,75 @@ static void StartOverlay()
     }
 }
 
-static void StopOverlay()
+// 调用方必须已持有 g_overlayCs。只收本目录的 Overlay.exe（image path 校验），
+// 不误杀开发机上从别的目录跑起来的同名探针。
+static void TerminateOverlaysLocked()
 {
-    // 杀掉 supervisor 与它拉起的 overlay 进程树
+    const std::wstring self = OverlayExe();
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return;
+
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe))
+    {
+        do
+        {
+            if (_wcsicmp(pe.szExeFile, L"Overlay.exe") != 0)
+                continue;
+
+            std::wstring path;
+            const bool havePath = ImagePathOf(pe.th32ProcessID, path);
+            if (havePath && _wcsicmp(path.c_str(), self.c_str()) != 0)
+            {
+                Log("stop overlay: 跳过非本目录的 Overlay.exe pid=%lu image=%ls",
+                    (unsigned long)pe.th32ProcessID, path.c_str());
+                continue;
+            }
+
+            HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+            if (h)
+            {
+                TerminateProcess(h, 0);
+                CloseHandle(h);
+                Log("terminated overlay pid=%lu", (unsigned long)pe.th32ProcessID);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+}
+
+static void StopOverlayLocked()
+{
+    // 先收 g_overlayPid 记着的那个进程：正常是 launcher（Supervisor.exe，可能还卡在
+    // CreateProcessAsUser 里），也可能是"启动时发现已经在跑"的那个 overlay
     if (g_overlayPid != 0)
     {
         HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, g_overlayPid);
-        if (h) { TerminateProcess(h, 0); CloseHandle(h); Log("terminated launcher pid=%lu", g_overlayPid); }
+        if (h) { TerminateProcess(h, 0); CloseHandle(h); Log("terminated tracked pid=%lu", g_overlayPid); }
         g_overlayPid = 0;
     }
 
-    // overlay 进程按名字精确匹配本目录
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE)
-    {
-        PROCESSENTRY32W pe = {};
-        pe.dwSize = sizeof(pe);
-        if (Process32FirstW(snap, &pe))
-        {
-            do
-            {
-                if (_wcsicmp(pe.szExeFile, L"Overlay.exe") == 0)
-                {
-                    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
-                    if (h) { TerminateProcess(h, 0); CloseHandle(h); Log("terminated overlay pid=%lu", pe.th32ProcessID); }
-                }
-            } while (Process32NextW(snap, &pe));
-        }
-        CloseHandle(snap);
-    }
+    TerminateOverlaysLocked();
+}
+
+// 两个拉起入口（WatchThread / WTS_SESSION_LOCK）都只走这里，临界区保证不会并发进 StartOverlay
+static void StartOverlay()
+{
+    if (!g_overlayCsReady) { StartOverlayLocked(); return; }
+    EnterCriticalSection(&g_overlayCs);
+    StartOverlayLocked();
+    LeaveCriticalSection(&g_overlayCs);
+}
+
+static void StopOverlay()
+{
+    if (!g_overlayCsReady) { StopOverlayLocked(); return; }
+    EnterCriticalSection(&g_overlayCs);
+    StopOverlayLocked();
+    LeaveCriticalSection(&g_overlayCs);
 }
 
 static std::vector<std::string> Split(const std::string& s, char sep)
@@ -155,6 +283,7 @@ static bool g_weCsReady = false;
 static DWORD g_weSentFrames = 0;     // 本服务累计成功发布的帧数
 static ULONGLONG g_weLastSentTick = 0;
 static DWORD g_weLastError = 0;
+static bool g_weFirstFrameLogged = false;   // 首帧只记一条（这是"链路真的通了"的唯一硬证据）
 
 static DWORD CurrentSessionId()
 {
@@ -174,21 +303,68 @@ static void CreateWeFrameChannel()
     const std::wstring name = weframe::MappingName();
     const SIZE_T size = (SIZE_T)weframe::kSharedSize;
 
+    // ---- 安全描述符 ----
+    // DACL 与 SACL 两段都要：
+    //
+    // ① DACL：SYSTEM（Overlay 是 SYSTEM）、管理员、交互用户都拿 GRGW —— 交互用户必须能写，
+    //    否则 Absentia（session 1，普通用户）连不上「直写共享内存」这条路。写权限的唯一后果是
+    //    「本机已登录的用户可以决定锁屏壁纸画什么」，画面内容本身不是安全边界（凭据输入在
+    //    CP / LogonUI 那一侧，不读这块内存），所以这个授权是可接受的，但它必须有 SACL 配合。
+    //
+    // ② SACL 里的完整性标签：本进程是 SYSTEM（System 完整性），Windows 的强制完整性控制
+    //    默认让子对象继承创建者的标签 —— 那样 Medium 完整性的 Absentia 对这块内存就是
+    //    "write up"，即使 DACL 给了 GW 也会被拒（OpenFileMapping 返回 ERROR_ACCESS_DENIED）。
+    //    所以显式把对象的标签降到 Medium 并只设 NW（禁止低完整性写）：
+    //      中等完整性（Absentia）→ 可写；低完整性 → 拒写；SYSTEM（Overlay）→ 可读。
+    //
+    // ③ 设置 SACL 需要 SeSecurityPrivilege：SYSTEM 服务有，自检用的普通用户进程没有，
+    //    所以准备了三档回退（完整 SD → 仅 DACL → 无 SD），逐档记日志，现场一眼能看出用的是哪档。
+    static const wchar_t* kSddlFull = L"D:(A;;GRGW;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;IU)S:(ML;;NW;;;ME)";
+    static const wchar_t* kSddlDaclOnly = L"D:(A;;GRGW;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;IU)";
+
+    const wchar_t* sddlTiers[] = { kSddlFull, kSddlDaclOnly, nullptr };
+    const char* sddlNames[] = { "DACL+SACL(Medium 完整性)", "仅 DACL（无完整性标签，自检用）", "默认 SD" };
+
     PSECURITY_DESCRIPTOR sd = nullptr;
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, FALSE };
-    // 读权限给 SYSTEM（Overlay 就是 SYSTEM）、管理员、交互用户（自检探针读帧用）。
-    // 写权限不授予任何用户进程：共享内存只有本服务写，避免用户会话往安全桌面塞任意画面。
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        L"D:(A;;GR;;;SY)(A;;GR;;;BA)(A;;GR;;;IU)", SDDL_REVISION_1, &sd, nullptr))
+
+    for (int tier = 0; tier < 3; ++tier)
     {
-        sa.lpSecurityDescriptor = sd;
+        sd = nullptr;
+        if (sddlTiers[tier])
+        {
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddlTiers[tier], SDDL_REVISION_1, &sd, nullptr))
+            {
+                Log("weframe: SDDL 解析失败 tier=%d err=%lu", tier, (unsigned long)GetLastError());
+                continue;
+            }
+            sa.lpSecurityDescriptor = sd;
+        }
+        else
+        {
+            sa.lpSecurityDescriptor = nullptr;
+        }
+
+        g_weMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
+            (DWORD)((unsigned long long)size >> 32), (DWORD)((unsigned long long)size & 0xFFFFFFFFull),
+            name.c_str());
+        const DWORD createErr = GetLastError();
+        if (sd) { LocalFree(sd); sd = nullptr; }
+
+        if (g_weMapping)
+        {
+            SetLastError(createErr);
+            Log("weframe: 共享内存安全描述符 = %s（tier=%d，sddl=%ls）",
+                sddlNames[tier], tier, sddlTiers[tier] ? sddlTiers[tier] : L"<default>");
+            break;
+        }
+
+        Log("weframe: 建共享内存失败 tier=%d err=%lu，降一档重试", tier, (unsigned long)createErr);
+        SetLastError(createErr);
     }
 
-    g_weMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
-        (DWORD)((unsigned long long)size >> 32), (DWORD)((unsigned long long)size & 0xFFFFFFFFull),
-        name.c_str());
     const DWORD err = GetLastError();
-    if (sd) LocalFree(sd);
 
     if (!g_weMapping)
     {
@@ -222,6 +398,81 @@ static void CreateWeFrameChannel()
         (unsigned long long)weframe::kMaxPayloadBytes);
 }
 
+// ---- 直写（Absentia 自己写像素区）与管道控制信号 ----
+//
+// 2026-12-13 的改造：Absentia（用户会话）拿到共享内存的**写**权限后直接 memcpy 像素，
+// 服务不再从管道搬 11MB。管道只承担三件事：
+//   CTL START <w>x<h>   —— "我接管直写了"（服务置 kFlagDirectWriter，暂停管道像素路径）
+//   CTL STOP            —— "我不写了"（清标记，Overlay 3 秒后自然退回纯色）
+//   CTL STATUS          —— 状态查询（与状态管道里的 WEFRAME 同一份输出）
+// 旧的「48 字节包头 + 像素」二进制包仍然接受（兜底），但直写标记置位期间会被拒收。
+//
+// 直写者的存活判断：它每 ≤1 秒 WriterTouch/WriterCommit 一次，把 writtenTickMs 往前推。
+// 超过 10 秒没动静就认为它死了（进程崩了 / 解锁了但没发 STOP），自动清标记让管道兜底能接手。
+
+static void WeLogDirectState(const char* why)
+{
+    if (!g_weHeader)
+        return;
+
+    const ULONGLONG written = g_weHeader->writtenTickMs;
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG age = (written == 0 || now < written) ? 0 : now - written;
+
+    Log("weframe: 直写标记%s（flags=0x%08X writer=pid%lu/session%lu lastFrameAge=%llums）",
+        why, (unsigned)g_weHeader->flags,
+        (unsigned long)g_weHeader->writerPid, (unsigned long)g_weHeader->writerSession,
+        (unsigned long long)age);
+}
+
+/// 直写者还活着吗（标记置位 + 10 秒内写过帧）。
+static bool WeDirectActive()
+{
+    if (!g_weHeader || (g_weHeader->flags & weframe::kFlagDirectWriter) == 0)
+        return false;
+
+    const ULONGLONG written = g_weHeader->writtenTickMs;
+    const ULONGLONG now = GetTickCount64();
+    if (written == 0)
+        return false;
+    if (now < written)
+        return true;
+    return now - written <= 10000;
+}
+
+/// 直写者超时没动静就清标记（管道兜底重新可用）。只在帧管道 / 状态查询里顺手调。
+static void WeExpireDirectFlagIfStale()
+{
+    if (!g_weHeader || (g_weHeader->flags & weframe::kFlagDirectWriter) == 0)
+        return;
+    if (WeDirectActive())
+        return;
+
+    InterlockedAnd((volatile LONG*)&g_weHeader->flags, (LONG)~weframe::kFlagDirectWriter);
+    WeLogDirectState("已过期清除（写者 10s 没动静）");
+}
+
+static void WeSetDirectActive(bool active, uint32_t width, uint32_t height,
+    uint32_t clientPid, uint32_t clientSession)
+{
+    if (!g_weHeader)
+        return;
+
+    if (active)
+    {
+        InterlockedOr((volatile LONG*)&g_weHeader->flags, (LONG)weframe::kFlagDirectWriter);
+        Log("weframe: 直写接管 client=pid%lu/session%lu 声明尺寸=%ux%u（管道不再搬像素）",
+            (unsigned long)clientPid, (unsigned long)clientSession,
+            (unsigned)width, (unsigned)height);
+        WeLogDirectState("已置位");
+    }
+    else
+    {
+        InterlockedAnd((volatile LONG*)&g_weHeader->flags, (LONG)~weframe::kFlagDirectWriter);
+        WeLogDirectState("已清除");
+    }
+}
+
 // 状态管道里的 WEFRAME 查询：返回服务视角的帧状态（便于脚本 / 现场自检）。
 static std::string WeFrameStatusLine()
 {
@@ -233,6 +484,8 @@ static std::string WeFrameStatusLine()
             (unsigned long)CurrentSessionId(), (unsigned long)g_weLastError);
         return std::string(buf);
     }
+
+    WeExpireDirectFlagIfStale();
 
     EnterCriticalSection(&g_weCs);
     weframe::FrameInfo info;
@@ -251,14 +504,16 @@ static std::string WeFrameStatusLine()
         return std::string(buf);
     }
 
-    sprintf_s(buf, "ok|%ux%u|frames=%llu|age=%llu|sentFrames=%lu|writer=%lu/%lu|owner=%lu/%lu|cap=%llu|ready=%lu|err=%lu",
+    sprintf_s(buf, "ok|%ux%u|frames=%llu|content=%llu|age=%llu|sentFrames=%lu|"
+        "writer=%lu/%lu|owner=%lu/%lu|cap=%llu|ready=%lu|err=%lu|direct=%d|flags=0x%08X",
         (unsigned)info.width, (unsigned)info.height,
-        (unsigned long long)info.frameCounter, age,
+        (unsigned long long)info.frameCounter, (unsigned long long)info.contentSeq, age,
         (unsigned long)g_weSentFrames,
         (unsigned long)info.writerPid, (unsigned long)info.writerSession,
         (unsigned long)info.ownerPid, (unsigned long)info.ownerSession,
         (unsigned long long)info.payloadCapacity,
-        (unsigned long)info.frameReady, (unsigned long)info.lastErrorCode);
+        (unsigned long)info.frameReady, (unsigned long)info.lastErrorCode,
+        WeDirectActive() ? 1 : 0, (unsigned)info.flags);
     return std::string(buf);
 }
 
@@ -301,6 +556,16 @@ static bool WeReadExact(HANDLE pipe, HANDLE evt, void* dst, DWORD bytes, DWORD t
 static bool WeFrameWriteLocked(HANDLE pipe, HANDLE evt, const weframe::PacketHeader& packet,
     uint32_t clientPid, uint32_t clientSession)
 {
+    // 直写者在写的时候，服务再往同一块像素区写就会打断 seqlock（两个写者 = 读者可能拿到
+    // 半新半旧的帧）。这种情况只出现在"新旧客户端混装"，这里直接拒收，让旧客户端自己重连。
+    if (WeDirectActive())
+    {
+        g_weLastError = ERROR_BUSY;
+        Log("weframe: 直写者正在写，拒收管道像素帧 pid=%lu（升级期新旧客户端混装）",
+            (unsigned long)clientPid);
+        return false;
+    }
+
     weframe::WriterBegin(g_weHeader);
 
     BYTE* dst = (BYTE*)g_weHeader + weframe::kPayloadOffset;
@@ -326,6 +591,106 @@ static bool WeFrameWriteLocked(HANDLE pipe, HANDLE evt, const weframe::PacketHea
 
     g_weSentFrames++;
     g_weLastSentTick = GetTickCount64();
+
+    // 首帧一条：服务侧"收到了并发布进 Global 共享内存"的硬证据。
+    // 之后只在断开时汇总，别把 supervisor.log 刷满。
+    if (!g_weFirstFrameLogged)
+    {
+        g_weFirstFrameLogged = true;
+        Log("weframe: 首帧已发布 %ux%u stride=%u bytes=%u writer=pid%lu/session%lu srcSeq=%llu",
+            (unsigned)packet.width, (unsigned)packet.height, (unsigned)packet.stride,
+            (unsigned)packet.payloadBytes, (unsigned long)clientPid, (unsigned long)clientSession,
+            (unsigned long long)packet.frameSeq);
+    }
+    return true;
+}
+
+// 控制行：逐字节读到 '\n'（控制行只有几十字节，逐字节读的开销可以忽略）。
+static bool WeReadControlLine(HANDLE pipe, HANDLE evt, char* buf, DWORD cap, DWORD timeoutMs)
+{
+    DWORD n = 0;
+    buf[0] = '\0';
+    while (n + 1 < cap)
+    {
+        char ch = 0;
+        if (!WeReadExact(pipe, evt, &ch, 1, timeoutMs))
+            return false;
+        if (ch == '\n')
+            break;
+        if (ch == '\r')
+            continue;
+        buf[n++] = ch;
+    }
+    buf[n] = '\0';
+    return true;
+}
+
+// 给控制连接回一行。帧管道是 DUPLEX（PIPE_ACCESS_DUPLEX），所以这里能写回去。
+// 不调 FlushFileBuffers：对管道它要等客户端把缓冲读空，客户端不来读就会把服务端线程挂住。
+static bool WeWriteControlReply(HANDLE pipe, HANDLE evt, const std::string& text)
+{
+    const std::string line = text + "\n";
+    DWORD written = 0;
+    OVERLAPPED ov = {};
+    ov.hEvent = evt;
+    ResetEvent(evt);
+
+    if (!WriteFile(pipe, line.c_str(), (DWORD)line.size(), &written, &ov))
+    {
+        if (GetLastError() != ERROR_IO_PENDING)
+            return false;
+        if (WaitForSingleObject(evt, 2000) != WAIT_OBJECT_0)
+        {
+            CancelIoEx(pipe, &ov);
+            return false;
+        }
+        if (!GetOverlappedResult(pipe, &ov, &written, FALSE))
+            return false;
+    }
+    return true;
+}
+
+// 控制命令。返回 false 表示连接该结束了。
+static bool WeHandleControlCommand(const char* line, uint32_t clientPid, uint32_t clientSession,
+    std::string& reply)
+{
+    // 进来的是 "CTL " 之后剩下的部分：START <w>x<h> / STOP / STATUS
+    // （"CTL " 三个字符已经在帧管道线程里当报文头读走了）
+    const char* args = line;
+    if (_strnicmp(args, "CTL", 3) == 0)
+    {
+        args += 3;
+        while (*args == ' ')
+            ++args;
+    }
+
+    char cmd[32] = {};
+    unsigned width = 0;
+    unsigned height = 0;
+    const int matched = sscanf_s(args, "%31s %ux%u", cmd, (unsigned)sizeof(cmd), &width, &height);
+
+    if (matched >= 1 && _stricmp(cmd, "START") == 0)
+    {
+        WeSetDirectActive(true, width, height, clientPid, clientSession);
+        reply = "OK direct-active";
+        return true;
+    }
+
+    if (matched >= 1 && _stricmp(cmd, "STOP") == 0)
+    {
+        WeSetDirectActive(false, 0, 0, clientPid, clientSession);
+        reply = "OK direct-off";
+        return true;
+    }
+
+    if (matched >= 1 && _stricmp(cmd, "STATUS") == 0)
+    {
+        reply = "OK " + WeFrameStatusLine();
+        return true;
+    }
+
+    Log("weframe: 不认识的控制命令 %s", line);
+    reply = "ERR bad-command";
     return true;
 }
 
@@ -337,57 +702,106 @@ static DWORD WINAPI WeFramePipeClientThread(LPVOID param)
     GetNamedPipeClientProcessId(pipe, &clientPid);
     GetNamedPipeClientSessionId(pipe, &clientSession);
 
-    Log("weframe: 帧客户端已连接 pid=%lu session=%lu", (unsigned long)clientPid, (unsigned long)clientSession);
-
     HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     DWORD sentBefore = g_weSentFrames;
     bool rejectedLogged = false;
+    bool pixelLogged = false;
+    bool controlLogged = false;
 
     while (evt && g_weHeader)
     {
-        weframe::PacketHeader packet = {};
-        // 包头 30 秒等不到就当客户端空闲/死了（Absentia 会自己重连）
-        if (!WeReadExact(pipe, evt, &packet, (DWORD)sizeof(packet), 30000))
+        // 前 4 字节判类型：二进制帧包（'AWF1'）还是控制行（'CTL '）。
+        uint32_t lead = 0;
+        // 包头 30 秒等不到就当客户端空闲/死了（旧客户端会因为"很久没帧"被这里踢掉，
+        // 直写模式不再持有这条连接，所以这个超时只影响旧的管道兜底路径）
+        if (!WeReadExact(pipe, evt, &lead, 4, 30000))
             break;
 
-        const unsigned long long payload = (unsigned long long)packet.stride * packet.height;
-        const bool bad =
-            packet.magic != weframe::kPacketMagic || packet.version != weframe::kVersion ||
-            packet.width == 0 || packet.height == 0 ||
-            packet.width > weframe::kMaxWidth || packet.height > weframe::kMaxHeight ||
-            packet.stride < packet.width * 4u ||
-            payload != packet.payloadBytes ||
-            payload > weframe::kMaxPayloadBytes;
-
-        if (bad)
+        if (lead == weframe::kPacketMagic)
         {
-            g_weLastError = ERROR_INVALID_DATA;
-            if (!rejectedLogged)
+            weframe::PacketHeader packet = {};
+            packet.magic = lead;
+            if (!WeReadExact(pipe, evt, (BYTE*)&packet + 4, (DWORD)(sizeof(packet) - 4), 30000))
+                break;
+
+            if (!pixelLogged)
             {
-                rejectedLogged = true;
-                Log("weframe: 拒收非法帧包 magic=0x%08X ver=%u %ux%u stride=%u bytes=%u (客户端会重连)",
-                    (unsigned)packet.magic, (unsigned)packet.version, (unsigned)packet.width,
-                    (unsigned)packet.height, (unsigned)packet.stride, (unsigned)packet.payloadBytes);
+                pixelLogged = true;
+                Log("weframe: 帧客户端已连接 pid=%lu session=%lu（管道像素兜底路径）",
+                    (unsigned long)clientPid, (unsigned long)clientSession);
             }
+
+            const unsigned long long payload = (unsigned long long)packet.stride * packet.height;
+            const bool bad =
+                packet.version != weframe::kVersion ||
+                packet.width == 0 || packet.height == 0 ||
+                packet.width > weframe::kMaxWidth || packet.height > weframe::kMaxHeight ||
+                packet.stride < packet.width * 4u ||
+                payload != packet.payloadBytes ||
+                payload > weframe::kMaxPayloadBytes;
+
+            if (bad)
+            {
+                g_weLastError = ERROR_INVALID_DATA;
+                if (!rejectedLogged)
+                {
+                    rejectedLogged = true;
+                    Log("weframe: 拒收非法帧包 magic=0x%08X ver=%u %ux%u stride=%u bytes=%u (客户端会重连)",
+                        (unsigned)packet.magic, (unsigned)packet.version, (unsigned)packet.width,
+                        (unsigned)packet.height, (unsigned)packet.stride, (unsigned)packet.payloadBytes);
+                }
+                break;
+            }
+
+            EnterCriticalSection(&g_weCs);
+            const bool ok = WeFrameWriteLocked(pipe, evt, packet, (uint32_t)clientPid, (uint32_t)clientSession);
+            LeaveCriticalSection(&g_weCs);
+
+            if (!ok)
+                break;
+        }
+        else if (memcmp(&lead, weframe::kControlPrefix, 4) == 0)
+        {
+            char line[256] = {};
+            if (!WeReadControlLine(pipe, evt, line, (DWORD)sizeof(line), 5000))
+                break;
+
+            if (!controlLogged)
+            {
+                controlLogged = true;
+                Log("weframe: 控制连接 pid=%lu session=%lu", (unsigned long)clientPid, (unsigned long)clientSession);
+            }
+
+            std::string reply;
+            WeHandleControlCommand(line, (uint32_t)clientPid, (uint32_t)clientSession, reply);
+            if (!WeWriteControlReply(pipe, evt, reply))
+                break;
+        }
+        else
+        {
+            Log("weframe: 管道收到不认识的报文头 0x%08X（pid=%lu），断开",
+                (unsigned)lead, (unsigned long)clientPid);
             break;
         }
-
-        EnterCriticalSection(&g_weCs);
-        const bool ok = WeFrameWriteLocked(pipe, evt, packet, (uint32_t)clientPid, (uint32_t)clientSession);
-        LeaveCriticalSection(&g_weCs);
-
-        if (!ok)
-            break;
     }
 
     if (evt) CloseHandle(evt);
 
-    if (g_weHeader && g_weSentFrames == sentBefore)
-        Log("weframe: 帧客户端断开，未发布任何帧 pid=%lu", (unsigned long)clientPid);
-    else
-        Log("weframe: 帧客户端断开 pid=%lu，本次连接发布 %lu 帧，累计 %lu 帧",
-            (unsigned long)clientPid, (unsigned long)(g_weSentFrames - sentBefore),
-            (unsigned long)g_weSentFrames);
+    // 控制连接很正常地开了又关（START/STOP/STATUS 各一条），不要用"帧客户端断开"去刷日志
+    if (pixelLogged)
+    {
+        if (g_weHeader && g_weSentFrames == sentBefore)
+            Log("weframe: 帧客户端断开，未发布任何帧 pid=%lu", (unsigned long)clientPid);
+        else
+            Log("weframe: 帧客户端断开 pid=%lu，本次连接发布 %lu 帧，累计 %lu 帧",
+                (unsigned long)clientPid, (unsigned long)(g_weSentFrames - sentBefore),
+                (unsigned long)g_weSentFrames);
+    }
+    else if (controlLogged)
+    {
+        Log("weframe: 控制连接断开 pid=%lu（直写标记不变，由 START/STOP 管）",
+            (unsigned long)clientPid);
+    }
 
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
@@ -411,11 +825,13 @@ static DWORD WINAPI WeFramePipeThread(LPVOID)
 
     while (true)
     {
+        // DUPLEX：客户端还要读回一行控制应答（CTL START/STOP/STATUS 的 OK/ERR）。
+        // 旧的像素兜底客户端用 PipeDirection.Out 连 DUPLEX 服务端同样可以，互不影响。
         HANDLE pipe = CreateNamedPipeW(pipeName.c_str(),
-            PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES,
-            1u << 20,   // 出缓冲（不用）
+            4u << 10,   // 出缓冲：控制应答只有一两百字节
             1u << 20,   // 入缓冲：一次最多吞 1MB，像素按块读
             5000, &sa);
 
@@ -617,6 +1033,8 @@ static bool g_serviceMode = false;   // true = 由 SCM 拉起；false = 手动�
 static DWORD WINAPI RunServiceBody(LPVOID)
 {
     InitializeCriticalSection(&g.cs);
+    InitializeCriticalSection(&g_overlayCs);
+    g_overlayCsReady = true;
     g_statePipe = weframe::StatePipePath();
     Log("supervisor service body start (pid=%lu session=%lu statePipe=%ls standalone=%d)",
         (unsigned long)GetCurrentProcessId(), (unsigned long)CurrentSessionId(),

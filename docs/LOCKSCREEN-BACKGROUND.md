@@ -1,4 +1,4 @@
-# 锁屏背景组件（静态图片 / Wallpaper Engine）
+# 锁屏背景组件（静态图片 / Wallpaper Engine / 视频壁纸）
 
 锁屏布局里新增了一类组件：\`ComponentKind.Background\`。它不参与组件列表的 z-order ——
 渲染层永远把它铺在所有组件之下、铺满整块画布，坐标与宽高对背景没有意义
@@ -11,8 +11,9 @@
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
 | \`Kind\` | \`Background\` | 组件种类 |
-| \`BackgroundMode\` | \`none\` / \`color\` / \`image\` / \`wallpaperEngine\` | 写进 settings.json 时就是这四个小驼峰字符串 |
+| \`BackgroundMode\` | \`none\` / \`color\` / \`image\` / \`wallpaperEngine\` / \`wallpaperEngineVideo\` / \`transparent\` | 写进 settings.json 时就是这些小驼峰字符串 |
 | \`BackgroundImagePath\` | 路径 | png / jpg / jpeg / bmp / gif / webp |
+| \`BackgroundWeVideoPath\` | 路径 | 视频壁纸的视频文件（见下面的「Wallpaper Engine 视频壁纸」一节） |
 | \`BackgroundColor\` | \`#RRGGBB\` / \`#AARRGGBB\` | 纯色；也是图片不可用时、以及动态壁纸首帧到达前的兜底色 |
 | \`BackgroundOpacity\` | 0 ~ 1 | 背景整体不透明度 |
 | \`BackgroundBlur\` | 0 ~ 64（设计稿像素） | 模糊；**只有 WPF 实现了**（BlurEffect） |
@@ -43,7 +44,9 @@
 
 - \`color\` → 纯色；
 - \`image\` → 图片；路径不可用 / 解码失败退回纯色；
-- \`wallpaperEngine\` → 实时画面；首帧到达前先铺纯色占位，不会有黑屏闪一下。
+- \`wallpaperEngine\` → 实时画面；首帧到达前先铺纯色占位，不会有黑屏闪一下；
+- \`wallpaperEngineVideo\` → \`MediaElement\` 直接播 WE 的视频壁纸（见下文）；路径不可用 /
+  \`MediaFailed\` 时退回纯色。
 
 模糊在 \`OverlayWindow.ApplyBackgroundBlur()\` 里做：模型是**设计稿像素**，按
 \`窗口宽 / CanvasWidth\` 换算成设备无关像素再套 \`BlurEffect\`；半径为 0 时把 \`Effect\` 置空
@@ -102,6 +105,118 @@
   画面由 Absentia 抓、经 SupervisorSvc 转存进共享内存，见下面的「跨进程帧通道」。
 - 捕获期间会持续占用 GPU 合成与一点 CPU（15fps × 2560×1080 的 CPU 拷贝），
   只在遮罩 / 编辑器打开、以及锁屏推帧期间运行。
+
+## Wallpaper Engine 视频壁纸（wallpaperEngineVideo）
+
+### 为什么要这一模式
+
+WE 的壁纸分两类，用 `project.json` 的 `type` 区分（本机 2026-12-13 实测，497 个 workshop 目录）：
+
+- `"type": "video"`：内容就是一个视频文件（`file` 字段，本机 62 个全是 `.mp4`），**外部可以直接播放**；
+- `"type": "Scene"`：`scene.pkg` 里的 shader + 3D 模型 + 纹理，必须由 WE 自己的引擎渲染，外部复现不了
+  （本机 387 个）；另有 4 个 `type` 为空、44 个目录根本没有 `project.json`。
+
+原来的 `wallpaperEngine` 模式是「用 Windows.Graphics.Capture 抓 WE 渲染窗口」，它有两个绕不过去的限制：
+抓的是**屏幕上正在画的东西**，所以锁屏 / 安全桌面阶段会停摆（跨进程帧通道那一节就是为了缓解它），
+而且它要求 WE 正在桌面上跑。视频壁纸没有这两个问题：**解码与播放都在我们自己的进程里做**，
+锁屏之后照放（WPF 遮罩阶段；Winlogon overlay 见下面的限制）。
+
+### 扫描（Core，可单测）
+
+两个文件，都是纯逻辑、不碰 WPF：
+
+- `src/Absentia.Core/WallpaperEngineLocator.cs` —— 找 WE 在哪。
+  主路径是 `...\steamapps\common\wallpaper_engine\config.json`（读其中的 `?installdirectory`），
+  再由 `steamapps\common\wallpaper_engine` 上两级得到 `steamapps`，拼出 `steamapps\workshop\content\431960`。
+  候选位置 = Steam 默认安装目录（Program Files / Program Files (x86)）+ 每块固定磁盘上的
+  `SteamLibrary` / `Steam` / `SteamLibrary2` / `Games\SteamLibrary`。**不读注册表**（Core 不引 NuGet），
+  也支持显式传入安装目录 / workshop 内容目录 / config.json 路径（以后加「手动指定」设置项就走这条口子）。
+- `src/Absentia.Core/WallpaperEngineVideoScanner.cs` —— 遍历 `431960\*\project.json`，只留 `type == "video"`，
+  读 `title` / `file` / `preview` / 目录名（workshop id），返回 `WallpaperEngineVideo`
+  （`WorkshopId` / `Title` / `VideoPath` / `PreviewPath` / `ProjectDirectory`）。
+
+健壮性策略（`WallpaperEngineVideoScannerTests` 逐条钉住）：
+
+| 情况 | 处理 |
+| --- | --- |
+| 没有 `project.json`（本机 44 个） | 静默跳过 |
+| JSON 损坏 / 不是 UTF-8 | 跳过并写一条 warn |
+| 有 BOM 的 UTF-16（FF FE / FE FF） | 照常解析（WE 编辑器有时会写成宽字符） |
+| `type` 不是 `video`（Scene / Web / 空） | 跳过 |
+| `file` 缺失 / 路径非法 / 视频文件不存在 | 跳过（选了也只会黑屏） |
+| `preview` 缺失或指向不存在的文件 | **只跳过预览图**：条目保留、`PreviewPath = null`，排序排到最后 |
+| `title` 缺失 | 退回视频文件名，再退回 workshop id |
+
+排序：有预览图的在前 → 标题（`OrdinalIgnoreCase`）→ workshop id（保证稳定）。
+本机实测：497 个目录扫出 **62 个视频壁纸**，耗时约 **30 ms**（36 张 `preview.jpg` + 26 张 `preview.gif`）。
+
+### 编辑器 UI
+
+- 背景属性面板的「背景来源」下拉新增一项 **「Wallpaper Engine 视频壁纸（直接播放）」**
+  （`BackgroundMode.WallpaperEngineVideo`，JSON 写 `wallpaperEngineVideo`，数字写法 `5`）。
+- 选中后显示「视频文件」路径框 + **「选择壁纸…」** 按钮；路径框可以直接粘贴绝对路径。
+- 「选择壁纸…」打开独立对话框 `WallpaperEngineVideoPickerWindow`（`ChromeWindow` 壳，1080×720）：
+  - 顶部：说明（为什么只列 video）+ 扫描状态（共 N 个 / 有预览图的 M 个 / 来源目录）；
+  - 搜索框按标题过滤（大小写不敏感）；
+  - 4 列 `UniformGrid` 缩略图网格：`preview.gif` / `preview.jpg` 等比裁切 + 标题（两行截断）+ 文件名 / workshop id；
+    当前配置里那个壁纸带「当前」角标，并在打开时**预选中**；选中项描边高亮（2px Accent）；
+  - 双击缩略图 = 「使用选中」；「取消」/ Esc / 关闭按钮 = 一个字段都不写；
+  - 空状态显示「没有找到 Wallpaper Engine 视频壁纸」+ 说明：找不到 WE 时列出**检查过的路径**（前 6 条），
+    找到 WE 但没有视频壁纸时说明「已扫描 <目录>，里面没有 type = "video" 的壁纸」以及 Scene 为什么不可用。
+- 扫描在后台线程（`Task.Run`）跑，缩略图也在这条线程上解码并 `Freeze()`，UI 只负责填列表。
+
+### 渲染（WPF 遮罩）
+
+`OverlayWindow.xaml` 的背景层多一层 `MediaElement`：
+
+```xml
+<MediaElement x:Name="BackgroundVideo" Stretch="UniformToFill" IsMuted="True"
+              LoadedBehavior="Manual" UnloadedBehavior="Manual"
+              MediaEnded="OnBackgroundVideoEnded" MediaFailed="OnBackgroundVideoFailed"/>
+```
+
+- `LoadedBehavior=Manual`：窗口 `Loaded`（以及 `BackgroundVideoSource` 变化）时由 code-behind
+  显式 `Position=0` + `Play()`，避免窗口还没建好就开始解码；
+- 循环：`MediaEnded` 里把位置拉回 0 再 `Play()`（MediaElement 没有原生 Loop）；
+- 视频路径不可用（空 / 文件不存在 / 扩展名不像视频）→ `OverlayViewModel` 退回纯色并写日志，
+  不会出现「黑屏且没有任何解释」；
+- 解码失败 / 不支持的容器 → `MediaFailed` → `OverlayViewModel.ReportVideoFailure()`：
+  关掉视频层、退回纯色、日志里留下原因；
+- 关窗时 `Stop()` + `Close()`，释放文件句柄。
+
+**为什么视频模式必须切成非分层窗口**：`MediaElement` 的视频面由 DWM 单独合成，
+`AllowsTransparency=True`（WS_EX_LAYERED + 逐像素 alpha）的窗口拿不到这一层，实际表现是
+「其它内容都在、视频区域黑 / 透明」。所以 `LockScreenBackground.UsesVideoWallpaper()` 为真时，
+`OverlayManager` 在 `Show()` 之前调用 `OverlayWindow.UseOpaqueVideoWindow()`：
+`AllowsTransparency=false`、窗口底色换成 `OverlayBg`。`transparent` 模式仍然保持分层窗口，
+两者互斥、按背景模式二选一。
+
+### 编辑器画布
+
+画布上不播视频（每次拖滑块开一路解码器不值当），显示 WE 自己写的预览图
+（`preview.gif` / `preview.jpg`，WPF 的 `Image` 只画第一帧）；没有预览图时退回纯色。
+真播效果在遮罩里。
+
+### 限制：Winlogon overlay 阶段会退回纯色
+
+本轮只做了 WPF 侧。锁屏升级到 **Winlogon overlay**（`cp/cp-test/Overlay.cpp`，跑在安全桌面上）
+之后，背景由 C++ 用 GDI 绘制，它还不认识 `wallpaperEngineVideo`：
+
+- C++ 侧会走「未知模式 → 不画背景」的兜底，视觉上就是纯色（与 `none` 一致）；
+- `AppHost.StartWinlogonWeFramePump()` 对视频模式直接返回并记一条日志：
+  「锁屏：背景是 Wallpaper Engine 视频壁纸；Winlogon overlay 的 C++ 侧还不支持视频，锁屏阶段会退回纯色」；
+- 在 C++ 侧支持视频需要 Media Foundation + 跨会话，成本高，**后续单独排期**。
+
+### 验证与未验证
+
+- 已验证（纯逻辑 + 离屏）：①扫描器在本机真实 workshop 目录上跑通（62 个、约 30 ms，
+  抽样 `3790716675` / `3787353838` / `3787777594` 的路径与预览图正确）；②坏数据用例全部通过；
+  ③`settings.json` 往返能存住 `backgroundWeVideoPath`；④解决方案 0 错误 0 警告，单测全绿。
+- **需要真机验证**（本轮没有 Show() 任何窗口）：把背景设成视频壁纸 → 触发缺席遮罩 →
+  视频是否循环播放、无声、铺满；点亮后按 EscapeSequence 解锁是否正常；
+  以及带「模糊」时 `BlurEffect` 与 `MediaElement` 的合成是否正常（效果上可能模糊不到视频本身）。
+- 未验证：`.webm` 等容器在系统 WMF 解码器缺失时的表现（预期 `MediaFailed` → 纯色 + 日志）；
+  多显示器（每屏一个遮罩窗口、各自一个 `MediaElement`）的解码与显存开销。
 
 ## C++ overlay（cp/cp-test/Overlay.cpp）
 
@@ -199,13 +314,97 @@ C# 侧：\`src/Absentia.Core/WinlogonWeFrameProtocol.cs\`（生产者，\`Winlog
   以及锁屏期间 WGC 是否持续出帧（锁屏后 session 1 的 DWM 是否还在合成桌面）。
   验证入口：\`tools/verify-weframe.ps1 -Install\` / \`-CrossSession\`。
 
+## 透明模式（transparent）：让 Wallpaper Engine 自己画锁屏壁纸
+
+### 为什么要它
+
+用户的 Wallpaper Engine 设置里勾了「覆盖壁纸图像」+「覆盖锁屏图像」，锁屏上本来就有动态壁纸。
+原来 overlay 用不透明的 `#0B0D10` 铺满整屏、再靠「抓 WE 帧 → 跨会话 → 贴图」把画面搬过来；
+既然下层已经有壁纸，正确做法是把 overlay 变成**只画信息组件的透明层**，帧通道整条都不需要。
+
+### WE 到底画在哪一层（2026-12-13 调查）
+
+- WE 自己的日志 `wallpaper_engine/log.txt` 里，「覆盖锁屏图像」的每一步都指向 **WinRT 静态图片接口**：
+  `WinRTUtil setlockscreen path: ...\WallpaperEngineLockOverride_randomXXXX.jpg` ->
+  `LockScreen::SetImageFileAsync called.`（配置项 `general.user.overridelockscreen = true`）。
+  也就是说这条设置本身写的是**一张静态 JPG**。
+- 但用户实测（临时退出 Absentia → Win+L）锁屏壁纸是**动的**。两者不矛盾：WE 还有自己的
+  SYSTEM 服务（`wallpaperservice32.exe`，session 0），说明另有一条把画面送进 Winlogon 桌面的路径。
+- 对本次实现来说两条路径的结论一样：**只要我们的层是透明的，LogonUI 桌面上有什么就透出什么**。
+  想确认 WE 的窗口到底压不压在我们上面，用下面的 `--probe-desktop` 探针（需要 SYSTEM）。
+
+### 实现（cp/cp-test/Overlay.cpp）
+
+- 新增背景模式 `transparent`（枚举值 4，JSON 里写 `"transparent"`，也认 `alpha` / `transparency`），
+  C++ 侧 `BGK_Transparent = 4`。
+- `PaintBackground` 在 transparent 下一个像素都不画（`g_bgDrawnMode = 4`）；`PaintFrame` 也不再
+  自铺遮罩底色（底色由分层绘制准备）。
+- 窗口转成 **per-pixel alpha 分层窗口**：`WS_EX_LAYERED` + `UpdateLayeredWindow(..., ULW_ALPHA)`。
+  为什么不是 `LWA_COLORKEY`：色键只有二值透明，时钟的细笔画与圆角卡片的抗锯齿会变成硬台阶。
+  为什么不直接 `GDI → 32bpp DIB`：**GDI 写字不写 alpha 通道**，alpha 恒为 0，整层会消失；
+  把文字改成 GDI+ 又会让排版与 WPF 对不上（HintCard 的逐像素对照会红）。
+- 所以用**两遍绘制反解覆盖率**（与内容颜色无关，数学上精确）：
+
+  ```text
+  第 1 遍：铺纯黑再画一遍 → 像素 = t·C（正好是预乘 alpha 的颜色）
+  第 2 遍：铺纯白再画一遍 → 像素 = t·C + (1-t)·255
+  相减：(B - A) = (1-t)·255  ⇒  alpha = 255 - mean(B-A)
+  ```
+
+  alpha 是连续值，GDI 文字 / GDI+ 圆角 / 抗锯齿边缘都按真实覆盖率还原。
+  代价：每次重画画两遍 + 一次逐像素合成（1080p 约 10~20ms，4K 约 50~80ms）；
+  overlay 只在秒边界 / 状态变化时重画（1Hz 量级），可以接受。
+- 透明层里禁用 ClearType（`ANTIALIASED_QUALITY`）：子像素彩边会被烘进预乘颜色，换壁纸就成了彩色描边。
+- 背景模式在 settings.json 里热切换时由 `SyncLayerMode()` 动态加 / 摘 `WS_EX_LAYERED`，
+  其它模式仍然是原来的不透明 GDI 双缓冲（行为不变）。
+- `SaveWindowBmp` 在分层模式下改成导出合成好的预乘位图（分层窗口的窗口 DC 里没有内容）。
+
+### 离屏验证（不建窗口、不切桌面）
+
+```powershell
+# 写 <out>.bmp（预乘 BGRA）+ <out>-checker.bmp（叠在棋盘格上的预览）
+Overlay.exe --render-layer D:\tmp\layer.bmp 1600 675
+# 想验证某份 settings.json 的真实效果（不强制改背景模式）：
+$env:ABSENTIA_RENDER_LAYER_KEEP_BG = '1'
+```
+
+本机实测（1600×675，用户当前布局）：`alpha0=1061550`（98.3% 完全透明）、`half=2549`（抗锯齿边缘）、
+`full=15901`（组件本体），角落像素 `00000000`，全图预乘不变式（RGB ≤ alpha）零违例；
+`--render-frame` 在同一份设置下报 `background=transparent`。
+
+### 已知影响 / 需要真机确认
+
+1. **LogonUI 的凭据界面也会透出来**：overlay 仍然会 `PokeLogonUI()` 点击切到凭据界面，
+   透明之后那个密码框 / 磁贴就看得见了。如果不想让它出现，需要在透明模式下去掉那次点击
+   （`lock.pokeLogonUI` 这类开关），这是产品取舍，本期没有改。
+2. **z-order**：`HideLogonUI()` 只是把 LogonUI 压到我们下面（不是隐藏），透明区域照常透出。
+   理论上 DWM 不会把「只被 alpha=0 像素覆盖」的 LogonUI 判成遮挡，但**必须在真机锁一次屏确认**
+   动态壁纸没有冻住。
+3. **鼠标**：分层窗口 alpha=0 的区域不接收输入，点会落到 LogonUI 上；键盘仍被低级钩子吞掉。
+4. 分层模式下 `--render-frame` 的前 3 张现场截图（`live-*.bmp`）写的是合成层，不是屏幕像素。
+
+### 探针：安全桌面的窗口树
+
+`Overlay.exe --probe-desktop [out.txt]`：打开 `WinSta0\Winlogon`、把它挂到当前线程（只影响本线程），
+按 z-order 从上到下把顶层窗口的 类名 / 标题 / 进程 / 矩形 / TOPMOST·LAYERED 标志写进日志与文本。
+普通用户 token 打不开安全桌面（`err=5`），要用 winlogon token 拉起：
+
+```powershell
+& 'C:\Program Files\Absentia\cp\Supervisor.exe' 'C:\Program Files\Absentia\cp\Overlay.exe' `
+  --probe-desktop C:\ProgramData\Absentia\desktop-tree.txt
+```
+
+这条输出能直接回答「WE 的窗口在不在我们上面」「LogonUI 是不是 topmost」，不需要锁屏也能取证。
 ## 编辑器
 
 - 工具条新增「背景」按钮：没有背景组件就加一个，有就选中它（背景在画布上只是一枚固定屏幕尺寸的
-  「背景 · 图片 / 纯色 / Wallpaper Engine」标记，因为按设计坐标缩放后会小到点不中）。
-- 画布最底层显示背景预览（与遮罩同一套规则，含 Wallpaper Engine 的实时画面）。
-- 右键背景标记 → 属性面板里有：背景来源下拉、图片路径 + 「浏览…」、纯色 + 预设色块、
-  不透明度、模糊，以及 Wallpaper Engine 的捕获状态（失败原因直接显示在这里）。
+  「背景 · 图片 / 纯色 / Wallpaper Engine / WE 视频壁纸」标记，因为按设计坐标缩放后会小到点不中）。
+- 画布最底层显示背景预览（与遮罩同一套规则，含 Wallpaper Engine 的实时画面；视频壁纸显示 preview 图）。
+- 右键背景标记 → 属性面板里有：背景来源下拉、图片路径 + 「浏览…」、视频路径 + 「选择壁纸…」
+  （打开 4 列缩略图网格的壁纸选择器）、纯色 + 预设色块、不透明度、模糊，
+  以及 Wallpaper Engine 的捕获状态（失败原因直接显示在这里）。
+- 「背景来源」下拉新增「Wallpaper Engine 视频壁纸（直接播放）」，属性面板里同时给出
+  「Winlogon overlay 阶段会退回纯色」的提示（本轮 C++ 侧不做视频）。
 - 背景没有「字号 / 字体 / 文字颜色 / 对齐」，属性面板对背景隐藏这几组；X / Y / 宽 / 高只决定标记位置。
 
 ## 验证方式
@@ -213,9 +412,10 @@ C# 侧：\`src/Absentia.Core/WinlogonWeFrameProtocol.cs\`（生产者，\`Winlog
 没有 Show() 任何窗口，全部是离屏渲染 + 纯逻辑测试：
 
 - \`dotnet test\`：Core 单测覆盖模型默认值、旧配置兼容、JSON 往返、未知枚举、图片路径判定、
-  颜色 / 不透明度 / 模糊夹取；
+  颜色 / 不透明度 / 模糊夹取；视频壁纸另有 \`WallpaperEngineVideoScannerTests\`（扫描 / 定位 / 坏数据跳过 /
+  排序）与 \`LockScreenBackgroundTests\` 里的视频路径、视频预览图、\`wallpaperEngineVideo\` 往返用例；
 - 离屏渲染验证（临时工装，不在仓库里）：\`OverlayWindow\` + \`RenderTargetBitmap\` 检查纯色 / 图片 /
-  实时画面三态与实际像素，编辑器画布与属性面板同样离屏渲染出图；
+  实时画面等各态与实际像素，编辑器画布与属性面板同样离屏渲染出图；
 - \`Overlay.exe --render-frame\`：C++ 侧背景 + 组件排版出图（1600×675）。
 
 ## 构建注意

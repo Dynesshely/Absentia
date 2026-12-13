@@ -423,11 +423,26 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         try
         {
             var background = LockScreenBackground.Find(_settings.LockScreen);
-            if (background?.BackgroundMode != BackgroundMode.WallpaperEngine)
+
+            // 视频壁纸只有 WPF 遮罩能播（MediaElement）；Winlogon overlay 的 C++ 侧本轮还不支持视频，
+            // 锁屏阶段会退回纯色。这条日志就是「视频锁屏后停了不是 bug」的现场证据。
+            if (background?.BackgroundMode == BackgroundMode.WallpaperEngineVideo)
             {
-                Log.Info("锁屏：背景不是 Wallpaper Engine，不向 Winlogon overlay 推帧");
+                Log.Info("锁屏：背景是 Wallpaper Engine 视频壁纸；Winlogon overlay 的 C++ 侧还不支持视频，"
+                    + "锁屏阶段会退回纯色（WPF 遮罩里的视频播放不受影响）");
                 return;
             }
+
+            if (background?.BackgroundMode != BackgroundMode.WallpaperEngine)
+            {
+                Log.Info($"锁屏：背景不是 Wallpaper Engine（{(background is null ? "没有背景组件" : background.BackgroundMode.ToString())}），不向 Winlogon overlay 推帧");
+                return;
+            }
+
+            // 这条日志是「本该推帧」的唯一证据：现场只看得到它、看不到下面的
+            // "已连上" / "首帧已送出"，就说明卡在管道或捕获这一段。
+            Log.Info($"锁屏：背景是 Wallpaper Engine，开始向 Winlogon overlay 推帧"
+                + $"（管道 {WinlogonWeFrame.ResolvePipeName()}，服务侧共享内存 {WinlogonWeFrame.ResolveMappingName()}）");
 
             _weFramePump ??= new WinlogonWeFramePump();
             _weFramePump.Start();

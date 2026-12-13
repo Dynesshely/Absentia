@@ -4,6 +4,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using Absentia.App.ViewModels;
+using Absentia.Core;
 using Absentia.Interop;
 
 namespace Absentia.App;
@@ -21,7 +22,34 @@ public partial class OverlayWindow : Window
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
         SizeChanged += (_, _) => ApplyBackgroundBlur();
+        Loaded += (_, _) => ApplyVideoSource();
         Closed += OnClosed;
+    }
+
+    /// <summary>
+    /// 把遮罩切成**非分层**窗口 —— 视频壁纸模式必须这么做。
+    /// <para>
+    /// 原因：<see cref="System.Windows.Controls.MediaElement"/> 的视频面由 DWM 单独合成，
+    /// <c>AllowsTransparency=True</c>（WS_EX_LAYERED + 逐像素 alpha）的窗口拿不到这一层，
+    /// 实际表现是「窗口其它内容都在、视频区域透明/黑」。代价是这类窗口不能再有逐像素透明，
+    /// 所以只在背景模式是 <see cref="BackgroundMode.WallpaperEngineVideo"/> 时切（transparent
+    /// 模式仍然要分层），并由窗口自己的底色 <c>OverlayBg</c> 顶上原来透出去的那块。
+    /// </para>
+    /// <para>必须在 <see cref="Window.Show"/> 之前调用：窗口一旦建好 HWND，改这两个属性会抛异常。</para>
+    /// </summary>
+    public void UseOpaqueVideoWindow()
+    {
+        try
+        {
+            AllowsTransparency = false;
+            Background = TryFindResource("OverlayBg") as Brush
+                ?? new SolidColorBrush(Color.FromRgb(0x0B, 0x0D, 0x10));
+        }
+        catch (InvalidOperationException ex)
+        {
+            // 已经 Show 过了：不崩，让视频层自己去失败（MediaFailed 会退回纯色）
+            Log.Warn("遮罩：切换到非分层窗口失败，视频壁纸可能只显示黑屏 - " + ex.Message);
+        }
     }
 
     /// <summary>按物理像素铺满指定显示器（进程为 per-monitor v2 DPI 感知）。</summary>
@@ -47,13 +75,109 @@ public partial class OverlayWindow : Window
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
         ApplyBackgroundBlur();
+        ApplyVideoSource();
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(OverlayViewModel.BackgroundBlur))
-            ApplyBackgroundBlur();
+        switch (e.PropertyName)
+        {
+            case nameof(OverlayViewModel.BackgroundBlur):
+                ApplyBackgroundBlur();
+                break;
+            case nameof(OverlayViewModel.BackgroundVideoSource):
+                ApplyVideoSource();
+                break;
+        }
     }
+
+    /// <summary>
+    /// 按 ViewModel 的 <see cref="OverlayViewModel.BackgroundVideoSource"/> 开 / 停 MediaElement。
+    /// 媒体文件是懒打开的：只有真的显示视频时才会去读盘、拉解码器。
+    /// </summary>
+    private void ApplyVideoSource()
+    {
+        var source = _viewModel?.BackgroundVideoSource;
+        if (source is null)
+        {
+            StopVideo();
+            return;
+        }
+
+        // 窗口还没加载时 Play() 会被忽略（LoadedBehavior=Manual）；Loaded 里会再调一次
+        if (!IsLoaded)
+            return;
+
+        try
+        {
+            if (BackgroundVideo.Source != source)
+                BackgroundVideo.Source = source;
+
+            BackgroundVideo.Position = TimeSpan.Zero;
+            BackgroundVideo.Play();
+            Log.Info("背景：开始播放 Wallpaper Engine 视频壁纸 - " + source.LocalPath);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("背景：启动视频播放失败 - " + ex.Message);
+            _viewModel?.ReportVideoFailure(ex.Message);
+        }
+    }
+
+    private void StopVideo()
+    {
+        try
+        {
+            BackgroundVideo.Stop();
+            BackgroundVideo.Close();
+            BackgroundVideo.Source = null;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("背景：停止视频播放时出错 - " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 媒体打开后再确认一次在播：`Play()` 如果在文件还没打开时调用，有可能被 MediaElement 忽略
+    /// （LoadedBehavior=Manual 时没有"自动开播"兜底），这里补一次。
+    /// </summary>
+    private void OnBackgroundVideoOpened(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.ShowBackgroundVideo != true)
+            return;
+
+        try
+        {
+            // MediaElement 没有 SyncState 之类的只读状态可查，再次 Play() 对"已经在播"是幂等的
+            BackgroundVideo.Play();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("背景：视频打开后启动播放失败 - " + ex.Message);
+        }
+    }
+
+    /// <summary>MediaElement 没有原生循环开关：播完把位置拉回 0 再播。</summary>
+    private void OnBackgroundVideoEnded(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.ShowBackgroundVideo != true)
+            return;
+
+        try
+        {
+            BackgroundVideo.Position = TimeSpan.Zero;
+            BackgroundVideo.Play();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("背景：视频循环播放失败 - " + ex.Message);
+        }
+    }
+
+    /// <summary>解码器缺失 / 文件损坏 / 不支持的容器：退回纯色，日志里留下原因。</summary>
+    private void OnBackgroundVideoFailed(object sender, ExceptionRoutedEventArgs e) =>
+        _viewModel?.ReportVideoFailure(e.ErrorException?.Message);
 
     /// <summary>
     /// 背景模糊：模型里的半径是「设计稿像素」，这里按「窗口宽 / 画布宽」换算成设备无关像素，
@@ -94,6 +218,7 @@ public partial class OverlayWindow : Window
             return;
 
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        StopVideo();
         // 释放壁纸捕获引用 + 停表：遮罩关掉之后没有任何理由继续抓桌面
         _viewModel.Stop();
         _viewModel = null;

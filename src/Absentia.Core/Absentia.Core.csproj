@@ -4,6 +4,11 @@
     <Version>0.5.0</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>Absentia.Core</RootNamespace>
+    <!--
+      共享内存直写（WinlogonWeFrameWriter）要往映射区里做 Interlocked 与 memcpy，
+      这块内存不是 CLR 对象，只能用指针 + Span<byte> 表达。
+    -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

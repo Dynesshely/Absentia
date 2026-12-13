@@ -127,6 +127,10 @@ public class LockScreenBackgroundTests
 
     [Theory]
     [InlineData("""{"backgroundMode":"image"}""", BackgroundMode.Image)]
+    [InlineData("""{"backgroundMode":"transparent"}""", BackgroundMode.Transparent)]
+    [InlineData("""{"backgroundMode":"Transparent"}""", BackgroundMode.Transparent)]
+    [InlineData("""{"backgroundMode":"ALPHA"}""", BackgroundMode.Transparent)]
+    [InlineData("""{"backgroundMode":4}""", BackgroundMode.Transparent)]
     [InlineData("""{"backgroundMode":"wallpaperEngine"}""", BackgroundMode.WallpaperEngine)]
     [InlineData("""{"backgroundMode":"wallpaper_engine"}""", BackgroundMode.WallpaperEngine)]
     [InlineData("""{"backgroundMode":"COLOR"}""", BackgroundMode.Color)]
@@ -176,6 +180,52 @@ public class LockScreenBackgroundTests
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    [Fact]
+    public void Transparent_mode_roundtrips_as_the_literal_transparent()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "absentia-bg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var store = new SettingsStore(dir);
+            var settings = new Settings();
+            settings.LockScreen.Components.Add(new LockScreenComponent
+            {
+                Kind = ComponentKind.Background,
+                BackgroundMode = BackgroundMode.Transparent,
+            });
+
+            store.Save(settings);
+            Assert.Contains("\"transparent\"", File.ReadAllText(store.Path));
+
+            var reloaded = store.Load();
+            var background = Assert.Single(reloaded.LockScreen.Components, c => c.Kind == ComponentKind.Background);
+            Assert.Equal(BackgroundMode.Transparent, background.BackgroundMode);
+
+            // 数字写法 4 也认（手写 / 老配置），且不会和已有的 0..3 撞号
+            Assert.Equal(BackgroundMode.Transparent, BackgroundModeJsonConverter.Parse("transparent"));
+            Assert.Equal("transparent", BackgroundModeJsonConverter.ToJsonValue(BackgroundMode.Transparent));
+            Assert.Equal(BackgroundMode.WallpaperEngine, BackgroundModeJsonConverter.Parse("wallpaperEngine"));
+            Assert.Equal("wallpaperEngine", BackgroundModeJsonConverter.ToJsonValue(BackgroundMode.WallpaperEngine));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Transparent_counts_as_an_active_background_but_draws_nothing()
+    {
+        var component = Background();
+        component.BackgroundMode = BackgroundMode.Transparent;
+
+        // 「生效」= 窗口要切成透明形态；它自己不画像素，所以 C++ 侧的 background 分支写 4=transparent
+        Assert.True(LockScreenBackground.IsRenderable(component));
+        Assert.Contains("透明", LockScreenBackground.Describe(component));
     }
 
     [Fact]
@@ -330,6 +380,9 @@ public class LockScreenBackgroundTests
         component.BackgroundMode = BackgroundMode.WallpaperEngine;
         Assert.Contains("Wallpaper Engine", LockScreenBackground.Describe(component));
 
+        component.BackgroundMode = BackgroundMode.Transparent;
+        Assert.Contains("透明", LockScreenBackground.Describe(component));
+
         Assert.Equal("没有背景组件", LockScreenBackground.Describe(null));
     }
 
@@ -352,6 +405,7 @@ public class LockScreenBackgroundTests
         var original = LockScreenComponentFactory.CreateDefault(ComponentKind.Background);
         original.BackgroundMode = BackgroundMode.Image;
         original.BackgroundImagePath = @"C:\pics\a.png";
+        original.BackgroundWeVideoPath = @"C:\we\1\a.mp4";
         original.BackgroundColor = "#010203";
         original.BackgroundOpacity = 0.75;
         original.BackgroundBlur = 6;
@@ -360,6 +414,7 @@ public class LockScreenBackgroundTests
 
         Assert.Equal(original.BackgroundMode, clone.BackgroundMode);
         Assert.Equal(original.BackgroundImagePath, clone.BackgroundImagePath);
+        Assert.Equal(original.BackgroundWeVideoPath, clone.BackgroundWeVideoPath);
         Assert.Equal(original.BackgroundColor, clone.BackgroundColor);
         Assert.Equal(original.BackgroundOpacity, clone.BackgroundOpacity);
         Assert.Equal(original.BackgroundBlur, clone.BackgroundBlur);
@@ -370,5 +425,181 @@ public class LockScreenBackgroundTests
     {
         // 默认布局保持「没有背景」：加背景必须由用户显式添加，旧用户升级后界面不变
         Assert.DoesNotContain(LockScreenLayout.Default().Components, c => c.Kind == ComponentKind.Background);
+    }
+
+    // ---------------- Wallpaper Engine 视频壁纸 ----------------
+
+    [Fact]
+    public void Video_wallpaper_mode_roundtrips_with_its_own_path_field()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "absentia-bg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var store = new SettingsStore(dir);
+            var settings = new Settings();
+            settings.LockScreen.Components.Add(new LockScreenComponent
+            {
+                Kind = ComponentKind.Background,
+                BackgroundMode = BackgroundMode.WallpaperEngineVideo,
+                BackgroundWeVideoPath = @"C:\we\431960\3790716675\clip.mp4",
+            });
+
+            store.Save(settings);
+            var text = File.ReadAllText(store.Path);
+            Assert.Contains("\"wallpaperEngineVideo\"", text);
+            Assert.Contains("\"backgroundWeVideoPath\"", text);
+
+            var reloaded = store.Load();
+            var restored = Assert.Single(reloaded.LockScreen.Components, c => c.Kind == ComponentKind.Background);
+            Assert.Equal(BackgroundMode.WallpaperEngineVideo, restored.BackgroundMode);
+            Assert.Equal(@"C:\we\431960\3790716675\clip.mp4", restored.BackgroundWeVideoPath);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("wallpaperEngineVideo", BackgroundMode.WallpaperEngineVideo)]
+    [InlineData("WallpaperEngineVideo", BackgroundMode.WallpaperEngineVideo)]
+    [InlineData("wallpaper_engine_video", BackgroundMode.WallpaperEngineVideo)]
+    [InlineData("wevideo", BackgroundMode.WallpaperEngineVideo)]
+    [InlineData("video", BackgroundMode.WallpaperEngineVideo)]
+    [InlineData("wallpaperEngine", BackgroundMode.WallpaperEngine)]
+    public void Video_wallpaper_mode_parses_its_aliases(string text, BackgroundMode expected)
+    {
+        Assert.Equal(expected, BackgroundModeJsonConverter.Parse(text));
+    }
+
+    [Fact]
+    public void Video_wallpaper_mode_uses_a_distinct_numeric_value()
+    {
+        Assert.Equal(5, (int)BackgroundMode.WallpaperEngineVideo);
+        Assert.Equal("wallpaperEngineVideo", BackgroundModeJsonConverter.ToJsonValue(BackgroundMode.WallpaperEngineVideo));
+
+        var json = """{ "backgroundMode": 5 }""";
+        var component = JsonSerializer.Deserialize<LockScreenComponent>(json, Json);
+        Assert.Equal(BackgroundMode.WallpaperEngineVideo, component!.BackgroundMode);
+    }
+
+    [Fact]
+    public void Video_path_must_have_a_supported_extension_and_exist()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "absentia-bg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var mp4 = Path.Combine(dir, "clip.mp4");
+            var txt = Path.Combine(dir, "clip.txt");
+            File.WriteAllBytes(mp4, [0, 0, 0, 0]);
+            File.WriteAllText(txt, "not a video");
+
+            var component = Background();
+            component.BackgroundMode = BackgroundMode.WallpaperEngineVideo;
+
+            component.BackgroundWeVideoPath = mp4;
+            Assert.Equal(mp4, LockScreenBackground.ResolveVideoPath(component));
+            Assert.True(LockScreenBackground.UsesVideoWallpaper(component));
+
+            component.BackgroundWeVideoPath = txt;
+            Assert.Null(LockScreenBackground.ResolveVideoPath(component));
+
+            component.BackgroundWeVideoPath = Path.Combine(dir, "missing.mp4");
+            Assert.Null(LockScreenBackground.ResolveVideoPath(component));
+
+            component.BackgroundWeVideoPath = "  ";
+            Assert.Null(LockScreenBackground.ResolveVideoPath(component));
+
+            component.BackgroundWeVideoPath = @"C:\bad*name\a.mp4";
+            Assert.Null(LockScreenBackground.ResolveVideoPath(component));
+
+            Assert.Null(LockScreenBackground.ResolveVideoPath(null));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("mp4", true)]
+    [InlineData("MP4", true)]
+    [InlineData("webm", true)]
+    [InlineData("mkv", false)]
+    [InlineData("png", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Supported_video_extensions_are_case_insensitive(string? extension, bool expected)
+    {
+        Assert.Equal(expected, LockScreenBackground.HasSupportedVideoExtension(extension is null ? null : "x." + extension));
+    }
+
+    [Fact]
+    public void Video_preview_image_is_found_next_to_the_video()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "absentia-bg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            var mp4 = Path.Combine(dir, "clip.mp4");
+            File.WriteAllBytes(mp4, [0]);
+
+            var component = Background();
+            component.BackgroundMode = BackgroundMode.WallpaperEngineVideo;
+            component.BackgroundWeVideoPath = mp4;
+
+            // 没有预览图时返回 null（编辑器画布退回纯色）
+            Assert.Null(LockScreenBackground.ResolveVideoPreviewPath(component));
+
+            var jpg = Path.Combine(dir, "preview.jpg");
+            File.WriteAllBytes(jpg, [0]);
+            Assert.Equal(jpg, LockScreenBackground.ResolveVideoPreviewPath(component));
+
+            // gif 优先（WE 的动态预览）
+            var gif = Path.Combine(dir, "preview.gif");
+            File.WriteAllBytes(gif, [0]);
+            Assert.Equal(gif, LockScreenBackground.ResolveVideoPreviewPath(component));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void UsesVideoWallpaper_requires_visibility_and_the_video_mode()
+    {
+        var component = Background();
+
+        component.BackgroundMode = BackgroundMode.WallpaperEngineVideo;
+        Assert.True(LockScreenBackground.UsesVideoWallpaper(component));
+
+        component.Visible = false;
+        Assert.False(LockScreenBackground.UsesVideoWallpaper(component));
+
+        component.Visible = true;
+        component.BackgroundMode = BackgroundMode.WallpaperEngine;
+        Assert.False(LockScreenBackground.UsesVideoWallpaper(component));
+
+        component.Kind = ComponentKind.Text;
+        component.BackgroundMode = BackgroundMode.WallpaperEngineVideo;
+        Assert.False(LockScreenBackground.UsesVideoWallpaper(component));
+
+        Assert.False(LockScreenBackground.UsesVideoWallpaper(null));
+    }
+
+    [Fact]
+    public void Describe_explains_the_video_wallpaper_mode()
+    {
+        var component = Background();
+        component.BackgroundMode = BackgroundMode.WallpaperEngineVideo;
+        component.BackgroundWeVideoPath = @"C:\missing\clip.mp4";
+
+        Assert.Contains("退回纯色", LockScreenBackground.Describe(component));
     }
 }

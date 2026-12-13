@@ -18,6 +18,25 @@ public enum BackgroundMode
 
     /// <summary>Wallpaper Engine 动态壁纸：WPF 用 Windows.Graphics.Capture 抓渲染窗口（见 WallpaperCaptureService）。</summary>
     WallpaperEngine = 3,
+
+    /// <summary>
+    /// 透明：一个像素都不画，整层透出下层画面。锁屏 overlay 会因此切换到 per-pixel alpha
+    /// 的分层窗口（WS_EX_LAYERED + UpdateLayeredWindow），让 LogonUI 上 Wallpaper Engine
+    /// 自己画的动态壁纸原样透上来，我们只保留时钟 / 状态 / 提示卡片这些信息组件。
+    /// </summary>
+    Transparent = 4,
+
+    /// <summary>
+    /// Wallpaper Engine 的「视频类型」壁纸：直接由 WPF 的 MediaElement 播放 mp4
+    /// （路径取 <see cref="LockScreenComponent.BackgroundWeVideoPath"/>）。
+    /// <para>
+    /// 跟 <see cref="WallpaperEngine"/>（抓 WE 渲染窗口的实时画面）的区别：不依赖
+    /// Windows.Graphics.Capture，因此锁屏 / 安全桌面阶段不会因为「抓不到桌面」而停摆；
+    /// 但只对 <c>project.json</c> 里 <c>type = "video"</c> 的壁纸有效，Scene 类型复现不了
+    /// （见 <see cref="WallpaperEngineVideoScanner"/>）。
+    /// </para>
+    /// </summary>
+    WallpaperEngineVideo = 5,
 }
 
 /// <summary>
@@ -107,6 +126,13 @@ public sealed class LockScreenComponent
 
     /// <summary>image 模式的图片路径（png / jpg / bmp）。为空或文件不存在时渲染层退回纯色。</summary>
     public string? BackgroundImagePath { get; set; }
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式的视频文件绝对路径（一般是 <c>...\431960\&lt;id&gt;\*.mp4</c>）。
+    /// 由编辑器的「选择壁纸…」对话框写入（扫描结果见 <see cref="WallpaperEngineVideoScanner"/>）；
+    /// 为空或文件不存在时渲染层退回纯色。
+    /// </summary>
+    public string? BackgroundWeVideoPath { get; set; }
 
     /// <summary>color 模式（以及 image 加载失败时的兜底）的纯色，#RRGGBB 或 #AARRGGBB。</summary>
     public string? BackgroundColor { get; set; } = LockScreenBackground.DefaultColor;

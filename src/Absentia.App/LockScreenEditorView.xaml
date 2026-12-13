@@ -23,6 +23,18 @@
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
 
+        <!-- transparent 模式在画布上的表示：棋盘格 = 这一层什么都不画，透出下面的画面 -->
+        <DrawingBrush x:Key="TransparentChecker" TileMode="Tile" Stretch="None"
+                      Viewport="0,0,24,24" ViewportUnits="Absolute"
+                      Viewbox="0,0,24,24" ViewboxUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <DrawingGroup>
+                    <GeometryDrawing Brush="#262B33" Geometry="M0,0 H24 V24 H0 Z"/>
+                    <GeometryDrawing Brush="#1B1F26" Geometry="M0,0 H12 V12 H0 Z M12,12 H24 V24 H12 Z"/>
+                </DrawingGroup>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+
         <!-- 属性面板里「标签 + 输入框」的一行 -->
         <Style x:Key="PropertyLabel" TargetType="TextBlock" BasedOn="{StaticResource FieldLabel}">
             <Setter Property="Margin" Value="0,0,0,4"/>
@@ -197,7 +209,9 @@
                         LostMouseCapture="DesignSurface_LostMouseCapture">
                     <!--
                         画布背景层：与真实遮罩一样铺在最底层（在 ItemsControl 之下），
-                        保证组件列表的 z-order 与锁屏一致。三层互斥，规则在 VM 里（RefreshCanvasBackground）。
+                        保证组件列表的 z-order 与锁屏一致。各层互斥，规则在 VM 里（RefreshCanvasBackground）。
+                        视频壁纸在画布上只显示 WE 的预览图（preview.gif / preview.jpg），
+                        真播视频留给锁屏遮罩的 MediaElement。
                     -->
                     <Grid x:Name="CanvasBackground"
                           Width="{Binding PreviewCanvasWidth}"
@@ -205,12 +219,16 @@
                           IsHitTestVisible="False"
                           Visibility="{Binding CanvasBackgroundVisible, Converter={StaticResource BoolToVis}}">
                         <Grid x:Name="CanvasBackgroundHost" Opacity="{Binding CanvasBackgroundOpacity}">
+                            <Rectangle Fill="{StaticResource TransparentChecker}"
+                                       Visibility="{Binding CanvasShowTransparent, Converter={StaticResource BoolToVis}}"/>
                             <Rectangle Fill="{Binding CanvasBackgroundBrush}"
                                        Visibility="{Binding CanvasShowColor, Converter={StaticResource BoolToVis}}"/>
                             <Image Source="{Binding CanvasBackgroundImage}" Stretch="UniformToFill"
                                    Visibility="{Binding CanvasShowImage, Converter={StaticResource BoolToVis}}"/>
                             <Image Source="{Binding CanvasBackgroundFrame}" Stretch="UniformToFill"
                                    Visibility="{Binding CanvasShowWallpaper, Converter={StaticResource BoolToVis}}"/>
+                            <Image Source="{Binding CanvasBackgroundVideoPreview}" Stretch="UniformToFill"
+                                   Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}"/>
                         </Grid>
                     </Grid>
 
@@ -419,6 +437,19 @@
                                               ItemTemplate="{StaticResource LabelItemTemplate}"
                                               SelectedItem="{Binding SelectedItem.SelectedBackgroundMode, Mode=TwoWay}"/>
 
+                                    <!-- transparent：说清它依赖什么，免得被当成「背景没生效」 -->
+                                    <Border Margin="0,10,0,0" Padding="10" CornerRadius="8"
+                                            Background="{StaticResource SurfaceAlt}"
+                                            BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                            Visibility="{Binding SelectedItem.IsBackgroundTransparentMode, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                                       Text="透明模式不画任何背景：锁屏上由系统自己的锁屏壁纸（Wallpaper Engine 的「覆盖锁屏图像」）透上来，我们只保留时钟 / 状态 / 提示卡片。"/>
+                                            <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                       Text="锁屏 overlay 用 per-pixel alpha 分层窗口实现：透明区域不接收鼠标，不影响下面的登录界面。"/>
+                                        </StackPanel>
+                                    </Border>
+
                                     <!-- 图片：路径 + 浏览 -->
                                     <StackPanel Margin="0,10,0,0"
                                                 Visibility="{Binding SelectedItem.ShowBackgroundImageFields, Converter={StaticResource BoolToVis}}">
@@ -493,6 +524,39 @@
                                                    Text="{Binding WallpaperCaptureStatus}"/>
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0"
                                                    Text="用 Windows.Graphics.Capture 抓桌面渲染层；首帧到达前先用纯色占位。"/>
+                                    </StackPanel>
+
+                                    <!-- Wallpaper Engine 视频壁纸：视频路径 + 选择壁纸… -->
+                                    <StackPanel Margin="0,10,0,0"
+                                                Visibility="{Binding SelectedItem.ShowBackgroundVideoFields, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="视频文件（mp4 / webm 等）" Style="{StaticResource PropertyLabel}"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding SelectedItem.BackgroundWeVideoPath, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="可以直接粘贴完整路径；一般由「选择壁纸…」写入"/>
+                                            <Button Grid.Column="1" Content="选择壁纸…"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Margin="6,0,0,0" Padding="10,0"
+                                                    Command="{Binding SelectedItem.PickWallpaperEngineVideoCommand}"
+                                                    ToolTip="从 Wallpaper Engine 的 workshop 目录里挑一个视频壁纸"/>
+                                        </Grid>
+                                        <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
+                                                   Text="{Binding SelectedItem.BackgroundSummary}"/>
+
+                                        <Border Margin="0,10,0,0" Padding="10" CornerRadius="8"
+                                                Background="{StaticResource SurfaceAlt}"
+                                                BorderBrush="{StaticResource Line}" BorderThickness="1">
+                                            <StackPanel>
+                                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                                           Text="WPF 遮罩用 MediaElement 直接播放这个视频（循环、静音、等比铺满），不依赖桌面上有没有 Wallpaper Engine 在跑。视频文件不存在 / 解码失败时退回上面的纯色并写日志。"/>
+                                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                           Text="注意：锁屏升级到 Winlogon overlay 后由 C++ 侧绘制，它还不支持视频，这一阶段会退回纯色（本轮只做了 WPF 侧）。"/>
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </StackPanel>
                             </StackPanel>

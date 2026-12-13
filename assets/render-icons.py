@@ -38,8 +38,9 @@ ICO_SIZES = (16, 24, 32, 48, 64)
 CP_SIZES = (48, 60, 72, 84, 96, 120, 144)
 ALL_SIZES = tuple(sorted(set(ICO_SIZES) | set(CP_SIZES)))
 
-# 当前 CP 内嵌版本：v4（圆角卡片；想退回纯线稿就把这里改成 absentia-tile-v3）
-CP_VARIANT = "absentia-tile-v4"
+# 当前 CP 内嵌版本：v5（纯透明：白色圆脸 + 四角扫描线，无卡片/底色/渐变）
+# 想换回旧版就把这里改成 absentia-tile-v4 / absentia-tile-v3
+CP_VARIANT = "absentia-tile-v5"
 
 CP_HEADER = os.path.join(
     os.path.dirname(ASSETS), "cp", "AbsentiaCredentialProvider", "TileImageData.h")
@@ -88,14 +89,39 @@ def flatten_transparent(path, bg=TRANSPARENT_RGB):
     return changed
 
 
-def render_set(svg_name, prefix, sizes, flat=False):
+def clear_transparent_rgb(path):
+    """把 alpha==0 的像素 RGB 清零（v5 要求「透明 = 0,0,0,0」）。
+
+    Inkscape 导出的 PNG 里透明区 RGB 是 (80,80,80)（它把画布底色写进了像素），
+    这类像素在丢弃 alpha 的渲染路径上会变成一块灰方块。v5 要求干净的全透明，
+    所以渲染后统一清零。
+    """
+    img = Image.open(path).convert("RGBA")
+    px = img.load()
+    w, h = img.size
+    changed = 0
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a == 0 and (r, g, b) != (0, 0, 0):
+                px[x, y] = (0, 0, 0, 0)
+                changed += 1
+    if changed:
+        img.save(path)
+    return changed
+
+
+def render_set(svg_name, prefix, sizes, flat=False, flatten=True, clear_transparent=False):
     svg_path = os.path.join(ASSETS, svg_name)
     result = {}
     for s in sizes:
         name = (prefix + ".png") if flat else ("%s-%d.png" % (prefix, s))
         out = os.path.join(ASSETS, name)
         render(svg_path, out, s)
-        flatten_transparent(out)
+        if clear_transparent:
+            clear_transparent_rgb(out)
+        elif flatten:
+            flatten_transparent(out)
         result[s] = out
     return result
 
@@ -333,7 +359,9 @@ def build_preview(mono, prefix, fill=None):
 
 def main():
     variants = [
-        ("absentia-tile-v4.svg", "absentia-tile-v4", True),
+        # v5：纯透明背景，透明像素 RGB 必须是 0 —— 不跑 flatten_transparent
+        ("absentia-tile-v5.svg", "absentia-tile-v5", True),
+        ("absentia-tile-v4.svg", "absentia-tile-v4", False),
         ("absentia-tile-v3.svg", "absentia-tile-v3", False),
         ("absentia-tile.svg", "absentia-tile", False),
         ("absentia-tile-v2-a.svg", "absentia-tile-v2-a", False),
@@ -342,7 +370,10 @@ def main():
     maps = {}
     for svg_name, prefix, _primary in variants:
         print("== 渲染 %s ==" % svg_name)
-        m = render_set(svg_name, prefix, ALL_SIZES)
+        # v5 要求透明区 RGB=0：既不能刷成卡片底色，还要把 Inkscape 的 (80,80,80) 清零
+        m = render_set(svg_name, prefix, ALL_SIZES,
+                       flatten=(prefix != "absentia-tile-v5"),
+                       clear_transparent=(prefix == "absentia-tile-v5"))
         for s, p in m.items():
             verify(p, s)
         maps[prefix] = m

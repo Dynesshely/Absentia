@@ -24,6 +24,15 @@ public static class LockScreenBackground
         new[] { "png", "jpg", "jpeg", "bmp", "gif", "webp" };
 
     /// <summary>
+    /// 「Wallpaper Engine 视频壁纸」认的视频扩展名（不含点，小写）。
+    /// 装不装得了解码器是运行时的事（WPF 的 MediaElement 走系统 WMF）；这里只挡住
+    /// 明显不是视频的路径（用户手改成 .txt 之类），真正的解码失败由 MediaElement 的
+    /// MediaFailed 兜底退回纯色。
+    /// </summary>
+    public static readonly IReadOnlyList<string> SupportedVideoExtensions =
+        new[] { "mp4", "m4v", "mov", "wmv", "avi", "webm" };
+
+    /// <summary>
     /// 取布局里的背景组件：第一个可见的 <see cref="ComponentKind.Background"/>。
     /// 同时存在多个时只认第一个（渲染层只有一层背景，多出来的在编辑器里仍然可以选中 / 删除）。
     /// </summary>
@@ -81,6 +90,91 @@ public static class LockScreenBackground
         var extension = Path.GetExtension(path.Trim()).TrimStart('.').ToLowerInvariant();
         return extension.Length > 0 && SupportedImageExtensions.Contains(extension);
     }
+
+    /// <summary>视频扩展名是否受支持（大小写不敏感，不检查文件是否存在）。</summary>
+    public static bool HasSupportedVideoExtension(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        var extension = Path.GetExtension(path.Trim()).TrimStart('.').ToLowerInvariant();
+        return extension.Length > 0 && SupportedVideoExtensions.Contains(extension);
+    }
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式下实际可用的视频路径：扩展名受支持且文件存在；否则返回 null，
+    /// 调用方（WPF 遮罩 / 编辑器画布）退回纯色并写日志。
+    /// </summary>
+    public static string? ResolveVideoPath(LockScreenComponent? component)
+    {
+        if (component is null)
+            return null;
+
+        var path = component.BackgroundWeVideoPath?.Trim();
+        if (string.IsNullOrEmpty(path))
+            return null;
+
+        if (!HasSupportedVideoExtension(path))
+            return null;
+
+        try
+        {
+            return File.Exists(path) ? path : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 视频壁纸的预览图（WPF 的 Image 只能画第一帧，所以拿 WE 自己写的 preview.gif / preview.jpg
+    /// 当编辑器画布缩略图）。视频路径不可用或同级没有预览图时返回 null。
+    /// </summary>
+    public static string? ResolveVideoPreviewPath(LockScreenComponent? component)
+    {
+        var videoPath = ResolveVideoPath(component);
+        if (videoPath is null)
+            return null;
+
+        string? directory;
+        try
+        {
+            directory = Path.GetDirectoryName(videoPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrEmpty(directory))
+            return null;
+
+        foreach (var name in WallpaperEngineVideoScanner.PreviewFileNames)
+        {
+            var candidate = Path.Combine(directory, name);
+            try
+            {
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 这个背景是不是「Wallpaper Engine 视频壁纸」且会真的画东西。
+    /// 遮罩窗口据此决定要不要切成非分层窗口（MediaElement 的视频面在 AllowsTransparency
+    /// 窗口里不会被合成，见 docs/LOCKSCREEN-BACKGROUND.md）。
+    /// </summary>
+    public static bool UsesVideoWallpaper(LockScreenComponent? component) =>
+        component is { Kind: ComponentKind.Background, Visible: true }
+        && component.BackgroundMode == BackgroundMode.WallpaperEngineVideo;
 
     /// <summary>把 #RRGGBB / #AARRGGBB / RRGGBB 规范成 # 开头；不合法时退回 <see cref="DefaultColor"/>。</summary>
     public static string NormalizeColor(string? value)
@@ -140,13 +234,18 @@ public static class LockScreenBackground
                 ? "图片 " + Path.GetFileName(path)
                 : "图片（路径不可用，退回纯色）",
             BackgroundMode.WallpaperEngine => "Wallpaper Engine 动态壁纸",
+            BackgroundMode.WallpaperEngineVideo => ResolveVideoPath(component) is { } video
+                ? "Wallpaper Engine 视频壁纸 " + Path.GetFileName(video)
+                : "Wallpaper Engine 视频壁纸（路径不可用，退回纯色）",
+            BackgroundMode.Transparent => "透明（透出系统锁屏壁纸 / Wallpaper Engine）",
             _ => "不画背景",
         };
     }
 }
 
 /// <summary>
-/// <see cref="BackgroundMode"/> 的 JSON 读写：写成 <c>none</c> / <c>color</c> / <c>image</c> / <c>wallpaperEngine</c>
+/// <see cref="BackgroundMode"/> 的 JSON 读写：写成 <c>none</c> / <c>color</c> / <c>image</c> /
+/// <c>wallpaperEngine</c> / <c>wallpaperEngineVideo</c> / <c>transparent</c>
 /// （与其余枚举的 camelCase 写法一致），读的时候未知值一律退回 <see cref="BackgroundMode.None"/>。
 /// </summary>
 /// <remarks>
@@ -160,13 +259,15 @@ public sealed class BackgroundModeJsonConverter : JsonConverter<BackgroundMode>
         if (reader.TokenType == JsonTokenType.String)
             return Parse(reader.GetString());
 
-        // 数字（老版本或手写）也认：0/1/2/3
+        // 数字（老版本或手写）也认：0/1/2/3/4/5
         if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var number))
             return number switch
             {
                 1 => BackgroundMode.Color,
                 2 => BackgroundMode.Image,
                 3 => BackgroundMode.WallpaperEngine,
+                4 => BackgroundMode.Transparent,
+                5 => BackgroundMode.WallpaperEngineVideo,
                 _ => BackgroundMode.None,
             };
 
@@ -192,6 +293,9 @@ public sealed class BackgroundModeJsonConverter : JsonConverter<BackgroundMode>
             "color" or "colour" or "solid" => BackgroundMode.Color,
             "image" or "picture" or "file" => BackgroundMode.Image,
             "wallpaperengine" or "wallpaper" or "we" => BackgroundMode.WallpaperEngine,
+            // 上面的别名都是精确匹配，不会把 wallpaperEngineVideo 吃掉；video / wevideo 是手写时的短写
+            "wallpaperenginevideo" or "wevideo" or "video" => BackgroundMode.WallpaperEngineVideo,
+            "transparent" or "transparency" or "alpha" => BackgroundMode.Transparent,
             _ => BackgroundMode.None,
         };
     }
@@ -202,6 +306,8 @@ public sealed class BackgroundModeJsonConverter : JsonConverter<BackgroundMode>
         BackgroundMode.Color => "color",
         BackgroundMode.Image => "image",
         BackgroundMode.WallpaperEngine => "wallpaperEngine",
+        BackgroundMode.WallpaperEngineVideo => "wallpaperEngineVideo",
+        BackgroundMode.Transparent => "transparent",
         _ => "none",
     };
 }

@@ -84,11 +84,14 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private Brush _canvasBackgroundBrush = Brushes.Transparent;
     private ImageSource? _canvasBackgroundImage;
     private ImageSource? _canvasBackgroundFrame;
+    private ImageSource? _canvasBackgroundVideoPreview;
     private double _canvasBackgroundOpacity = 1.0;
     private double _canvasBackgroundBlur;
     private bool _canvasShowColor;
     private bool _canvasShowImage;
     private bool _canvasShowWallpaper;
+    private bool _canvasShowVideoPreview;
+    private bool _canvasShowTransparent;
     private bool _canvasWallpaperAttached;
 
     /// <param name="layout">要编辑的布局（会被复制，不会改到传进来的实例）。</param>
@@ -647,11 +650,13 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
     // ---------------- 画布背景预览 ----------------
     // 画布最底层画什么，与遮罩的 OverlayViewModel.RefreshBackground 是同一套规则：
-    // 纯色 / 图片 / Wallpaper Engine 实时画面三选一，图片不可用时退回纯色。
+    // 纯色 / 图片 / Wallpaper Engine 实时画面 / 视频壁纸预览图（/ 透明白格）互斥，图片不可用时退回纯色。
     // 背景组件本身在画布上只画一枚可点中的标记（见 ComponentItemViewModel.BackgroundChipText）。
 
-    /// <summary>画布背景层是否要显示（背景组件存在且 mode != none）。</summary>
-    public bool CanvasBackgroundVisible => _canvasShowColor || _canvasShowImage || _canvasShowWallpaper;
+    /// <summary>画布背景层是否要显示（只要有任意一层要画）。</summary>
+    public bool CanvasBackgroundVisible =>
+        _canvasShowColor || _canvasShowImage || _canvasShowWallpaper || _canvasShowVideoPreview
+        || _canvasShowTransparent;
 
     public Brush CanvasBackgroundBrush
     {
@@ -669,6 +674,17 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     {
         get => _canvasBackgroundFrame;
         private set => SetProperty(ref _canvasBackgroundFrame, value);
+    }
+
+    /// <summary>
+    /// 视频壁纸在画布上的缩略图：直接用 WE 自己写的 preview.gif / preview.jpg。
+    /// 真去播视频（MediaPlayer + 抓第一帧）会让编辑器每次拖滑块都开一路解码器，不值当；
+    /// 真实播放效果在锁屏遮罩里（OverlayWindow 的 MediaElement）。
+    /// </summary>
+    public ImageSource? CanvasBackgroundVideoPreview
+    {
+        get => _canvasBackgroundVideoPreview;
+        private set => SetProperty(ref _canvasBackgroundVideoPreview, value);
     }
 
     public double CanvasBackgroundOpacity
@@ -701,6 +717,19 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         private set => SetProperty(ref _canvasShowWallpaper, value);
     }
 
+    public bool CanvasShowVideoPreview
+    {
+        get => _canvasShowVideoPreview;
+        private set => SetProperty(ref _canvasShowVideoPreview, value);
+    }
+
+    /// <summary>transparent 模式：画布上画棋盘格表示「这里什么都不画，透出下层」。</summary>
+    public bool CanvasShowTransparent
+    {
+        get => _canvasShowTransparent;
+        private set => SetProperty(ref _canvasShowTransparent, value);
+    }
+
     /// <summary>按当前背景组件重算画布背景层（属性面板一改就重算）。</summary>
     private void RefreshCanvasBackground()
     {
@@ -715,9 +744,12 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         var color = BackgroundVisuals.SolidBrush(active?.BackgroundColor);
         CanvasBackgroundBrush = color;
         CanvasBackgroundImage = null;
+        CanvasBackgroundVideoPreview = null;
         CanvasShowImage = false;
         CanvasShowWallpaper = false;
+        CanvasShowVideoPreview = false;
         CanvasShowColor = false;
+        CanvasShowTransparent = false;
 
         switch (mode)
         {
@@ -743,6 +775,27 @@ public sealed class LockScreenEditorViewModel : ObservableObject
                 CanvasShowColor = true;   // 首帧到达前用纯色占位
                 AttachCanvasWallpaper();
                 UpdateCanvasWallpaperFrame();
+                break;
+
+            case BackgroundMode.WallpaperEngineVideo:
+                var videoPreview = BackgroundVisuals.LoadImage(LockScreenBackground.ResolveVideoPreviewPath(active));
+                if (videoPreview is null)
+                {
+                    // 没有 preview.jpg / preview.gif（或视频路径不可用）：画布上退回纯色，
+                    // 属性面板的「背景」说明会写明「路径不可用」。
+                    CanvasShowColor = true;
+                }
+                else
+                {
+                    CanvasBackgroundVideoPreview = videoPreview;
+                    CanvasShowVideoPreview = true;
+                }
+
+                break;
+
+            case BackgroundMode.Transparent:
+                // 棋盘格 = 透明，等价于真实锁屏上「透出 LogonUI / Wallpaper Engine 壁纸」
+                CanvasShowTransparent = true;
                 break;
         }
 

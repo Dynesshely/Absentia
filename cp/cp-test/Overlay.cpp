@@ -6,6 +6,10 @@
 //
 // 只换了「读配置」与「绘制」两块；窗口创建、键盘钩子、PokeLogonUI、z-order 压制、
 // 定时刷新、状态管道、截图全部保持原样。
+//
+// 背景组件新增 transparent 模式（2026-12-13）：不画背景，窗口改成 per-pixel alpha 的
+// 分层窗口（WS_EX_LAYERED + UpdateLayeredWindow），让下面的 LogonUI 原样透上来 ——
+// 包括 Wallpaper Engine 自己画的动态锁屏壁纸。实现见「透明模式：per-pixel alpha 分层窗口」一节。
 #define NOMINMAX
 #include <windows.h>
 // GDI+ 只用来画 Hint 卡片的抗锯齿圆角（Gdiplus::GraphicsPath + SmoothingModeAntiAlias）。
@@ -16,6 +20,8 @@
 #include <cstring>
 #include <cstdarg>
 #include <cmath>
+#include <clocale>
+#include <cwctype>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -67,6 +73,21 @@ static bool g_held[256] = {};
 // 默认 escape 序列：右Shift 右Shift Esc Esc Esc
 static const int g_escapeSeq[] = { VK_RSHIFT, VK_RSHIFT, VK_ESCAPE, VK_ESCAPE, VK_ESCAPE };
 static const int g_escapeLen = 5;
+
+// 钩子回调里绝不能做任何可能阻塞的事：WH_KEYBOARD_LL 的回调一旦超过
+// LowLevelHooksTimeout（默认 300ms；Win7 起超时就把钩子从链上静默摘掉，不通知进程），
+// 进程会保留"钩子已装"的错觉却再也不收到按键 —— 现象就是"按多少次都没反应/要多按几轮"。
+// 所以匹配成功后只做两件不阻塞的事：置标志 + PostMessage；写日志、恢复 LogonUI、
+// 关窗口全部挪到主循环的消息泵里（见下面的 WM_APP_ESCAPE_MATCHED 分支）。
+static const UINT WM_APP_ESCAPE_MATCHED = WM_APP + 1;
+static volatile LONG g_escapeMatched = 0;
+
+// ---- 单实例保护 ------------------------------------------------------------
+// 一个会话只允许一个 overlay。历史上服务的 WatchThread 与 WTS_SESSION_LOCK 两条拉起
+// 路径没有互斥（supervisor.log 同一秒两条 "overlay launcher started"），两个进程各装
+// 一个 WH_KEYBOARD_LL 互相吞键，escape 序列要按好几轮才能把两个都关掉。
+// 命名互斥量是最后一道兜底：Local\ 命名空间带会话前缀，同会话的两个实例必然撞上。
+static HANDLE g_instanceMutex = nullptr;
 
 static void RestoreLogonUI();
 static void ForceForeground(HWND hwnd);
@@ -139,7 +160,9 @@ static bool PokeWithHidPoke(int timeoutMs)
 // 用户明确授权：用一次点击让 LogonUI 从「锁屏第一屏」切到凭据界面。
 // 实测点一下之后 overlay 就能稳定显示，所以这里把它自动化。
 // 优先走 HidPoke（虚拟 HID 鼠标，内核输入栈级别），不可用时回退 SendInput。
-static void PokeLogonUI()
+//
+// 返回值 = 这一次真的把点击送出去了（调用方据此决定要不要等 LogonUI 切换完）。
+static bool PokeLogonUI()
 {
     // 刚锁屏那一瞬间 LogonUI 可能还没建出窗口，直接回退 SendInput 会因为
     // 安全桌面的输入门控而无效，还会让我们提前显示、造成"闪一下 overlay"。
@@ -155,7 +178,7 @@ static void PokeLogonUI()
     if (!logonUi)
     {
         Log("PokeLogonUI: LogonUI never appeared");
-        return;
+        return false;
     }
 
     Log("PokeLogonUI: LogonUI ready hwnd=%p, sending click", logonUi);
@@ -163,7 +186,7 @@ static void PokeLogonUI()
     if (PokeWithHidPoke(15000))
     {
         Log("PokeLogonUI: virtual HID click sent via HidPoke");
-        return;
+        return true;
     }
 
     // 驱动不可用时才回退（结果可能无效，但至少保留原行为）
@@ -178,6 +201,7 @@ static void PokeLogonUI()
     up.type = INPUT_MOUSE;
     up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
     SendInput(1, &up, sizeof(INPUT));
+    return true;
 }
 
 // 独立桌面：overlay 跑在这里，LogonUI 在 Winlogon 桌面上完全不可见，
@@ -267,10 +291,10 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                     g_escapeIdx++;
                     if (g_escapeIdx >= g_escapeLen)
                     {
-                        Log("escape sequence matched, closing overlay");
-                        RestoreLogonUI();
+                        // 这里只记账 + 投递：不写文件、不碰窗口/桌面，回调必须在微秒级返回
                         g_escapeIdx = 0;
-                        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+                        if (InterlockedExchange(&g_escapeMatched, 1) == 0 && g_hwnd)
+                            PostMessageW(g_hwnd, WM_APP_ESCAPE_MATCHED, 0, 0);
                     }
                 }
                 else
@@ -288,12 +312,64 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
+// 抢「本会话唯一 overlay」的命名互斥量。返回 false 表示已经有一个在跑，调用方应立即退出。
+// 建不出互斥量（权限 / 名称非法）时放行：宁可多一个 overlay，也不要完全不显示锁屏。
+static bool AcquireSingleInstance()
+{
+    DWORD sessionId = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+
+    const std::wstring name = L"Local\\AbsentiaOverlay." + std::to_wstring((unsigned long)sessionId);
+    g_instanceMutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!g_instanceMutex)
+    {
+        Log("single-instance: CreateMutex(%ls) 失败 err=%lu，继续启动（不做去重）",
+            name.c_str(), (unsigned long)GetLastError());
+        return true;
+    }
+
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        Log("single-instance: session=%lu 已有 overlay 在跑（%ls），本实例 pid=%lu 直接退出",
+            (unsigned long)sessionId, name.c_str(), (unsigned long)GetCurrentProcessId());
+        CloseHandle(g_instanceMutex);
+        g_instanceMutex = nullptr;
+        return false;
+    }
+
+    Log("single-instance: 拿到 session=%lu 的 overlay 互斥量 %ls", (unsigned long)sessionId, name.c_str());
+    return true;
+}
+
 static char g_state[64] = "unknown";
 static double g_sim = 0.0;
 static volatile LONG g_running = 1;
 
+// 宽字符串 → UTF-8。日志统一按 UTF-8 落盘。
+// 为什么需要它：CRT 默认 locale 是 "C"，vfprintf 的 %ls 遇到非 ASCII 宽字符会**直接截断整行**
+// （实测：路径 "...\测试 图片\背景 测试.png" 只写出 "...\absentia\"），
+// 结果就是"图片加载失败"的日志恰好缺了最关键的那段路径 —— 诊断时等于没日志。
+// 新写的日志一律用 %s + Utf8Of()；老调用点的 %ls 由 Log() 里那次 setlocale 兜住。
+static std::string Utf8Of(const std::wstring& text)
+{
+    if (text.empty())
+        return std::string();
+    const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(),
+        nullptr, 0, nullptr, nullptr);
+    if (need <= 0)
+        return std::string();
+    std::string out((size_t)need, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(),
+        out.data(), need, nullptr, nullptr);
+    return out;
+}
+
 static void Log(const char* fmt, ...)
 {
+    // UCRT 的 ".UTF8" locale 让 %ls 按 UTF-8 转窄字符；取不到就维持默认（老调用点退化为截断）。
+    static const bool logLocaleUtf8 = setlocale(LC_CTYPE, ".UTF8") != nullptr;
+    static_cast<void>(logLocaleUtf8);
+
     // 默认写到 ProgramData（SYSTEM 跑的时候自然可写）；普通用户跑探针时那个文件可能只允许
     // SYSTEM 追加，所以给一个环境变量覆盖口子（tools/verify-weframe.ps1 用它把日志收到临时目录）。
     static const std::wstring logPath = []()
@@ -516,6 +592,12 @@ struct LockLayout
     double canvasHeight = 1440.0;
     std::vector<LayoutComponent> components;
     std::wstring escapeHint = L"按 右Shift 右Shift Esc Esc Esc 进入系统锁屏";
+
+    /// 模拟点击（HidPoke）成功之后、显示 overlay 之前等多久。
+    /// LogonUI 收到点击后切到凭据界面要 200~500ms，抢在它切换途中显示就是"闪一下"。
+    /// settings.json 里是 <c>lock.pokeDelayMs</c>（默认 450，夹在 0~3000）。
+    int pokeDelayMs = 450;
+
     std::wstring path;   // 实际用的配置文件；空 = 内置默认布局
     FILETIME stamp = {}; // 用于热重载比对
 };
@@ -545,6 +627,11 @@ static FILETIME FileStamp(const std::wstring& path)
         stamp = data.ftLastWriteTime;
     return stamp;
 }
+
+// 当前生效的 settings.json 所在目录：图片模式里的**相对路径**以它为基准解析。
+// overlay 被服务拉起时 CWD 是 C:\Windows\System32，把相对路径当 CWD 解析必然 ENOENT，
+// 旧版本因此静默退回纯色（用户看到的就是"改成图片也还是纯黑"）。
+static std::wstring g_settingsDir;
 
 static bool ReadFileBytes(const std::wstring& path, std::string& out)
 {
@@ -619,6 +706,9 @@ static const int BGK_None = 0;
 static const int BGK_Color = 1;
 static const int BGK_Image = 2;
 static const int BGK_WallpaperEngine = 3;
+// 透明：一个像素都不画，窗口整体改成 per-pixel alpha 分层，让下层（LogonUI + Wallpaper
+// Engine 动态锁屏壁纸）原样透上来。见「透明模式：per-pixel alpha 分层窗口」。
+static const int BGK_Transparent = 4;
 
 static bool ParseHexColor(const std::string& text, COLORREF& out)
 {
@@ -784,11 +874,16 @@ static std::wstring FirstFamilyName(const std::wstring& family)
     return name.substr(begin, end - begin + 1);
 }
 
+// 透明层不能用 ClearType：子像素彩边会被烘进预乘颜色，换一张壁纸就成了彩色描边。
+// 分层绘制期间把它切成 TRUE，字体缓存键里带上这一位（两种字体互不覆盖）。
+static bool g_grayscaleText = false;
+
 struct FontEntry
 {
     std::wstring face;
     int height;
     int weight;
+    bool grayscale;
     HFONT font;
 };
 
@@ -810,20 +905,22 @@ static HFONT GetFont(const std::wstring& family, int height, int weight)
     const std::wstring face = FirstFamilyName(family);
     for (const auto& e : g_fonts)
     {
-        if (e.height == height && e.weight == weight && _wcsicmp(e.face.c_str(), face.c_str()) == 0)
+        if (e.height == height && e.weight == weight && e.grayscale == g_grayscaleText &&
+            _wcsicmp(e.face.c_str(), face.c_str()) == 0)
             return e.font;
     }
 
     if (height > -1) height = -1;
     if (height < -4000) height = -4000;
 
+    const DWORD quality = g_grayscaleText ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY;
     HFONT font = CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, quality,
         DEFAULT_PITCH | FF_DONTCARE, face.c_str());
     if (!font)
         font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
-    FontEntry entry = { face, height, weight, font };
+    FontEntry entry = { face, height, weight, g_grayscaleText, font };
     g_fonts.push_back(entry);
     return font;
 }
@@ -886,6 +983,7 @@ static int ParseBackgroundMode(const std::string& text)
     if (mode == "color" || mode == "colour" || mode == "solid") return BGK_Color;
     if (mode == "image" || mode == "picture" || mode == "file") return BGK_Image;
     if (mode == "wallpaperengine" || mode == "wallpaper" || mode == "we") return BGK_WallpaperEngine;
+    if (mode == "transparent" || mode == "transparency" || mode == "alpha") return BGK_Transparent;
     return BGK_None;
 }
 
@@ -936,6 +1034,18 @@ static bool ParseLayout(const std::string& text, LockLayout& out, std::wstring& 
 
     layout.canvasWidth = JNum(*section, "canvasWidth", layout.canvasWidth);
     layout.canvasHeight = JNum(*section, "canvasHeight", layout.canvasHeight);
+
+    // 点击后延迟显示：语义属于"锁屏行为"，所以键放在顶层 lock 段（与 C# LockSettings 一致），
+    // 而不是 lockScreen 段。缺省 / 非法值一律回 450，旧配置无需迁移。
+    {
+        auto lockSection = root.find("lock");
+        if (lockSection != root.end() && lockSection->is_object())
+        {
+            layout.pokeDelayMs = (int)JNum(*lockSection, "pokeDelayMs", 450.0);
+            if (layout.pokeDelayMs < 0) layout.pokeDelayMs = 0;
+            if (layout.pokeDelayMs > 3000) layout.pokeDelayMs = 3000;
+        }
+    }
     if (!(layout.canvasWidth > 1.0))
         layout.canvasWidth = 3413.0;
     if (!(layout.canvasHeight > 1.0))
@@ -1186,9 +1296,14 @@ static void LoadLayout()
                 parsed.stamp = FileStamp(path);
                 g_layout = parsed;
 
-                Log("layout: %ls -> canvas %.0fx%.0f, %d components, escapeHint=%ls",
-                    path.c_str(), g_layout.canvasWidth, g_layout.canvasHeight,
-                    (int)g_layout.components.size(), g_layout.escapeHint.c_str());
+                // 相对图片路径的基准目录（见 ResolveBackgroundImagePath）
+                const size_t slash = path.find_last_of(L"\\/");
+                g_settingsDir = slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+
+                Log("layout: %s -> canvas %.0fx%.0f, %d components, pokeDelay=%dms, escapeHint=%s",
+                    Utf8Of(path).c_str(), g_layout.canvasWidth, g_layout.canvasHeight,
+                    (int)g_layout.components.size(), g_layout.pokeDelayMs,
+                    Utf8Of(g_layout.escapeHint).c_str());
                 for (size_t i = 0; i < g_layout.components.size(); ++i)
                 {
                     const LayoutComponent& c = g_layout.components[i];
@@ -1198,9 +1313,9 @@ static void LoadLayout()
 
                     if (c.kind == CK_Background)
                     {
-                        Log("layout:       background mode=%d opacity=%.2f blur=%.2f（blur 仅 WPF） image=%ls",
+                        Log("layout:       background mode=%d opacity=%.2f blur=%.2f（blur 仅 WPF） image=%s",
                             c.backgroundMode, c.backgroundOpacity, c.backgroundBlur,
-                            c.backgroundImagePath.c_str());
+                            Utf8Of(c.backgroundImagePath).c_str());
                     }
                 }
                 return;
@@ -1218,6 +1333,7 @@ static void LoadLayout()
     }
 
     g_layout = DefaultLayout();
+    g_settingsDir.clear();
     ClearFontCache();
 }
 
@@ -1663,9 +1779,15 @@ static Gdiplus::Image* g_bgImage = nullptr;
 static IStream* g_bgImageStream = nullptr;    // GDI+ 解码期间必须保持有效，随 Image 一起缓存
 static std::wstring g_bgImagePath;
 static FILETIME g_bgImageStamp = {};
+static std::wstring g_bgImageKey;             // 路径 + 修改时间：判断预缩放副本是否还有效
 static Gdiplus::Bitmap* g_bgScaled = nullptr; // 预缩放到窗口尺寸的副本（每秒重画时省掉双三次插值）
 static int g_bgScaledW = 0;
 static int g_bgScaledH = 0;
+static std::wstring g_bgScaledKey;
+
+// 图片模式的诊断去重：路径为空 / 加载失败 / 预缩放失败都只记一次（重画是每秒一次，
+// 不去重会把 overlay.log 刷爆），换路径或换了结果才重新记。
+static std::wstring g_bgImageDiagKey;
 
 static void ReleaseBackgroundImage()
 {
@@ -1673,6 +1795,7 @@ static void ReleaseBackgroundImage()
     g_bgScaled = nullptr;
     g_bgScaledW = 0;
     g_bgScaledH = 0;
+    g_bgScaledKey.clear();
 
     delete g_bgImage;
     g_bgImage = nullptr;
@@ -1685,6 +1808,55 @@ static void ReleaseBackgroundImage()
 
     g_bgImagePath.clear();
     g_bgImageStamp = {};
+    g_bgImageKey.clear();
+}
+
+// 图片路径归一化：去首尾空白 → 展开 %ENV% → 相对路径按 settings.json 所在目录解析。
+// 与 C# 的 LockScreenBackground.ResolveImagePath 对齐（那边先 Trim 再判存在性），
+// 另外补两件 C# 不需要、C++ 侧却必须做的事：相对路径基准目录、环境变量展开。
+static std::wstring ResolveBackgroundImagePath(const std::wstring& raw)
+{
+    const size_t begin = raw.find_first_not_of(L" \t\r\n");
+    if (begin == std::wstring::npos)
+        return std::wstring();
+    const size_t end = raw.find_last_not_of(L" \t\r\n");
+    std::wstring path = raw.substr(begin, end - begin + 1);
+
+    if (path.find(L'%') != std::wstring::npos)
+    {
+        wchar_t expanded[1024] = {};
+        const DWORD n = ExpandEnvironmentStringsW(path.c_str(), expanded, 1024);
+        if (n > 0 && n <= 1024)
+            path.assign(expanded, (size_t)n - 1);
+    }
+
+    const bool absolute =
+        (path.size() >= 2 && path[1] == L':') ||                       // C:\...
+        (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\'); // \\server\share
+    if (!absolute && !g_settingsDir.empty())
+        path = g_settingsDir + L"\\" + path;
+    return path;
+}
+
+// 与 C# 的 LockScreenBackground.SupportedImageExtensions 同一份列表（小写、不含点）
+static bool HasSupportedImageExtensionW(const std::wstring& path)
+{
+    const size_t dot = path.find_last_of(L'.');
+    const size_t slash = path.find_last_of(L"\\/");
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash))
+        return false;
+
+    std::wstring ext = path.substr(dot + 1);
+    for (auto& ch : ext)
+        ch = (wchar_t)towlower(ch);
+
+    static const wchar_t* kSupported[] = { L"png", L"jpg", L"jpeg", L"bmp", L"gif", L"webp" };
+    for (const wchar_t* known : kSupported)
+    {
+        if (ext == known)
+            return true;
+    }
+    return false;
 }
 
 // 按 opacity 把纯色混到遮罩底色上（opacity=0 等价于不画）
@@ -1742,10 +1914,20 @@ static Gdiplus::Image* AcquireBackgroundImage(const std::wstring& path)
 
     ReleaseBackgroundImage();
 
+    if (!HasSupportedImageExtensionW(path))
+    {
+        // 与 WPF 的 SupportedImageExtensions 对齐：那边遇到 .ico / .avif 会直接当"没有图片"，
+        // 这里补一条日志说明原因，然后仍按 GDI+ 的能力尝试解码（解不了会在下面报"解码失败"）。
+        Log("background: 图片扩展名不在 WPF 支持列表（png/jpg/jpeg/bmp/gif/webp）里，仍尝试解码：%s",
+            Utf8Of(path).c_str());
+    }
+
     std::string bytes;
     if (!ReadImageBytes(path, bytes) || bytes.empty())
     {
-        Log("background: 读不到图片 %ls (err=%lu)", path.c_str(), GetLastError());
+        const DWORD err = GetLastError();
+        Log("background: 读不到图片 %s（err=%lu：不存在 / 无权限 / 0 字节 / 超过 64MB）",
+            Utf8Of(path).c_str(), err);
         return nullptr;
     }
 
@@ -1772,14 +1954,18 @@ static Gdiplus::Image* AcquireBackgroundImage(const std::wstring& path)
     g_bgImage = Gdiplus::Image::FromStream(g_bgImageStream);
     if (!g_bgImage || g_bgImage->GetLastStatus() != Gdiplus::Ok)
     {
-        Log("background: 解码失败 %ls", path.c_str());
+        Log("background: 解码失败 %s（GDI+ status=%d：格式不认识 / 文件截断 / 不支持的颜色空间）",
+            Utf8Of(path).c_str(), g_bgImage ? (int)g_bgImage->GetLastStatus() : -1);
         ReleaseBackgroundImage();
         return nullptr;
     }
 
     g_bgImagePath = path;
     g_bgImageStamp = stamp;
-    Log("background: 加载图片 %ls (%ux%u)", path.c_str(),
+    // 缓存键带上修改时间：同名文件被换成另一张图时，预缩放副本必须跟着失效
+    g_bgImageKey = path + L"|" + std::to_wstring(((unsigned long long)stamp.dwHighDateTime << 32) |
+        (unsigned long long)stamp.dwLowDateTime);
+    Log("background: 加载图片 %s (%ux%u)", Utf8Of(path).c_str(),
         g_bgImage->GetWidth(), g_bgImage->GetHeight());
     return g_bgImage;
 }
@@ -1847,12 +2033,31 @@ static weframe::Reader g_weReader;
 static weframe::FrameInfo g_weInfo;
 static std::vector<BYTE> g_wePixels;       // 本地副本：绘制期间服务可以继续更新映射
 static bool g_weHaveFrame = false;
+// 像素内容序号：只有"画面真的换了"才变。心跳重发（锁屏期间 WGC 不出帧时，写者每 500ms
+// 推进一次 frameCounter）不会改它，所以心跳不必再拷 11MB —— 只把帧龄刷新一下。
+// 旧服务端的头里 contentSeq 恒为 0（那 8 字节原来叫 reserved，memset 过），此时退回用
+// frameCounter 当内容键，行为与改造前完全一致。
+static uint64_t g_weContentKey = 0;
+static bool g_weHaveContentKey = false;
+static bool g_weHeartbeatLogged = false;
+static ULONGLONG g_weHeartbeatCount = 0;
 static bool g_weFresh = false;             // 最近一次判断：这一帧还算"新鲜"（3 秒内）
 static ULONGLONG g_weLastFrameTick = 0;    // 最近一次成功拿到新帧的时刻
 static ULONGLONG g_weNextOpen = 0;         // 打不开时下次重试的时间
 static bool g_weOpenFailLogged = false;
+static ULONGLONG g_weOpenFailLoggedAt = 0;
+static unsigned long long g_weOpenAttempts = 0;   // 打开尝试次数（日志里看"到底试过没有"）
 static bool g_weForcePoll = false;         // 探针模式要无视布局直接轮询
 static bool g_weFallbackLogged = false;
+static const char* g_weFallbackReason = nullptr;  // 当前退回纯色的原因（同一原因只记一次）
+static ULONGLONG g_weRetryPaintAt = 0;     // 已退回纯色：到点强制重画一次，把 WE 画面换回来
+static ULONGLONG g_weDrawFailLoggedAt = 0; // DrawWeFrame 失败日志限流
+static ULONGLONG g_weCopyFailLoggedAt = 0; // 像素拷贝被写者打断的日志限流
+static ULONGLONG g_weSolidSince = 0;       // 从什么时候开始退成纯色（0 = 现在画的是 WE 帧）
+static ULONGLONG g_weRetryDelay = 250;     // 退回纯色后强制重画的间隔：250ms 起，逐步退避到 1s
+                                           // （一直拿不到帧时别把整屏重画打成 4Hz）
+static ULONGLONG g_weReaderOpenTick = 0;   // 映射打开的时刻：用来区分"映射在但一直没有帧"
+static bool g_weEmptyLogged = false;       // "映射在但一帧都没有"只记一条
 
 // 当前布局里可见的背景组件是不是 wallpaperEngine
 static bool LayoutWantsWeFrame()
@@ -1866,7 +2071,13 @@ static bool LayoutWantsWeFrame()
     return false;
 }
 
-static bool WeFrameEnsureReader()
+// 打开共享内存（懒加载）。
+//   allowNow=true  ：绘制路径调用。忽略等待，最多每 200ms 试一次 —— 首屏那次 WM_PAINT
+//                    发生在主循环第一次轮询之前，旧版本就在这里判死；现在绘制路径自己也
+//                    会打开，首帧就能画上。
+//   allowNow=false ：主循环轮询，2s 一次退避，失败不空转。
+// 打不开不算"永久失败"：调用方下一次仍会进来，日志按 10 秒限流，不会刷屏。
+static bool WeFrameEnsureReader(bool allowNow)
 {
     if (g_weReader.IsOpen())
         return true;
@@ -1874,28 +2085,172 @@ static bool WeFrameEnsureReader()
     const ULONGLONG now = GetTickCount64();
     if (now < g_weNextOpen)
         return false;
-    g_weNextOpen = now + 2000;
+
+    const ULONGLONG backoff = allowNow ? 200 : 2000;
+    g_weNextOpen = now + backoff;
+    g_weOpenAttempts++;
 
     std::wstring error;
     if (g_weReader.Open(error))
     {
         g_weOpenFailLogged = false;
         g_weFallbackLogged = false;
-        Log("weframe: 已打开共享内存 %ls", weframe::MappingName().c_str());
+        g_weFallbackReason = nullptr;
+        g_weReaderOpenTick = now;
+        g_weEmptyLogged = false;
+
+        // 打开就立刻把头的关键字段打出来：现场一眼能看出是"服务没建共享内存"（打不开）
+        // 还是"建出来了但服务还没收到帧"（frameReady=0 / frameCounter=0）。
+        weframe::FrameInfo info;
+        if (weframe::TryReadInfo(g_weReader.header, info))
+        {
+            Log("weframe: 已打开共享内存 %s（第 %llu 次尝试）owner=pid%lu/session%lu "
+                "frameReady=%lu frameCounter=%llu content=%llu size=%ux%u",
+                Utf8Of(weframe::MappingName()).c_str(),
+                g_weOpenAttempts,
+                (unsigned long)info.ownerPid, (unsigned long)info.ownerSession,
+                (unsigned long)info.frameReady, (unsigned long long)info.frameCounter,
+                (unsigned long long)info.contentSeq,
+                (unsigned)info.width, (unsigned)info.height);
+        }
+        else
+        {
+            Log("weframe: 已打开共享内存 %s（第 %llu 次尝试；头暂时读不出快照：写者正在写或布局不认）",
+                Utf8Of(weframe::MappingName()).c_str(), g_weOpenAttempts);
+        }
         return true;
     }
 
-    if (!g_weOpenFailLogged)
+    if (!g_weOpenFailLogged || now - g_weOpenFailLoggedAt > 10000)
     {
         g_weOpenFailLogged = true;
-        Log("weframe: %ls（背景会退回纯色）", error.c_str());
+        g_weOpenFailLoggedAt = now;
+        Log("weframe: 打不开共享内存（第 %llu 次尝试）：%s —— 背景先退回纯色，"
+            "%llu ms 后自动重试（不是永久放弃）",
+            g_weOpenAttempts, Utf8Of(error).c_str(), (unsigned long long)backoff);
     }
     return false;
 }
 
 static void ReleaseWeFrameSurface();
 
-// 主循环每 tick 调一次。返回 true 表示画面来源变了（收到新帧 / 新鲜↔过期切换），需要重绘。
+// 读一次共享内存（必要时懒加载映射、必要时拷像素）。返回 true = 画面来源变了，需要重绘。
+// 主循环 tick 与 PaintBackground 都调它：绘制路径也调，才能保证"首次退回纯色"之后每次重画
+// 都真的会再试一次 WE，而不是依赖主循环某个条件恰好成立。
+static bool WeFramePullOnce(bool allowNow)
+{
+    bool changed = false;
+
+    if (!WeFrameEnsureReader(allowNow))
+    {
+        if (g_weFresh)
+        {
+            g_weFresh = false;
+            changed = true;
+        }
+        return changed;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+
+    weframe::FrameInfo info;
+    const bool hasInfo = weframe::TryReadInfo(g_weReader.header, info);
+    if (hasInfo && info.Ready())
+    {
+        g_weEmptyLogged = false;
+
+        const bool freshBefore = g_weFresh;
+        const uint64_t contentKey = info.contentSeq != 0 ? info.contentSeq : info.frameCounter;
+        const bool newPublish = !g_weHaveFrame || info.frameCounter != g_weInfo.frameCounter;
+        const bool newContent = !g_weHaveFrame || !g_weHaveContentKey || contentKey != g_weContentKey;
+
+        if (newContent)
+        {
+            const size_t need = (size_t)info.payloadBytes;
+            g_wePixels.resize(need);
+            if (weframe::TryReadPixels(g_weReader.header, info, g_wePixels.data(), g_wePixels.size()))
+            {
+                g_weInfo = info;
+                g_weHaveFrame = true;
+                g_weHaveContentKey = true;
+                g_weContentKey = contentKey;
+                g_weLastFrameTick = now;
+                changed = true;
+
+                if (info.frameCounter == 1 || info.frameCounter % 300 == 0)
+                {
+                    Log("weframe: 第 %llu 帧（内容 %llu）%ux%u stride=%u bytes=%u "
+                        "writer=pid%lu/session%lu owner=pid%lu/session%lu 直写=%d",
+                        (unsigned long long)info.frameCounter, (unsigned long long)info.contentSeq,
+                        (unsigned)info.width, (unsigned)info.height,
+                        (unsigned)info.stride, (unsigned)info.payloadBytes,
+                        (unsigned long)info.writerPid, (unsigned long)info.writerSession,
+                        (unsigned long)info.ownerPid, (unsigned long)info.ownerSession,
+                        info.DirectWriter() ? 1 : 0);
+                }
+            }
+            else
+            {
+                // seqlock 撞车：拷 11MB 期间写者又发布了新帧，这份拷贝作废、下一拍重来。
+                // 正常链路偶尔发生；如果每 10 秒都在记，说明写者太快 / 拷贝太慢，画面会卡。
+                if (now - g_weCopyFailLoggedAt > 10000)
+                {
+                    g_weCopyFailLoggedAt = now;
+                    Log("weframe: 像素拷贝被写者打断（frameCounter=%llu），本拍作废、下一拍重试",
+                        (unsigned long long)info.frameCounter);
+                }
+            }
+        }
+        else if (newPublish)
+        {
+            // 心跳：像素没变，只刷新帧龄。之前已经退回纯色的话要把画面恢复回去（changed）。
+            g_weInfo = info;
+            g_weLastFrameTick = now;
+            g_weHeartbeatCount++;
+            if (!freshBefore)
+                changed = true;
+
+            if (!g_weHeartbeatLogged)
+            {
+                g_weHeartbeatLogged = true;
+                Log("weframe: 收到心跳重发（像素未变，frameCounter=%llu content=%llu）—— "
+                    "写者还在，画面保持不动，不会退回纯色",
+                    (unsigned long long)info.frameCounter, (unsigned long long)info.contentSeq);
+            }
+        }
+    }
+
+    else if (!g_weEmptyLogged && !g_weHaveFrame && g_weReaderOpenTick != 0 && now - g_weReaderOpenTick > 2000)
+    {
+        // 映射建出来了、但从来没有任何一帧发布过 —— 卡在"Absentia 没推 / 服务没转存"这一段，
+        // 不是 Overlay 读不到共享内存。只记一次，避免每 tick 刷日志。
+        // 注意必须带 !g_weHaveFrame：写者每帧都会把 seq 置奇数，撞上那一刻 TryReadInfo 会失败，
+        // 不排除掉的话，"正常在出帧"的链路每几秒就会被冤枉一次。
+        g_weEmptyLogged = true;
+        Log("weframe: 共享内存已映射 %llu ms 但没有任何帧（frameReady=%lu frameCounter=%llu），"
+            "问题在服务侧或 Absentia 推帧那一端",
+            (unsigned long long)(now - g_weReaderOpenTick),
+            (unsigned long)(hasInfo ? info.frameReady : 0),
+            (unsigned long long)(hasInfo ? info.frameCounter : 0));
+    }
+
+    const bool fresh = g_weHaveFrame && (now - g_weLastFrameTick) <= weframe::kStaleAfterMs;
+    if (fresh != g_weFresh)
+    {
+        g_weFresh = fresh;
+        changed = true;
+        if (!fresh)
+        {
+            Log("weframe: %llu ms 没有新帧，背景退回纯色（映射仍打开，新帧一到立刻恢复）",
+                (unsigned long long)(now - g_weLastFrameTick));
+            // 主循环据此稍后再强制重画一次，别让"退回纯色"停在屏幕上
+            g_weRetryPaintAt = now + 250;
+        }
+    }
+    return changed;
+}
+
+// 主循环每 tick 调一次（15ms）。返回 true 表示画面来源变了（收到新帧 / 新鲜↔过期切换）需要重绘。
 static bool WeFramePollOnce()
 {
     bool changed = false;
@@ -1909,6 +2264,10 @@ static bool WeFramePollOnce()
             g_wePixels.shrink_to_fit();
             g_weHaveFrame = false;
             g_weFresh = false;
+            g_weHaveContentKey = false;
+            g_weHeartbeatLogged = false;
+            g_weFallbackReason = nullptr;
+            g_weRetryPaintAt = 0;
             ReleaseWeFrameSurface();   // 11MB 帧 DIB + 可能的整屏中间层，切走就别占着
             Log("weframe: 背景已不是 wallpaperEngine，关闭帧通道");
             changed = true;
@@ -1916,54 +2275,7 @@ static bool WeFramePollOnce()
         return changed;
     }
 
-    if (!WeFrameEnsureReader())
-    {
-        if (g_weFresh)
-        {
-            g_weFresh = false;
-            changed = true;
-        }
-        return changed;
-    }
-
-    const ULONGLONG now = GetTickCount64();
-
-    weframe::FrameInfo info;
-    if (weframe::TryReadInfo(g_weReader.header, info) && info.Ready())
-    {
-        if (!g_weHaveFrame || info.frameCounter != g_weInfo.frameCounter)
-        {
-            const size_t need = (size_t)info.payloadBytes;
-            g_wePixels.resize(need);
-            if (weframe::TryReadPixels(g_weReader.header, info, g_wePixels.data(), g_wePixels.size()))
-            {
-                g_weInfo = info;
-                g_weHaveFrame = true;
-                g_weLastFrameTick = now;
-                changed = true;
-
-                if (info.frameCounter == 1 || info.frameCounter % 300 == 0)
-                {
-                    Log("weframe: 第 %llu 帧 %ux%u stride=%u bytes=%u writer=pid%lu/session%lu owner=pid%lu/session%lu",
-                        (unsigned long long)info.frameCounter, (unsigned)info.width, (unsigned)info.height,
-                        (unsigned)info.stride, (unsigned)info.payloadBytes,
-                        (unsigned long)info.writerPid, (unsigned long)info.writerSession,
-                        (unsigned long)info.ownerPid, (unsigned long)info.ownerSession);
-                }
-            }
-        }
-    }
-
-    const bool fresh = g_weHaveFrame && (now - g_weLastFrameTick) <= weframe::kStaleAfterMs;
-    if (fresh != g_weFresh)
-    {
-        g_weFresh = fresh;
-        changed = true;
-        if (!fresh)
-            Log("weframe: %llu ms 没有新帧，背景退回纯色",
-                (unsigned long long)(now - g_weLastFrameTick));
-    }
-    return changed;
+    return WeFramePullOnce(false);
 }
 
 // 画帧用的两块离屏表面（缓存起来，避免每帧重新建 DIB）
@@ -2122,8 +2434,19 @@ static bool DrawWeFrame(HDC dc, const RECT& rc, double opacity)
         SetStretchBltMode(dc, mode);
         if (mode == HALFTONE)
             SetBrushOrgEx(dc, 0, 0, nullptr);
-        StretchBlt(dc, rc.left + drawX, rc.top + drawY, drawW, drawH,
-            g_weSurface.frameDc, 0, 0, srcW, srcH, SRCCOPY);
+        if (!StretchBlt(dc, rc.left + drawX, rc.top + drawY, drawW, drawH,
+                g_weSurface.frameDc, 0, 0, srcW, srcH, SRCCOPY))
+        {
+            const ULONGLONG now = GetTickCount64();
+            if (now - g_weDrawFailLoggedAt > 5000)
+            {
+                g_weDrawFailLoggedAt = now;
+                Log("weframe: StretchBlt 失败 err=%lu（src %dx%d -> dst %dx%d @%d,%d mode=%d）",
+                    GetLastError(), srcW, srcH, drawW, drawH, rc.left + drawX, rc.top + drawY, mode);
+            }
+            RestoreDC(dc, saved);
+            return false;
+        }
     }
     else
     {
@@ -2143,16 +2466,59 @@ static bool DrawWeFrame(HDC dc, const RECT& rc, double opacity)
         blend.BlendOp = AC_SRC_OVER;
         blend.SourceConstantAlpha = (BYTE)ColorByte(opacity * 255.0);
         blend.AlphaFormat = 0;
-        AlphaBlend(dc, rc.left, rc.top, winW, winH, g_weSurface.coverDc, 0, 0, winW, winH, blend);
+        if (!AlphaBlend(dc, rc.left, rc.top, winW, winH,
+                g_weSurface.coverDc, 0, 0, winW, winH, blend))
+        {
+            const ULONGLONG now = GetTickCount64();
+            if (now - g_weDrawFailLoggedAt > 5000)
+            {
+                g_weDrawFailLoggedAt = now;
+                Log("weframe: AlphaBlend 失败 err=%lu（%dx%d @%d,%d alpha=%u）",
+                    GetLastError(), winW, winH, rc.left, rc.top, (unsigned)blend.SourceConstantAlpha);
+            }
+            RestoreDC(dc, saved);
+            return false;
+        }
     }
 
     RestoreDC(dc, saved);
     return true;
 }
 
+// 布局里的背景组件：第一个可见的 kind == background（与 C# 的 LockScreenBackground.Find 同一规则）。
+static const LayoutComponent* FindBackgroundComponent(const LockLayout& layout)
+{
+    for (const auto& c : layout.components)
+    {
+        if (c.visible && c.kind == CK_Background)
+            return &c;
+    }
+    return nullptr;
+}
+
+// 背景是否要「透出下层」：只有显式的 transparent 模式才算。
+// none 仍然是「不画背景但窗口不透明」的老语义（= 遮罩底色），不能混为一谈。
+static bool LayoutWantsTransparent(const LockLayout& layout)
+{
+    const LayoutComponent* background = FindBackgroundComponent(layout);
+    return background != nullptr && background->backgroundMode == BGK_Transparent;
+}
+
+// 本次绘制实际把什么画上了：0=没画 1=纯色 2=图片 3=WE 帧 4=透明（一个像素都没画）。
+// --render-frame 自检把它写进日志，测试就能断言"背景到底画了没有、画的是哪一路"。
+static int g_bgDrawnMode = 0;
+
 // 背景：在组件之前画，铺满整个窗口
+//
+// 两条非纯色分支的共同约束（2026-12-13 修）：
+//   1. 需要外部资源（共享内存 / 图片文件）时，**在绘制路径里也做懒加载**。首屏那次 WM_PAINT
+//      发生在主循环第一次 WeFramePollOnce 之前，那时共享内存往往还没打开；旧版本在这里直接
+//      判"没有可用帧"退回纯色。
+//   2. 退回纯色不是终态：把原因记进日志，并安排下一次重画继续重试，绝不"判死一次就永不恢复"。
 static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
 {
+    g_bgDrawnMode = 0;
+
     const LayoutComponent* background = nullptr;
     for (const auto& c : layout.components)
     {
@@ -2165,6 +2531,14 @@ static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
 
     if (!background || background->backgroundMode == BGK_None)
         return;
+
+    if (background->backgroundMode == BGK_Transparent)
+    {
+        // 透明模式一个像素都不画：整窗由 PaintLayered 用两遍绘制反解 alpha 后
+        // 交给 UpdateLayeredWindow。这里保留模式标记供自检断言。
+        g_bgDrawnMode = 4;
+        return;
+    }
 
     const int width = rc.right - rc.left;
     const int height = rc.bottom - rc.top;
@@ -2181,47 +2555,112 @@ static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
 
     if (background->backgroundMode == BGK_Image)
     {
-        Gdiplus::Image* image = AcquireBackgroundImage(background->backgroundImagePath);
-        if (image)
+        const std::wstring imagePath = ResolveBackgroundImagePath(background->backgroundImagePath);
+        if (imagePath.empty())
         {
-            if (!g_bgScaled || g_bgScaledW != width || g_bgScaledH != height)
+            // 最常见的坑：模式切到「图片」但没挑文件（settings.json 里是 null / ""）。
+            // 旧版本这里一声不响画纯色，用户看到"整屏纯黑"，日志里一个字都没有。
+            if (g_bgImageDiagKey != L"empty")
             {
-                delete g_bgScaled;
-                g_bgScaled = BuildScaledBackground(image, width, height);
-                g_bgScaledW = g_bgScaled ? width : 0;
-                g_bgScaledH = g_bgScaled ? height : 0;
-                Log("background: 预缩放 -> %dx%d ok=%d", width, height, (int)(g_bgScaled != nullptr));
+                g_bgImageDiagKey = L"empty";
+                Log("background: image 模式但 backgroundImagePath 为空（settings.json 里是 null / \"\"）"
+                    "→ 退回纯色；请在锁屏编辑器里给背景组件选一张图片");
             }
-
-            if (g_bgScaled)
+        }
+        else
+        {
+            Gdiplus::Image* image = AcquireBackgroundImage(imagePath);
+            if (image)
             {
-                Gdiplus::Graphics gfx(dc);
-                if (gfx.GetLastStatus() == Gdiplus::Ok)
+                // 预缩放副本的缓存键 = 图片缓存键（路径 + 修改时间）+ 目标尺寸：
+                // 换了图片文件（哪怕同名）或窗口尺寸变了都会重建，不会一直用旧图。
+                const bool scaledValid =
+                    g_bgScaled && g_bgScaledW == width && g_bgScaledH == height &&
+                    !g_bgScaledKey.empty() && g_bgScaledKey == g_bgImageKey;
+                if (!scaledValid)
                 {
-                    gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-                    gfx.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);   // 1:1 合成
-                    gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                    delete g_bgScaled;
+                    g_bgScaled = BuildScaledBackground(image, width, height);
+                    g_bgScaledW = g_bgScaled ? width : 0;
+                    g_bgScaledH = g_bgScaled ? height : 0;
+                    g_bgScaledKey = g_bgScaled ? g_bgImageKey : std::wstring();
+                    Log("background: 预缩放 %s -> %dx%d ok=%d",
+                        Utf8Of(imagePath).c_str(), width, height, (int)(g_bgScaled != nullptr));
+                }
 
-                    Gdiplus::ImageAttributes attributes;
-                    if (opacity < 0.999)
+                if (g_bgScaled)
+                {
+                    Gdiplus::Graphics gfx(dc);
+                    if (gfx.GetLastStatus() == Gdiplus::Ok)
                     {
-                        // Gdiplus::ColorMatrix 是一个 5×5 的 m[5][5] 数组（不是 m00/m11 命名字段）
-                        Gdiplus::ColorMatrix matrix = {};
-                        matrix.m[0][0] = 1.0f;
-                        matrix.m[1][1] = 1.0f;
-                        matrix.m[2][2] = 1.0f;
-                        matrix.m[3][3] = (float)opacity;   // α 缩放
-                        matrix.m[4][4] = 1.0f;
-                        attributes.SetColorMatrix(&matrix);
-                    }
+                        gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+                        gfx.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);   // 1:1 合成
+                        gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 
-                    const Gdiplus::Rect dest(rc.left, rc.top, width, height);
-                    if (gfx.DrawImage(g_bgScaled, dest, 0, 0, width, height,
-                            Gdiplus::UnitPixel, &attributes) == Gdiplus::Ok)
-                    {
-                        gfx.Flush();   // 交回 GDI 之前冲掉 GDI+ 缓冲
-                        return;
+                        Gdiplus::ImageAttributes attributes;
+                        if (opacity < 0.999)
+                        {
+                            // Gdiplus::ColorMatrix 是一个 5×5 的 m[5][5] 数组（不是 m00/m11 命名字段）。
+                            // 只缩放 α：GDI+ 在这条路径上按非预乘值套矩阵，实测 0.5 → 约 50% 混合，
+                            // 与 WPF 的 Opacity 表现一致（2026-12-13 用 --render-frame 实测过）。
+                            Gdiplus::ColorMatrix matrix = {};
+                            matrix.m[0][0] = 1.0f;
+                            matrix.m[1][1] = 1.0f;
+                            matrix.m[2][2] = 1.0f;
+                            matrix.m[3][3] = (float)opacity;   // α 缩放
+                            matrix.m[4][4] = 1.0f;
+                            attributes.SetColorMatrix(&matrix);
+                        }
+
+                        const Gdiplus::Rect dest(rc.left, rc.top, width, height);
+                        if (gfx.DrawImage(g_bgScaled, dest, 0, 0, width, height,
+                                Gdiplus::UnitPixel, &attributes) == Gdiplus::Ok)
+                        {
+                            gfx.Flush();   // 交回 GDI 之前冲掉 GDI+ 缓冲
+                            g_bgDrawnMode = 2;
+
+                            // 每次换图 / 换尺寸 / 换透明度记一条：现场就能对照"画的是哪张、画到哪"
+                            const std::wstring diagKey = imagePath + L"|" + std::to_wstring(width) + L"x" +
+                                std::to_wstring(height) + L"|" + std::to_wstring((int)lround(opacity * 100.0));
+                            if (g_bgImageDiagKey != diagKey)
+                            {
+                                g_bgImageDiagKey = diagKey;
+                                Log("background: 已画图片 %s -> dest=(%d,%d %dx%d) 源=%ux%u "
+                                    "UniformToFill 居中裁切 opacity=%.2f",
+                                    Utf8Of(imagePath).c_str(), rc.left, rc.top, width, height,
+                                    image->GetWidth(), image->GetHeight(), opacity);
+                            }
+                            return;
+                        }
+
+                        const std::wstring failKey = L"draw|" + imagePath;
+                        if (g_bgImageDiagKey != failKey)
+                        {
+                            g_bgImageDiagKey = failKey;
+                            Log("background: DrawImage 失败 %s（GDI+ status=%d）→ 退回纯色",
+                                Utf8Of(imagePath).c_str(), (int)gfx.GetLastStatus());
+                        }
                     }
+                }
+                else
+                {
+                    const std::wstring failKey = L"scale|" + imagePath;
+                    if (g_bgImageDiagKey != failKey)
+                    {
+                        g_bgImageDiagKey = failKey;
+                        Log("background: 预缩放失败 %s（%dx%d）→ 退回纯色",
+                            Utf8Of(imagePath).c_str(), width, height);
+                    }
+                }
+            }
+            else
+            {
+                const std::wstring failKey = L"load|" + imagePath;
+                if (g_bgImageDiagKey != failKey)
+                {
+                    g_bgImageDiagKey = failKey;
+                    Log("background: image 模式但图片不可用 %s → 退回纯色（原因见上一行）",
+                        Utf8Of(imagePath).c_str());
                 }
             }
         }
@@ -2231,31 +2670,74 @@ static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
 
     if (background->backgroundMode == BGK_WallpaperEngine)
     {
-        // 帧由 SupervisorSvc（SYSTEM）从 Absentia 的管道转存进 Global 共享内存，见 WeFrame* 一节。
-        if (DrawWeFrame(dc, rc, opacity))
-            return;
+        // 帧由 SupervisorSvc（SYSTEM）写进 Global 共享内存，见 WeFrame* 一节。
+        // 关键修复点：绘制路径自己也拉一次帧。首屏 WM_PAINT 早于主循环第一次轮询，
+        // 那时映射还没打开 —— 这里懒加载打开，打开成功且 frameReady 就当场画上。
+        if (!g_weReader.IsOpen() || !g_weFresh)
+            WeFramePullOnce(true);
 
-        if (!g_weFallbackLogged)
+        if (DrawWeFrame(dc, rc, opacity))
+        {
+            g_bgDrawnMode = 3;
+            g_weFallbackReason = nullptr;
+            g_weRetryDelay = 250;
+            if (g_weSolidSince != 0)
+            {
+                Log("background: wallpaperEngine 画面恢复（frameCounter=%llu content=%llu %ux%u，"
+                    "纯色持续了 %llu ms）",
+                    (unsigned long long)g_weInfo.frameCounter, (unsigned long long)g_weInfo.contentSeq,
+                    (unsigned)g_weInfo.width, (unsigned)g_weInfo.height,
+                    (unsigned long long)(GetTickCount64() - g_weSolidSince));
+                g_weSolidSince = 0;
+            }
+            return;
+        }
+
+        // 退回纯色：原因必须能落在日志里，并且同一原因只记一条（重画是每秒一次）
+        const char* why = nullptr;
+        if (!g_weReader.IsOpen())
+            why = "共享内存还没打开（服务没建映射 / 没权限），绘制路径与轮询都会继续重试";
+        else if (!g_weHaveFrame)
+            why = "映射已打开但还没有任何一帧（frameReady=0 或像素拷贝一直被写者打断）";
+        else if (!g_weFresh)
+            why = "最后一帧超过 3000ms 没更新（写者不在 / WE 停了）";
+        else
+            why = "帧数据在，但离屏表面建不出来（见上面 weframe: 建…失败 日志）";
+
+        if (!g_weFallbackLogged || g_weFallbackReason != why)
         {
             g_weFallbackLogged = true;
-            Log("background: wallpaperEngine 当前没有可用帧（共享内存没建 / 超过 %llu ms 没更新），"
-                "已退回纯色", (unsigned long long)weframe::kStaleAfterMs);
+            g_weFallbackReason = why;
+            Log("background: wallpaperEngine 暂不可用 → 先画纯色：%s", why);
         }
+        if (g_weSolidSince == 0)
+            g_weSolidSince = GetTickCount64();
+        // 稍后再强制重画一次：映射刚好在打开 / 首帧刚到这类窗口期通常只有几十毫秒，
+        // 到点后绘制路径会重新走这段逻辑，把 WE 画面换回来（不依赖主循环的 changed 标志）。
+        // 间隔从 250ms 起逐步退避到 1s：万一 WE 长期不可用，不至于把整屏重画打成 4Hz。
+        g_weRetryPaintAt = GetTickCount64() + g_weRetryDelay;
+        g_weRetryDelay = (std::min)(g_weRetryDelay * 2, (ULONGLONG)1000);
         // 落到下面的纯色（与 WPF 遮罩的「无首帧时先铺纯色」一致）
     }
 
     const HBRUSH brush = CreateSolidBrush(BlendOverlayColor(solid, opacity));
     FillRect(dc, &rc, brush);
     DeleteObject(brush);
+    g_bgDrawnMode = 1;
 }
 
 static void PaintFrame(HDC dc, const RECT& rc)
 {
     const LockLayout& layout = GetLayout();
 
-    HBRUSH background = CreateSolidBrush(OVERLAY_BG);
-    FillRect(dc, &rc, background);
-    DeleteObject(background);
+    // 透明模式例外：底色由调用方准备（PaintLayered 先铺纯黑 / 纯白各一遍），
+    // 这里再刷一遍遮罩底色就把两遍的差值抹平了 —— alpha 会整片算成 0。
+    if (!LayoutWantsTransparent(layout))
+    {
+        HBRUSH background = CreateSolidBrush(OVERLAY_BG);
+        FillRect(dc, &rc, background);
+        DeleteObject(background);
+    }
 
     // 背景组件（Kind=Background）永远先画、铺满整窗：它不参与组件列表的 z-order
     PaintBackground(dc, layout, rc);
@@ -2317,6 +2799,286 @@ static void PaintFrame(HDC dc, const RECT& rc)
     }
 }
 
+// ============================================================================
+//  透明模式：per-pixel alpha 分层窗口
+//
+//  为什么不用 SetLayeredWindowAttributes(LWA_COLORKEY)：
+//    色键只有「全透明 / 全不透明」两种结果。时钟是大字号细笔画，圆角卡片是 GDI+ 抗锯齿，
+//    它们的边缘一旦变二值就是硬台阶 —— 在动态壁纸上比原来的不透明遮罩明显更难看。
+//
+//  为什么不直接 UpdateLayeredWindow + GDI 画进 32bpp DIB：
+//    GDI 写字**不写 alpha 通道**，DIB 里的 alpha 永远是 0，分层窗口会整片消失；把文字全改成
+//    GDI+ 画又会让排版和 WPF 对不上（HintCard 的逐像素对照会红）。
+//
+//  所以做两遍绘制反解覆盖率（与内容颜色无关，数学上精确）：
+//    第 1 遍铺**黑**底再画一遍 → 像素 = t·C，正好是「预乘 alpha」的颜色；
+//    第 2 遍铺**白**底再画一遍 → 像素 = t·C + (1-t)·255；
+//    两遍相减：(B - A) = (1-t)·255  ⇒  alpha = 255 - mean(B-A)。
+//  得到的 alpha 是连续值，GDI 文字 / GDI+ 圆角 / 抗锯齿边缘都按真实覆盖率还原。
+//
+//  代价：每次重画画两遍 + 一次逐像素合成（1080p 约 10~20ms，4K 约 50~80ms）。
+//  overlay 只在秒边界 / 状态变化时重画（1Hz 量级），可以接受；主循环该有的节流不动。
+// ============================================================================
+
+static const COLORREF LAYER_KEY_A = RGB(0, 0, 0);        // 第 1 遍：黑底 = 预乘颜色
+static const COLORREF LAYER_KEY_B = RGB(255, 255, 255);  // 第 2 遍：白底 = 预乘颜色 + 剩余覆盖率
+
+struct LayerSurface
+{
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ oldBmp = nullptr;
+    void* bits = nullptr;
+    int width = 0;
+    int height = 0;
+};
+
+static LayerSurface g_layerA;      // 黑底那一遍
+static LayerSurface g_layerB;      // 白底那一遍
+static bool g_layered = false;     // 窗口当前是否以分层（per-pixel alpha）方式呈现
+static DWORD g_layerLastError = 0;
+static unsigned g_layerPaints = 0;
+
+static void LayerSurfaceRelease(LayerSurface& s)
+{
+    if (s.dc && s.oldBmp)
+        SelectObject(s.dc, s.oldBmp);
+    if (s.bmp)
+        DeleteObject(s.bmp);
+    if (s.dc)
+        DeleteDC(s.dc);
+    s = LayerSurface();
+}
+
+static bool LayerSurfaceEnsure(LayerSurface& s, int width, int height)
+{
+    if (s.dc && s.width == width && s.height == height)
+        return true;
+
+    LayerSurfaceRelease(s);
+
+    HDC screen = GetDC(nullptr);
+    s.dc = CreateCompatibleDC(screen);
+    if (s.dc)
+    {
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = width;
+        bi.bmiHeader.biHeight = -height;   // 负高度 = 自上而下，与 UpdateLayeredWindow 的期望一致
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+
+        s.bmp = CreateDIBSection(s.dc, &bi, DIB_RGB_COLORS, &s.bits, nullptr, 0);
+        if (s.bmp && s.bits)
+        {
+            s.oldBmp = SelectObject(s.dc, s.bmp);
+            s.width = width;
+            s.height = height;
+        }
+        else
+        {
+            if (s.bmp) DeleteObject(s.bmp);
+            s.bmp = nullptr;
+            s.bits = nullptr;
+            DeleteDC(s.dc);
+            s.dc = nullptr;
+        }
+    }
+    ReleaseDC(nullptr, screen);
+
+    return s.dc != nullptr && s.bits != nullptr;
+}
+
+struct LayerStats
+{
+    int transparent = 0;
+    int opaque = 0;
+    int partial = 0;
+};
+
+// 两遍的差值 → alpha，直接写回 A 的 alpha 字节（A 的 RGB 已经是预乘颜色）。
+static LayerStats ComposeLayerAlpha(LayerSurface& a, const LayerSurface& b)
+{
+    LayerStats stats;
+    BYTE* pa = (BYTE*)a.bits;
+    const BYTE* pb = (const BYTE*)b.bits;
+    if (!pa || !pb || a.width <= 0 || a.height <= 0)
+        return stats;
+
+    const size_t count = (size_t)a.width * (size_t)a.height;
+    for (size_t i = 0; i < count; ++i, pa += 4, pb += 4)
+    {
+        // 32bpp BI_RGB DIB 的内存布局是 B, G, R, A
+        int delta = ((int)pb[0] - (int)pa[0]) + ((int)pb[1] - (int)pa[1]) + ((int)pb[2] - (int)pa[2]);
+        delta /= 3;                       // = (1 - 覆盖率) * 255
+        if (delta < 0) delta = 0;         // GDI 取整偶尔把差值做到负数，夹掉
+        else if (delta > 255) delta = 255;
+
+        const BYTE alpha = (BYTE)(255 - delta);
+        pa[3] = alpha;
+
+        if (alpha == 0)
+        {
+            // 预乘语义：alpha == 0 时 RGB 必须也是 0，否则某些合成器会把颜色漏出来
+            pa[0] = 0;
+            pa[1] = 0;
+            pa[2] = 0;
+            ++stats.transparent;
+        }
+        else if (alpha == 255)
+        {
+            ++stats.opaque;
+        }
+        else
+        {
+            ++stats.partial;
+        }
+    }
+    return stats;
+}
+
+// 把整帧按透明语义画两遍、合成、交给 UpdateLayeredWindow。
+// 失败时保持上一帧内容（分层窗口不会掉回黑色），只在错误码变化时记一条日志。
+static void PaintLayered(HWND hwnd, const RECT& rc)
+{
+    const int width = rc.right - rc.left;
+    const int height = rc.bottom - rc.top;
+    if (!hwnd || width <= 0 || height <= 0)
+        return;
+
+    if (!LayerSurfaceEnsure(g_layerA, width, height) || !LayerSurfaceEnsure(g_layerB, width, height))
+    {
+        if (g_layerLastError != (DWORD)-1)
+        {
+            g_layerLastError = (DWORD)-1;
+            Log("layered: 建 %dx%d 分层位图失败 err=%lu —— 透明模式不可用，"
+                "窗口会停在上一帧（请改回纯色 / 图片背景）",
+                width, height, (unsigned long)GetLastError());
+        }
+        return;
+    }
+
+    const RECT full = { 0, 0, width, height };
+
+    HBRUSH brush = CreateSolidBrush(LAYER_KEY_A);
+    FillRect(g_layerA.dc, &full, brush);
+    DeleteObject(brush);
+    brush = CreateSolidBrush(LAYER_KEY_B);
+    FillRect(g_layerB.dc, &full, brush);
+    DeleteObject(brush);
+
+    // 分层绘制期间用灰度抗锯齿（见 g_grayscaleText 的说明）
+    const double beginMs = QpcNowMs();
+    g_grayscaleText = true;
+    PaintFrame(g_layerA.dc, full);
+    PaintFrame(g_layerB.dc, full);
+    g_grayscaleText = false;
+
+    GdiFlush();
+
+    const LayerStats stats = ComposeLayerAlpha(g_layerA, g_layerB);
+    const double elapsedMs = QpcNowMs() - beginMs;
+
+    BLENDFUNCTION blend = {};
+    blend.BlendOp = AC_SRC_OVER;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+
+    POINT src = { 0, 0 };
+    POINT dst = { rc.left, rc.top };
+    SIZE size = { width, height };
+
+    if (!UpdateLayeredWindow(hwnd, nullptr, &dst, &size, g_layerA.dc, &src, 0, &blend, ULW_ALPHA))
+    {
+        const DWORD err = GetLastError();
+        if (err != g_layerLastError)
+        {
+            g_layerLastError = err;
+            Log("layered: UpdateLayeredWindow 失败 err=%lu（%dx%d）", (unsigned long)err, width, height);
+        }
+        return;
+    }
+    g_layerLastError = 0;
+
+    // 每帧都记会把 overlay.log 刷满：第一次 + 之后每 120 帧（约 2 分钟）记一条。
+    ++g_layerPaints;
+    if (g_layerPaints == 1 || g_layerPaints % 120 == 0)
+    {
+        Log("layered: 已提交 %dx%d 预乘帧 #%u（透明 %d / 半透明 %d / 不透明 %d 像素，"
+            "背景模式=%d，两遍绘制+合成 %.1fms）",
+            width, height, (unsigned)g_layerPaints,
+            stats.transparent, stats.partial, stats.opaque, g_bgDrawnMode, elapsedMs);
+    }
+}
+
+// 背景模式在 settings.json 里被改成 / 改回 transparent 时切换窗口形态。
+// 其它模式保持原来的不透明 GDI 双缓冲（行为完全不变）。
+static void SyncLayerMode(HWND hwnd)
+{
+    if (!hwnd)
+        return;
+
+    const bool want = LayoutWantsTransparent(GetLayout());
+    if (want == g_layered)
+        return;
+
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (want)
+    {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        g_layered = true;
+        g_layerPaints = 0;
+        Log("layered: 进入透明模式（WS_EX_LAYERED + UpdateLayeredWindow per-pixel alpha，"
+            "不画背景，下层 LogonUI / 壁纸原样透上来）");
+        // 分层窗口在第一次 UpdateLayeredWindow 之前是完全不可见的，必须立刻出一帧
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        PaintLayered(hwnd, rc);
+    }
+    else
+    {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        g_layered = false;
+        g_layerPaints = 0;
+        Log("layered: 退出透明模式（回到不透明 GDI 双缓冲）");
+        InvalidateRect(hwnd, nullptr, TRUE);
+        UpdateWindow(hwnd);
+    }
+}
+
+// 把一块自上而下的 32bpp DIB 写成 BMP（BGRA 顺序原样输出，alpha 那一字节也保留，
+// 脚本可以逐像素断言）。--render-frame / --render-layer / 现场截图共用。
+static bool SaveDibToBmp(const std::wstring& path, const void* bits, int width, int height)
+{
+    if (!bits || width <= 0 || height <= 0)
+        return false;
+
+    BITMAPFILEHEADER bfh = {};
+    BITMAPINFOHEADER bih = {};
+    bih.biSize = sizeof(BITMAPINFOHEADER);
+    bih.biWidth = width;
+    bih.biHeight = -height;
+    bih.biPlanes = 1;
+    bih.biBitCount = 32;
+    bih.biCompression = BI_RGB;
+    bih.biSizeImage = (DWORD)width * (DWORD)height * 4;
+
+    bfh.bfType = 0x4D42;
+    bfh.bfOffBits = sizeof(bfh) + sizeof(bih);
+    bfh.bfSize = bfh.bfOffBits + bih.biSizeImage;
+
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f)
+        return false;
+
+    const bool ok = fwrite(&bfh, 1, sizeof(bfh), f) == sizeof(bfh) &&
+                    fwrite(&bih, 1, sizeof(bih), f) == sizeof(bih) &&
+                    fwrite(bits, 1, bih.biSizeImage, f) == bih.biSizeImage;
+    fclose(f);
+    return ok;
+}
+
 // 离屏整帧自检（不建窗口、不切桌面）：Overlay.exe --render-frame <out.bmp> [宽] [高]
 // 用来在没有真实锁屏的情况下检查背景与组件排版；配合环境变量 ABSENTIA_SETTINGS 指定配置：
 //   set ABSENTIA_SETTINGS=D:\tmp\bg-settings.json
@@ -2350,37 +3112,278 @@ static int RenderFrameToBmp(const std::wstring& path, int width, int height)
 
     const HGDIOBJ oldBmp = SelectObject(mem, dib);
     RECT rc = { 0, 0, width, height };
-    // 离屏自检时也看一眼帧通道，这样 --render-frame 能画出真正收到的 WE 帧
-    WeFramePollOnce();
+    // 离屏自检时也看一眼帧通道，这样 --render-frame 能画出真正收到的 WE 帧。
+    // 设 ABSENTIA_RENDER_NO_PREPOLL=1 可以跳过这步 —— 那是为了复现真实首屏顺序
+    // （第一次 WM_PAINT 早于主循环第一次 WeFramePollOnce），专门验证 PaintBackground
+    // 自己会不会懒加载打开共享内存。
+    if (EnvValue(L"ABSENTIA_RENDER_NO_PREPOLL") != L"1")
+        WeFramePollOnce();
+
+    // 透明模式下 PaintFrame 不再自铺底色：这里先刷黑，BMP 内容才是确定的
+    // （等价于「把这一层叠在纯黑上」，组件形状 / 位置照样看得清）。
+    if (LayoutWantsTransparent(GetLayout()))
+    {
+        HBRUSH black = CreateSolidBrush(LAYER_KEY_A);
+        FillRect(mem, &rc, black);
+        DeleteObject(black);
+    }
+
     PaintFrame(mem, rc);
     SelectObject(mem, oldBmp);
     GdiFlush();
 
-    BITMAPFILEHEADER bfh = {};
-    BITMAPINFOHEADER bih = bi.bmiHeader;
-    bih.biSizeImage = (DWORD)width * (DWORD)height * 4;
-    bfh.bfType = 0x4D42;
-    bfh.bfOffBits = sizeof(bfh) + sizeof(bih);
-    bfh.bfSize = bfh.bfOffBits + bih.biSizeImage;
-
-    bool ok = false;
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, path.c_str(), L"wb") == 0 && f)
-    {
-        ok = fwrite(&bfh, 1, sizeof(bfh), f) == sizeof(bfh) &&
-             fwrite(&bih, 1, sizeof(bih), f) == sizeof(bih) &&
-             fwrite(bits, 1, bih.biSizeImage, f) == bih.biSizeImage;
-        fclose(f);
-    }
+    const bool ok = SaveDibToBmp(path, bits, width, height);
 
     DeleteObject(dib);
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
 
-    Log("render-frame: %ls %dx%d ok=%d", path.c_str(), width, height, (int)ok);
+    // 背景分支自己报告一声：0=没画 1=纯色 2=图片 3=WE 帧。
+    // 离屏验收就靠这一行断言"背景到底画上了没有"（bmp 像素再复核）。
+    static const char* const kBranches[] = { "none", "solid", "image", "weframe", "transparent" };
+    const char* branch = (g_bgDrawnMode >= 0 && g_bgDrawnMode <= 4) ? kBranches[g_bgDrawnMode] : "?";
+    Log("render-frame: %s %dx%d ok=%d background=%s",
+        Utf8Of(path).c_str(), width, height, (int)ok, branch);
     return ok ? 0 : 1;
 }
 
+
+// 离屏验证「透明分层」：Overlay.exe --render-layer <out.bmp> [宽] [高]
+//
+// 不建窗口、不切桌面、不碰 LogonUI。写两个文件：
+//   <out>.bmp          预乘颜色 + alpha（BGRA，逐像素可断言）
+//   <out>-checker.bmp  把这一层叠到棋盘格上的预览（人眼核对抗锯齿 / 圆角）
+// 默认把布局里的背景组件强制改成 transparent（这样与用户当前设置无关，任何机器都能跑）；
+// 想验证某份 settings.json 的真实效果就设 ABSENTIA_RENDER_LAYER_KEEP_BG=1。
+static int RenderLayerToBmp(const std::wstring& path, int width, int height)
+{
+    if (width <= 0) width = 1600;
+    if (height <= 0) height = 675;
+
+    if (EnvValue(L"ABSENTIA_RENDER_LAYER_KEEP_BG") != L"1")
+    {
+        LockLayout layout = GetLayout();
+        bool patched = false;
+        for (auto& c : layout.components)
+        {
+            if (c.kind == CK_Background)
+            {
+                c.visible = true;
+                c.backgroundMode = BGK_Transparent;
+                patched = true;
+                break;
+            }
+        }
+        if (!patched)
+        {
+            LayoutComponent background;
+            background.kind = CK_Background;
+            background.visible = true;
+            background.backgroundMode = BGK_Transparent;
+            layout.components.push_back(background);
+        }
+        g_layout = layout;
+        g_layoutReady = true;
+    }
+
+    if (!LayerSurfaceEnsure(g_layerA, width, height) || !LayerSurfaceEnsure(g_layerB, width, height))
+    {
+        Log("render-layer: 建 %dx%d 分层位图失败 err=%lu", width, height, (unsigned long)GetLastError());
+        return 1;
+    }
+
+    const RECT full = { 0, 0, width, height };
+    HBRUSH brush = CreateSolidBrush(LAYER_KEY_A);
+    FillRect(g_layerA.dc, &full, brush);
+    DeleteObject(brush);
+    brush = CreateSolidBrush(LAYER_KEY_B);
+    FillRect(g_layerB.dc, &full, brush);
+    DeleteObject(brush);
+
+    const double paintBegin = QpcNowMs();
+    g_grayscaleText = true;
+    PaintFrame(g_layerA.dc, full);
+    const double passAMs = QpcNowMs() - paintBegin;
+    PaintFrame(g_layerB.dc, full);
+    g_grayscaleText = false;
+    GdiFlush();
+    const double passBMs = QpcNowMs() - paintBegin;
+
+    const double composeBegin = QpcNowMs();
+    const LayerStats stats = ComposeLayerAlpha(g_layerA, g_layerB);
+    const double composeMs = QpcNowMs() - composeBegin;
+
+    const bool okLayer = SaveDibToBmp(path, g_layerA.bits, width, height);
+
+    // 棋盘格预览：预乘颜色 + (1-a)·格子色，等价于把这一层叠在格子背景上
+    std::vector<BYTE> preview((size_t)width * (size_t)height * 4);
+    const BYTE* src = (const BYTE*)g_layerA.bits;
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const size_t i = ((size_t)y * width + (size_t)x) * 4;
+            const bool dark = (((x / 16) + (y / 16)) % 2) == 0;
+            const BYTE bgB = dark ? 0x30 : 0x60;
+            const BYTE bgG = dark ? 0x30 : 0x60;
+            const BYTE bgR = dark ? 0x30 : 0x60;
+            const unsigned a = src[i + 3];
+            preview[i + 0] = (BYTE)(src[i + 0] + bgB * (255 - (int)a) / 255);
+            preview[i + 1] = (BYTE)(src[i + 1] + bgG * (255 - (int)a) / 255);
+            preview[i + 2] = (BYTE)(src[i + 2] + bgR * (255 - (int)a) / 255);
+            preview[i + 3] = 0xFF;
+        }
+    }
+
+    std::wstring checker = path;
+    const size_t dot = checker.find_last_of(L'.');
+    if (dot != std::wstring::npos)
+        checker = checker.substr(0, dot);
+    checker += L"-checker.bmp";
+    const bool okChecker = SaveDibToBmp(checker, preview.data(), width, height);
+
+    // 定点采样：自检脚本按这几行断言「角落是透明、组件内部是不透明」
+    const size_t last = ((size_t)height - 1) * width * 4 + ((size_t)width - 1) * 4;
+    const size_t center = ((size_t)height / 2) * width * 4 + ((size_t)width / 2) * 4;
+    const BYTE* px = (const BYTE*)g_layerA.bits;
+    Log("render-layer: %s %dx%d ok=%d bgmode=%d alpha0=%d half=%d full=%d "
+        "px(0,0)=%02X%02X%02X%02X center=%02X%02X%02X%02X last=%02X%02X%02X%02X checker=%d %ls",
+        Utf8Of(path).c_str(), width, height, (int)okLayer, g_bgDrawnMode,
+        stats.transparent, stats.partial, stats.opaque,
+        px[0], px[1], px[2], px[3],
+        px[center + 0], px[center + 1], px[center + 2], px[center + 3],
+        px[last + 0], px[last + 1], px[last + 2], px[last + 3],
+        (int)okChecker, checker.c_str());
+
+    // 耗时单独一行：5120×2160 上这两遍 + 合成到底多贵，是「能不能接受 1Hz 重画」的依据
+    Log("render-layer: 耗时 passA=%.1fms passB=%.1fms compose=%.1fms（%dx%d，合成 %.1f Mpx/s）",
+        passAMs, passBMs - passAMs, composeMs, width, height,
+        composeMs > 0.01 ? ((double)width * height / composeMs / 1000.0) : 0.0);
+
+    return (okLayer && okChecker) ? 0 : 1;
+}
+
+// 安全桌面的窗口树探针（不建窗口、不切桌面、不注入输入）：
+//   Overlay.exe --probe-desktop [输出.txt]
+// 用来回答「LogonUI / Wallpaper Engine 到底把画面画在哪一层」这类问题：
+//   * 打开 WinSta0\Winlogon 桌面并把它挂到当前线程（只影响本线程，不改用户看到的桌面），
+//   * 按 z-order 从上到下枚举顶层窗口，记 类名 / 标题 / 进程 / 矩形 / 关键扩展样式，
+//   * 同时写 overlay.log 与可选的文本文件。
+// 普通用户会话里打开安全桌面会失败（拒绝访问）——那就把失败原因记下来，以 SYSTEM 跑才有数据。
+struct DesktopWindowRow
+{
+    int z = 0;
+    HWND hwnd = nullptr;
+    std::wstring cls;
+    std::wstring title;
+    DWORD pid = 0;
+    std::wstring image;
+    RECT rect = {};
+    LONG_PTR exStyle = 0;
+    bool visible = false;
+};
+
+static BOOL CALLBACK CollectDesktopWindow(HWND hwnd, LPARAM lParam)
+{
+    auto* rows = (std::vector<DesktopWindowRow>*)lParam;
+    DesktopWindowRow row;
+    row.z = (int)rows->size();
+    row.hwnd = hwnd;
+
+    wchar_t cls[256] = {};
+    GetClassNameW(hwnd, cls, 256);
+    row.cls = cls;
+
+    wchar_t title[256] = {};
+    GetWindowTextW(hwnd, title, 256);
+    row.title = title;
+
+    GetWindowThreadProcessId(hwnd, &row.pid);
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, row.pid);
+    if (proc)
+    {
+        wchar_t image[MAX_PATH * 2] = {};
+        DWORD size = (DWORD)(sizeof(image) / sizeof(image[0]));
+        if (QueryFullProcessImageNameW(proc, 0, image, &size))
+            row.image = image;
+        CloseHandle(proc);
+    }
+
+    GetWindowRect(hwnd, &row.rect);
+    row.exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    row.visible = IsWindowVisible(hwnd) != FALSE;
+    rows->push_back(row);
+    return TRUE;
+}
+
+static int ProbeDesktop(const std::wstring& outPath)
+{
+    Log("desktop-probe: start pid=%lu", (unsigned long)GetCurrentProcessId());
+
+    HDESK desk = OpenDesktopW(L"Winlogon", 0, FALSE,
+        DESKTOP_READOBJECTS | DESKTOP_ENUMERATE);
+    if (!desk)
+    {
+        const DWORD err = GetLastError();
+        Log("desktop-probe: OpenDesktop(Winlogon) 失败 err=%lu（普通用户会话拿不到安全桌面，"
+            "需要 SYSTEM / winlogon token，例如经 Supervisor.exe 拉起）", (unsigned long)err);
+        return 2;
+    }
+
+    if (!SetThreadDesktop(desk))
+    {
+        const DWORD err = GetLastError();
+        Log("desktop-probe: SetThreadDesktop 失败 err=%lu（本线程已经有窗口 / 钩子）", (unsigned long)err);
+        CloseDesktop(desk);
+        return 3;
+    }
+
+    std::vector<DesktopWindowRow> rows;
+    EnumWindows(CollectDesktopWindow, (LPARAM)&rows);
+    Log("desktop-probe: Winlogon 桌面顶层窗口 %zu 个（按 z-order 从上到下）", rows.size());
+
+    std::wstring text;
+    for (const auto& row : rows)
+    {
+        wchar_t line[1024] = {};
+        swprintf_s(line, L"z=%d hwnd=%p visible=%d pid=%lu rect=(%ld,%ld %ldx%ld) "
+            L"topmost=%d layered=%d tool=%d class=%ls title=%ls image=%ls\r\n",
+            row.z, row.hwnd, (int)row.visible, (unsigned long)row.pid,
+            row.rect.left, row.rect.top, row.rect.right - row.rect.left, row.rect.bottom - row.rect.top,
+            (int)((row.exStyle & WS_EX_TOPMOST) != 0),
+            (int)((row.exStyle & WS_EX_LAYERED) != 0),
+            (int)((row.exStyle & WS_EX_TOOLWINDOW) != 0),
+            row.cls.c_str(), row.title.c_str(), row.image.c_str());
+        text += line;
+
+        Log("desktop-probe: z=%d hwnd=%p vis=%d pid=%lu ex=0x%08X rect=(%ld,%ld %ldx%ld) "
+            "class=%ls title=%ls image=%ls",
+            row.z, row.hwnd, (int)row.visible, (unsigned long)row.pid, (unsigned)row.exStyle,
+            row.rect.left, row.rect.top, row.rect.right - row.rect.left, row.rect.bottom - row.rect.top,
+            row.cls.c_str(), row.title.c_str(), row.image.c_str());
+    }
+
+    bool ok = true;
+    if (!outPath.empty())
+    {
+        FILE* file = nullptr;
+        if (_wfopen_s(&file, outPath.c_str(), L"wb") == 0 && file)
+        {
+            fwrite(text.c_str(), sizeof(wchar_t), text.size(), file);
+            fclose(file);
+        }
+        else
+        {
+            ok = false;
+            Log("desktop-probe: 写 %ls 失败 err=%lu", outPath.c_str(), (unsigned long)GetLastError());
+        }
+    }
+
+    CloseDesktop(desk);
+    Log("desktop-probe: done windows=%zu out=%ls ok=%d", rows.size(),
+        outPath.empty() ? L"(none)" : outPath.c_str(), (int)ok);
+    return rows.empty() ? 4 : (ok ? 0 : 1);
+}
 
 // 帧通道探针（不建窗口、不切桌面）：
 //   Overlay.exe --probe-weframe <秒> [out.bmp] [宽] [高]
@@ -2392,8 +3395,8 @@ static int ProbeWeFrame(double seconds, const std::wstring& outBmp, int bmpWidth
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
     const std::wstring mapping = weframe::MappingName();
-    Log("weframe-probe: start pid=%lu session=%lu mapping=%ls",
-        (unsigned long)GetCurrentProcessId(), (unsigned long)sessionId, mapping.c_str());
+    Log("weframe-probe: start pid=%lu session=%lu mapping=%s",
+        (unsigned long)GetCurrentProcessId(), (unsigned long)sessionId, Utf8Of(mapping).c_str());
 
     g_weForcePoll = true;
 
@@ -2401,14 +3404,14 @@ static int ProbeWeFrame(double seconds, const std::wstring& outBmp, int bmpWidth
     bool opened = false;
     for (int i = 0; i < 40 && !opened; ++i)
     {
-        opened = WeFrameEnsureReader();
+        opened = WeFrameEnsureReader(true);   // 探针：忽略退避，50ms 一拍最多试 2 秒
         if (!opened)
             Sleep(50);
     }
 
     if (!opened)
     {
-        Log("weframe-probe: 打不开共享内存 %ls（错误见上一条 weframe: 日志）", mapping.c_str());
+        Log("weframe-probe: 打不开共享内存 %s（错误见上一条 weframe: 日志）", Utf8Of(mapping).c_str());
         // 仍然把当前布局画出来，方便区分「没帧」与「画错」
         if (!outBmp.empty())
             RenderFrameToBmp(outBmp, bmpWidth, bmpHeight);
@@ -2522,6 +3525,11 @@ static int ProbeWeFrame(double seconds, const std::wstring& outBmp, int bmpWidth
 
 static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
 {
+    // 分层窗口的窗口 DC 里没有内容（画面由 UpdateLayeredWindow 直接提交给合成器），
+    // PrintWindow / BitBlt 截出来只会是黑的。透明模式下改成把合成好的预乘位图写出来。
+    if (g_layered && g_layerA.bits && g_layerA.width > 0 && g_layerA.height > 0)
+        return SaveDibToBmp(path, g_layerA.bits, g_layerA.width, g_layerA.height);
+
     RECT rc;
     if (!GetWindowRect(hwnd, &rc)) return false;
     const int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -2594,17 +3602,43 @@ static void HideLogonUI()
 
 static void RestoreLogonUI()
 {
-    if (g_logonUiHwnd && IsWindow(g_logonUiHwnd))
+    if (!g_logonUiHwnd || !IsWindow(g_logonUiHwnd))
+        return;
+
+    // LogonUI 从来没有被真正隐藏，HideLogonUI 只是把它压到 overlay 之后。
+    // 但被压下去的这段时间里 DWM 会停止为它合成内容，等 overlay 关掉后屏幕上
+    // 露出来的就是一片纯黑（用户按 escape 回退时会看到锁屏背景变黑）。
+    // 所以这里必须做三件事，缺一不可：
+    //   1) 把 z-order 抢回最前（ShowWindow(SW_SHOW) 对本来就可见的窗口是空操作）
+    //   2) 强制它整窗重绘（包括子窗口与边框）
+    //   3) 刷新一次 DWM，让合成结果真的上屏
+    SetWindowPos(g_logonUiHwnd, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    ShowWindow(g_logonUiHwnd, SW_SHOW);
+    InvalidateRect(g_logonUiHwnd, nullptr, TRUE);
+    RedrawWindow(g_logonUiHwnd, nullptr, nullptr,
+        RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    UpdateWindow(g_logonUiHwnd);
     {
-        ShowWindow(g_logonUiHwnd, SW_SHOW);
-        Log("restored LogonUI hwnd=%p", g_logonUiHwnd);
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm)
+        {
+            typedef HRESULT(WINAPI* DwmFlushFn)();
+            auto flush = (DwmFlushFn)GetProcAddress(dwm, "DwmFlush");
+            if (flush) flush();
+            FreeLibrary(dwm);
+        }
     }
+    Log("restored LogonUI hwnd=%p（z-order 提到最前 + 整窗重绘 + DwmFlush）", g_logonUiHwnd);
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
     // 只剩 5 秒一次的兜底刷新；秒刷新由主循环按 GetLocalTime 驱动，不再走这里。
+    // 注意 InvalidateRect(FALSE) 只是标记脏区，真正的绘制在 WM_PAINT 里走
+    // PaintFrame → PaintBackground，所以这条路径**确实会重新尝试**图片 / WE 分支；
+    // 背景的"恢复"不依赖它（主循环每 15ms 的 WeFramePullOnce + g_weRetryPaintAt 更快）。
     if (m == WM_TIMER) { InvalidateRect(h, nullptr, FALSE); return 0; }
 
     // 不擦背景：整窗都是我们自己画的，让系统擦会多一次填充、放大闪烁
@@ -2617,6 +3651,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
+
+        // 透明模式：整帧走两遍绘制 → 反解 alpha → UpdateLayeredWindow。
+        // 这条路径不往窗口 DC 上 BitBlt（分层窗口的窗口表面本来就不参与合成）。
+        if (g_layered)
+        {
+            PaintLayered(h, rc);
+            EndPaint(h, &ps);
+            return 0;
+        }
 
         // 双缓冲：先整帧画到内存位图，再一次性 BitBlt 到窗口。
         // 直接往窗口 DC 逐元素画时，用户能看到中间状态（背景已刷、文字还没跟上），就是那层轻微闪烁。
@@ -2702,6 +3745,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             return RenderFrameToBmp(out, width, height);
         }
 
+        // 透明分层离屏验证：Overlay.exe --render-layer <out.bmp> [宽] [高]
+        // 写 <out>.bmp（预乘 BGRA）+ <out>-checker.bmp（叠到棋盘格上的预览）。
+        if (!args.empty() && args[0] == L"--render-layer")
+        {
+            const std::wstring out = args.size() > 1
+                ? args[1]
+                : std::wstring(L"C:\\ProgramData\\Absentia\\layer.bmp");
+            const int width = args.size() > 2 ? (int)wcstol(args[2].c_str(), nullptr, 10) : 1600;
+            const int height = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 675;
+            return RenderLayerToBmp(out, width, height);
+        }
+
+        // 安全桌面窗口树探针：Overlay.exe --probe-desktop [out.txt]
+        if (!args.empty() && args[0] == L"--probe-desktop")
+        {
+            const std::wstring out = args.size() > 1 ? args[1] : std::wstring();
+            return ProbeDesktop(out);
+        }
+
         // 帧通道探针（跨会话验证用）：Overlay.exe --probe-weframe <秒> [out.bmp] [宽] [高]
         // 不建窗口、不切桌面，可以把收到的帧渲染成 BMP，并把尺寸 / 序号 / 帧龄 / 写者会话写进日志。
         if (!args.empty() && args[0] == L"--probe-weframe")
@@ -2722,6 +3784,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     if (desk) GetUserObjectInformationW(desk, UOI_NAME, deskName, sizeof(deskName), &needed);
     Log("desktop=%ls", deskName);
 
+    // 同一会话只留一个 overlay：重复实例会各装一个 WH_KEYBOARD_LL、各建一个 topmost 窗口，
+    // escape 序列要被前一个钩子吞掉一次，用户就得按好几轮才能全部关掉。
+    if (!AcquireSingleInstance())
+        return 0;
+
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
@@ -2738,9 +3805,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     g_hwnd = hwnd;
     Log("window created visible=%d %dx%d", (int)IsWindowVisible(hwnd), w, h);
 
+    // 背景是 transparent 的话，窗口一创建就得转成分层形态：分层窗口在第一次
+    // UpdateLayeredWindow 之前完全不可见，等 ShowWindow 之后再切会先黑一下。
+    SyncLayerMode(hwnd);
+
     // LogonUI 同样是 Topmost：只靠 WS_EX_TOPMOST 创建顺序压不住它，
     // 必须显式 SetWindowPos + 抢前台，否则要用户点一下屏幕才会浮上来。
-    PokeLogonUI();
+    // 点完之后不能立刻显示：LogonUI 收到点击后还要 200~500ms 才切到凭据界面，
+    // overlay 抢在它切换途中盖上去，用户看到的就是"闪一下"。
+    // 等待时长来自 settings.json 的 lock.pokeDelayMs（默认 450，范围 0~3000）。
+    if (PokeLogonUI())
+    {
+        const int pokeDelayMs = GetLayout().pokeDelayMs;
+        if (pokeDelayMs > 0)
+        {
+            Log("LogonUI 已点击，等 %d ms 让它切到凭据界面再显示 overlay", pokeDelayMs);
+            Sleep((DWORD)pokeDelayMs);
+        }
+    }
+
     HideLogonUI();
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
     ShowWindow(hwnd, SW_SHOW);
@@ -2801,6 +3884,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         if (WeFramePollOnce())
             pendingPaint = true;
 
+        // 上一次绘制退回了纯色：到点强制重画一次。这是"首次退回纯色 → 永久黑屏"的解药：
+        // 即使 PollOnce 这一拍没报 changed（例如映射刚打开、帧还没到），绘制路径也会
+        // 重新进入 PaintBackground 的 WE 分支再试一次。
+        if (g_weRetryPaintAt != 0 && loopAt >= g_weRetryPaintAt)
+        {
+            g_weRetryPaintAt = 0;
+            pendingPaint = true;
+        }
+
         // 3) 时钟：按「显示内容真正依赖的时间签名」判断要不要重画，不再等定时器消息
         SYSTEMTIME now;
         GetLocalTime(&now);
@@ -2848,8 +3940,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         {
             lastRaise = loopAt;
 
-            // 重新枚举：LogonUI 被系统重建过，重新把它压到下面
+            // 重新枚举：LogonUI 被系统重建过，重新把它压到下面。
+            // 透明模式下这是「压在下面但仍然可见」—— 我们的分层窗口只在组件处不透明，
+            // 其余像素是 alpha=0，LogonUI（含 Wallpaper Engine 的动态锁屏壁纸）原样透上来。
             HideLogonUI();
+
+            // 设置在锁屏期间被改动（背景切到 / 切回 transparent）时热切换窗口形态
+            SyncLayerMode(hwnd);
 
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2871,9 +3968,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
-            if (msg.message == WM_CLOSE || msg.message == WM_QUIT)
+            if (msg.message == WM_APP_ESCAPE_MATCHED || msg.message == WM_CLOSE || msg.message == WM_QUIT)
             {
-                Log("exit requested");
+                // escape 序列是在钩子回调里记下的（那边不能阻塞），真正的收尾全在这里做：
+                // 写日志 -> 恢复 LogonUI -> 摘钩子（别再吞别人的按键）-> 关窗口退出。
+                if (msg.message == WM_APP_ESCAPE_MATCHED)
+                    Log("escape sequence matched, closing overlay（实例 pid=%lu）",
+                        (unsigned long)GetCurrentProcessId());
+                else
+                    Log("exit requested");
                 RestoreLogonUI();
                 if (onLockDesktop) LeaveLockDesktop();
                 if (hook) UnhookWindowsHookEx(hook);

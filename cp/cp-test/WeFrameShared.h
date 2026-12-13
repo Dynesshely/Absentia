@@ -1,15 +1,26 @@
 // WeFrameShared.h —— 「Winlogon overlay 显示 Wallpaper Engine 动态壁纸」的跨进程帧通道协议
 //
-// 三段数据流（SupervisorSvc.exe 与 Overlay.exe 共用本头文件，C# 侧协议见
+// 数据流（SupervisorSvc.exe 与 Overlay.exe 共用本头文件，C# 侧协议见
 // src/Absentia.Core/WinlogonWeFrameProtocol.cs）：
 //
+//   首选（直写，2026-12-13 起）：
 //   Absentia.exe            session 1，普通用户身份，用 Windows.Graphics.Capture 抓 Progman
-//        │  \\.\pipe\AbsentiaWeFrame          —— 48 字节包头 + BGRA32 像素，一帧一个包
+//        │  OpenFileMapping(FILE_MAP_WRITE) + memcpy + seqlock —— 像素不再经过任何 IPC
 //        ▼
-//   SupervisorSvc.exe       session 0，SYSTEM（SCM 拉起）
-//        │  Global\AbsentiaWeFrame            —— 4KB 头 + 像素区，seqlock 发布
-//        ▼
-//   Overlay.exe             session 0，SYSTEM，WinSta0\Winlogon 安全桌面
+//   Global\AbsentiaWeFrame  —— 4KB 头 + 像素区（由 SupervisorSvc 建，DACL 给交互用户写权限）
+//        ▲                                  │
+//        │  \\.\pipe\AbsentiaWeFrame       │  Overlay 只读映射
+//        │  只传 CTL START/STOP/STATUS      ▼
+//   SupervisorSvc.exe       session 0，SYSTEM（SCM 拉起，建 Global 对象 + 管直写接管与状态）
+//
+//   兜底（旧路径，直写打不开时自动退回）：
+//   Absentia --48 字节包头 + BGRA32 像素--> SupervisorSvc --转存--> 同一块共享内存
+//
+//   为什么还要保留管道：Global\ 命名对象只有服务建得出来，而「服务建、用户写」这条路
+//   一旦被 ACL / 完整性级别拦住，用户侧就只能退回管道；管道也是自检（verify-weframe.ps1
+//   -SelfTest）与旧版本互操作的通道。2026-12-13 实测：本机命名管道吞吐约 2.9–3.8 GB/s，
+//   11.06MB/帧只要 3–4ms（15fps 的预算是 66ms），所以管道从来不是瓶颈 —— 瓶颈在
+//   「锁屏期间 WGC 几乎不出帧」与「泵的丢唤醒」，这两条修法与传输方式无关。
 //
 // 为什么必须由服务中转：
 //   * Global\ 命名对象只有持有 SeCreateGlobalPrivilege 的进程才建得出来，普通用户没有；
@@ -67,6 +78,9 @@ inline constexpr uint32_t kPacketMagic = 0x31465741u;   // 'A','W','F','1'
 inline constexpr uint32_t kSharedMagic = 0x31535741u;   // 'A','W','S','1'
 inline constexpr uint16_t kVersion = 1;
 
+/// 控制命令的行首标记（帧管道上，文本行 = 控制信号，二进制包 = 旧的像素帧）。
+inline constexpr char kControlPrefix[] = "CTL ";
+
 // 与 Absentia 侧捕获的降采样上限一致（WallpaperCaptureService.MaxTargetWidth/Height）。
 inline constexpr uint32_t kMaxWidth = 2560;
 inline constexpr uint32_t kMaxHeight = 1440;
@@ -80,6 +94,10 @@ inline constexpr uint64_t kSharedSize = kPayloadOffset + kMaxPayloadBytes;
 
 /// 超过这个时间没有新帧就退回纯色（GetTickCount64 全机同源，跨进程可比）。
 inline constexpr uint64_t kStaleAfterMs = 3000;
+
+/// 共享内存头 flags 的位：有直接写者（Absentia 自己往像素区写）接管。
+/// 由服务在收到 CTL START 时置位、CTL STOP 时清掉；置位期间服务不再从管道写像素。
+inline constexpr uint32_t kFlagDirectWriter = 0x00000001u;
 
 // ---------------------------------------------------------- 帧包头 ----
 // 线协议（小端）：Absentia → SupervisorSvc。字段偏移是协议的一部分，
@@ -116,7 +134,7 @@ struct SharedHeader
     uint32_t magic;               //   0  kSharedMagic（布局 / 版本不对就整体不用）
     uint32_t version;             //   4  kVersion
     volatile uint64_t seq;        //   8  seqlock 序号（奇数 = 正在写）
-    volatile uint64_t frameCounter; // 16 成功发布的帧数（读者用它判断"有没有新帧"）
+    volatile uint64_t frameCounter; // 16 已发布次数（含“心跳重发”，读者用它判断有没有新发布）
     uint32_t width;               //  24
     uint32_t height;              //  28
     uint32_t stride;              //  32
@@ -124,16 +142,17 @@ struct SharedHeader
     uint64_t sourceFrameSeq;      //  40  来自包头（Absentia 侧计数）
     uint64_t sourceTimestampMs;   //  48  来自包头（Absentia 侧时钟）
     uint64_t writtenTickMs;       //  56  发布时刻（GetTickCount64，全机同源）
-    uint32_t writerPid;           //  64  管道客户端的 pid（Absentia）
-    uint32_t writerSession;       //  68  管道客户端所在会话
+    uint32_t writerPid;           //  64  写者 pid（Absentia；直写时由它自己填）
+    uint32_t writerSession;       //  68  写者所在会话
     uint32_t ownerPid;            //  72  服务进程 pid
     uint32_t ownerSession;        //  76  服务进程会话（正常情况下是 0）
     volatile uint32_t frameReady; //  80  1 = 有一帧完整可用
-    uint32_t flags;               //  84  保留
+    uint32_t flags;               //  84  kFlagDirectWriter = Absentia 正在直写
     uint64_t payloadCapacity;     //  88  像素区容量（= kMaxPayloadBytes）
     uint32_t lastErrorCode;       //  96  服务侧最近一次失败的错误码（0 = 正常）
     uint32_t reserved0;           // 100
-    uint8_t reserved[24];         // 104..127
+    uint64_t contentSeq;          // 104 像素内容序号：**只有像素真的换了才 +1**
+    uint8_t reserved[16];         // 112..127
 };
 #pragma pack(pop)
 static_assert(sizeof(SharedHeader) == kSharedHeaderSize, "共享内存头必须正好 128 字节");
@@ -143,6 +162,8 @@ static_assert(offsetof(SharedHeader, width) == 24, "共享内存头偏移固定"
 static_assert(offsetof(SharedHeader, writtenTickMs) == 56, "共享内存头偏移固定");
 static_assert(offsetof(SharedHeader, writerPid) == 64, "共享内存头偏移固定");
 static_assert(offsetof(SharedHeader, frameReady) == 80, "共享内存头偏移固定");
+static_assert(offsetof(SharedHeader, flags) == 84, "共享内存头偏移固定");
+static_assert(offsetof(SharedHeader, contentSeq) == 104, "共享内存头偏移固定");
 
 // --------------------------------------------------------- 工具 ----
 inline uint64_t SeqRead(const SharedHeader* header)
@@ -179,6 +200,25 @@ inline void WriterCommit(SharedHeader* header, uint32_t width, uint32_t height, 
     header->writtenTickMs = GetTickCount64();
 
     InterlockedIncrement64((volatile LONG64*)&header->frameCounter);
+    InterlockedIncrement64((volatile LONG64*)&header->contentSeq);   // 像素换了
+    InterlockedExchange((volatile LONG*)&header->frameReady, 1);
+    InterlockedIncrement64((volatile LONG64*)&header->seq);   // 偶数 = 稳定可读
+}
+
+/// 写者：心跳重发 —— 像素区内容不变，只把 frameCounter / writtenTickMs 往前推。
+///
+/// 为什么需要它：锁屏期间 Windows.Graphics.Capture 常常几秒才出一帧（2026-12-13 实测
+/// 0.1~0.6fps，见 docs/LOCKSCREEN-BACKGROUND.md）。没有心跳，Overlay 会在 kStaleAfterMs
+/// 之后判定"没有新帧"退回纯色 —— 用户看到的就是"闪一下然后黑屏"。
+/// 有了心跳，Overlay 一直显示最后一张真实画面（静态但有画面），解锁/新帧到达后立刻恢复动态。
+///
+/// 读者靠 contentSeq 区分"真的换画面"与"心跳"：心跳不必再拷 11MB 像素。
+inline void WriterTouch(SharedHeader* header)
+{
+    InterlockedIncrement64((volatile LONG64*)&header->seq);   // 奇数 = 正在改头
+    MemoryBarrier();
+    header->writtenTickMs = GetTickCount64();
+    InterlockedIncrement64((volatile LONG64*)&header->frameCounter);
     InterlockedExchange((volatile LONG*)&header->frameReady, 1);
     InterlockedIncrement64((volatile LONG64*)&header->seq);   // 偶数 = 稳定可读
 }
@@ -208,10 +248,15 @@ struct FrameInfo
     uint32_t ownerSession = 0;
     uint32_t frameReady = 0;
     uint32_t lastErrorCode = 0;
+    uint32_t flags = 0;
     uint64_t payloadCapacity = 0;
+    uint64_t contentSeq = 0;
     uint64_t seq = 0;
 
     bool Ready() const { return frameReady == 1 && payloadBytes > 0; }
+
+    /// 有 Absentia 直接写者接管（服务不再从管道搬像素）。
+    bool DirectWriter() const { return (flags & kFlagDirectWriter) != 0; }
 
     /// 相对读者自己的 GetTickCount64 的帧龄（毫秒）；从来没写过帧时返回 UINT64_MAX。
     uint64_t AgeMs(uint64_t nowTick) const
@@ -255,7 +300,9 @@ inline bool TryReadInfo(const SharedHeader* header, FrameInfo& out)
     info.ownerPid = header->ownerPid;
     info.ownerSession = header->ownerSession;
     info.lastErrorCode = header->lastErrorCode;
+    info.flags = header->flags;
     info.payloadCapacity = header->payloadCapacity;
+    info.contentSeq = header->contentSeq;
     MemoryBarrier();
 
     if (SeqRead(header) != first)

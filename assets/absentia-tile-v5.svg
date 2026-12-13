@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Absentia 锁屏磁贴图标 v5 —— 「白色笑脸 + 四角扫描线」
+
+  设计要求（用户明确指定）：
+    * 四角扫描线（L 形取景框，圆头线帽）
+    * 脸：白色五官（两圆点眼 + 上扬嘴弧），不画脸轮廓（同 v3）
+    * 背景完全透明：alpha=0、RGB=0，不要卡片、不要底色、不要渐变、不要描边光晕
+
+  比例：v3 的 32 画布 × 1.5 = 48 画布，五官按同一比例放大，视觉与 v3 一致。
+
+  圆角一律用 Q 二次贝塞尔（控制点落在矩形角点上），不要用 A 弧：四角在画布上
+  行进方向不同，A 弧的 sweep-flag 写错一个角就会内凹成 S 形。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- 四角扫描线：从四个角向内的 L 形取景框，内缩 6.75，边长 9 -->
+  <g stroke="#FFFFFF" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M6.75 15.75V9.75Q6.75 6.75 9.75 6.75H15.75"/>
+    <path d="M32.25 6.75H38.25Q41.25 6.75 41.25 9.75V15.75"/>
+    <path d="M6.75 32.25V38.25Q6.75 41.25 9.75 41.25H15.75"/>
+    <path d="M32.25 41.25H38.25Q41.25 41.25 41.25 38.25V32.25"/>
+  </g>
+  <!-- 嘴：二次贝塞尔，弦长 9.6、弧深 2.25（v3 的 6.4/1.5 等比放大） -->
+  <g stroke="#FFFFFF" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M19.2 27.6Q24 32.1 28.8 27.6"/>
+  </g>
+  <!-- 眼睛：实心圆点，r=1.65（v3 的 1.1 等比放大），位于脸高中线略上 -->
+  <g fill="#FFFFFF">
+    <circle cx="19.2" cy="21.3" r="1.65"/>
+    <circle cx="28.8" cy="21.3" r="1.65"/>
+  </g>
+</svg>

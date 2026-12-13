@@ -28,13 +28,16 @@ public sealed class OverlayViewModel : ObservableObject
     private Brush _backgroundBrush = Brushes.Transparent;
     private ImageSource? _backgroundImage;
     private ImageSource? _backgroundFrame;
+    private Uri? _backgroundVideoSource;
     private Brush? _backgroundPlaceholder;
     private double _backgroundOpacity = 1.0;
     private double _backgroundBlur;
     private bool _showBackgroundColor;
     private bool _showBackgroundImage;
     private bool _showWallpaper;
+    private bool _showBackgroundVideo;
     private bool _wallpaperAttached;
+    private bool _showWindowScrim = true;
 
     /// <summary>时钟的节拍。Clock / Date 组件都从这里取时间，渲染层不再各自起计时器。</summary>
     private readonly DispatcherTimer _clock;
@@ -81,6 +84,16 @@ public sealed class OverlayViewModel : ObservableObject
     /// <summary>背景组件（第一个可见的 Kind=Background），没有就是 null。</summary>
     public LockScreenComponent? BackgroundComponent => LockScreenBackground.Find(_layout);
 
+    /// <summary>
+    /// 整窗遮罩底色（#0B0D10）要不要铺。transparent 模式下不铺 —— 窗口本身是
+    /// AllowsTransparency 的分层窗口，不铺底色就等于把桌面 / 壁纸原样透出来。
+    /// </summary>
+    public bool ShowWindowScrim
+    {
+        get => _showWindowScrim;
+        private set => SetProperty(ref _showWindowScrim, value);
+    }
+
     /// <summary>纯色背景（color 模式，以及 image / wallpaperEngine 的兜底与占位）。</summary>
     public Brush BackgroundBrush
     {
@@ -100,6 +113,23 @@ public sealed class OverlayViewModel : ObservableObject
     {
         get => _backgroundFrame;
         private set => SetProperty(ref _backgroundFrame, value);
+    }
+
+    /// <summary>
+    /// 视频壁纸的视频文件（wallpaperEngineVideo 模式）。交给 OverlayWindow 的 MediaElement 播放；
+    /// 路径不可用时为 null，此时界面退回纯色（见 <see cref="ShowBackgroundVideo"/>）。
+    /// </summary>
+    public Uri? BackgroundVideoSource
+    {
+        get => _backgroundVideoSource;
+        private set => SetProperty(ref _backgroundVideoSource, value);
+    }
+
+    /// <summary>视频层要不要显示；播放失败（<see cref="ReportVideoFailure"/>）后会切回 false。</summary>
+    public bool ShowBackgroundVideo
+    {
+        get => _showBackgroundVideo;
+        private set => SetProperty(ref _showBackgroundVideo, value);
     }
 
     /// <summary>背景整体不透明度（0~1）。</summary>
@@ -152,9 +182,16 @@ public sealed class OverlayViewModel : ObservableObject
 
         ShowBackgroundImage = false;
         ShowWallpaper = false;
+        ShowBackgroundVideo = false;
         ShowBackgroundColor = false;
         BackgroundImage = null;
+        BackgroundVideoSource = null;
         BackgroundBrush = color;
+
+        // transparent：整窗一个像素都不画（窗口本身已经是透明分层窗口）
+        ShowWindowScrim = mode != BackgroundMode.Transparent;
+        if (mode == BackgroundMode.Transparent)
+            BackgroundBrush = Brushes.Transparent;
 
         switch (mode)
         {
@@ -182,6 +219,37 @@ public sealed class OverlayViewModel : ObservableObject
                 ShowBackgroundColor = true;
                 AttachWallpaper();
                 UpdateWallpaperFrame();
+                break;
+
+            case BackgroundMode.WallpaperEngineVideo:
+                var videoPath = LockScreenBackground.ResolveVideoPath(background);
+                if (videoPath is null)
+                {
+                    // 路径为空 / 文件不存在 / 扩展名不像视频：与描述文案一致，退回纯色
+                    Log.Warn("背景：Wallpaper Engine 视频壁纸路径不可用，退回纯色（"
+                        + (background?.BackgroundWeVideoPath ?? "未设置") + "）");
+                    _backgroundPlaceholder = color;
+                    ShowBackgroundColor = true;
+                    break;
+                }
+
+                try
+                {
+                    BackgroundVideoSource = new Uri(videoPath, UriKind.Absolute);
+                    ShowBackgroundVideo = true;
+                }
+                catch (UriFormatException ex)
+                {
+                    Log.Warn("背景：视频壁纸路径不是合法的 URI，退回纯色 - " + ex.Message);
+                    _backgroundPlaceholder = color;
+                    ShowBackgroundColor = true;
+                }
+
+                break;
+
+            case BackgroundMode.Transparent:
+                // 不画背景：锁屏上由 LogonUI / Wallpaper Engine 自己画的动态壁纸透上来，
+                // 我们只保留信息组件（时钟 / 状态 / 提示卡片）。
                 break;
         }
 
@@ -228,6 +296,19 @@ public sealed class OverlayViewModel : ObservableObject
             ShowBackgroundColor = false;
         else if (_backgroundPlaceholder is not null)
             ShowBackgroundColor = true;
+    }
+
+    /// <summary>
+    /// 视频播放失败（解码器缺失 / 文件损坏 / MediaElement 报错）时由遮罩窗口回调：
+    /// 关掉视频层、退回纯色、写一条日志 —— 不允许出现「黑屏但没有任何解释」。
+    /// </summary>
+    public void ReportVideoFailure(string? detail)
+    {
+        Log.Warn("背景：Wallpaper Engine 视频壁纸播放失败，退回纯色 - " + (detail ?? "未知原因"));
+        ShowBackgroundVideo = false;
+        BackgroundVideoSource = null;
+        BackgroundBrush = BackgroundVisuals.SolidBrush(BackgroundComponent?.BackgroundColor);
+        ShowBackgroundColor = true;
     }
 
     /// <summary>窗口关闭时调用：停表并释放壁纸捕获引用（否则捕获会一直跑下去）。</summary>

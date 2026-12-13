@@ -70,6 +70,30 @@ public static class WinlogonWeFrame
     /// <summary>超过这个时间没有新帧，Overlay 退回纯色（两边用同一份常量语义）。</summary>
     public const int StaleAfterMilliseconds = 3000;
 
+    /// <summary>共享内存对象名里的头魔数 'A','W','S','1'（与 C++ kSharedMagic 一致）。</summary>
+    public const uint SharedMagic = 0x31535741;
+
+    /// <summary>共享内存头固定 128 字节（头单独占一页，像素从 4096 开始）。</summary>
+    public const int SharedHeaderSize = 128;
+
+    /// <summary>像素区在映射里的偏移（头单独占一页，往后加字段不用动像素区）。</summary>
+    public const int PayloadOffset = 4096;
+
+    /// <summary>整块共享内存的大小 = 4096 + 像素区上限。</summary>
+    public const long SharedSize = PayloadOffset + MaxPayloadBytes;
+
+    /// <summary>
+    /// 共享内存头 flags 的位：Absentia 正在直写像素区（服务不再从管道搬像素）。
+    /// 与 <c>weframe::kFlagDirectWriter</c> 一致。
+    /// </summary>
+    public const uint DirectWriterFlag = 0x00000001;
+
+    /// <summary>
+    /// 心跳间隔：没有新画面时也按这个节奏推进 frameCounter，免得 Overlay 3 秒后退回纯色。
+    /// 锁屏期间 WGC 常常 1~10 秒才出一帧（实测 0.1~0.6fps），没有心跳就必然黑屏。
+    /// </summary>
+    public const int HeartbeatMilliseconds = 500;
+
     /// <summary>目标帧率：与捕获循环一致，overlay 的 15ms tick 跟得上。</summary>
     public const double TargetFramesPerSecond = 15;
 

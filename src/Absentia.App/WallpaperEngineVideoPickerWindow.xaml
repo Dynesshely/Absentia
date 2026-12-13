@@ -1,0 +1,204 @@
+<chrome:ChromeWindow x:Class="Absentia.App.WallpaperEngineVideoPickerWindow"
+                     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     xmlns:chrome="clr-namespace:Absentia.App.Chrome"
+                     xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
+                     Title="选择 Wallpaper Engine 视频壁纸"
+                     Width="1080" Height="720"
+                     MinWidth="840" MinHeight="520"
+                     WindowStartupLocation="CenterOwner"
+                     Background="{StaticResource Bg}"
+                     Icon="pack://application:,,,/assets/app.ico">
+    <!--
+        壁纸选择对话框：4 列缩略图网格 + 顶部搜索框 + 底部「使用选中 / 取消」。
+        双击缩略图等价于点「使用选中」，Esc 等于取消（见 code-behind）。
+
+        数据全部来自 WallpaperEngineVideoPickerViewModel（扫描在 Core 的
+        WallpaperEngineVideoScanner，见 docs/LOCKSCREEN-BACKGROUND.md）；这里只负责外观：
+        选中高亮靠 DataTrigger 绑 ListBoxItem.IsSelected，卡片本身不处理任何业务。
+    -->
+    <chrome:ChromeWindow.Resources>
+        <mvvm:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVis"/>
+
+        <!-- 选中高亮完全由卡片自己画：ListBoxItem 的默认高亮会从卡片四周漏出来，所以换成空模板 -->
+        <Style x:Key="PickerItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Top"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <ContentPresenter/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </chrome:ChromeWindow.Resources>
+
+    <Grid Margin="22,12,22,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部：标题 + 一句解释 + 扫描状态 -->
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="选择 Wallpaper Engine 视频壁纸"
+                       Foreground="{StaticResource Fg}"
+                       FontSize="{StaticResource FontSizeSubtitle}"
+                       FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
+                       Text="只列出 project.json 里 type = &quot;video&quot; 的壁纸：内容就是一个视频文件，锁屏时能直接播放。Scene 类型由 WE 自己的引擎渲染（shader + 3D 模型），外部无法复现，所以不会出现在这里。"/>
+            <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
+                       Text="{Binding StatusText}"
+                       Visibility="{Binding StatusText, Converter={StaticResource NonEmptyToVis}}"/>
+        </StackPanel>
+
+        <!-- 搜索 + 重新扫描 -->
+        <Grid Grid.Row="1" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="搜索标题（留空显示全部）" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+                <TextBox Style="{StaticResource FieldBox}"
+                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=120}"
+                         ToolTip="按壁纸标题过滤，大小写不敏感"/>
+            </StackPanel>
+            <Button Grid.Column="1" Content="重新扫描"
+                    Style="{StaticResource SecondaryButton}"
+                    VerticalAlignment="Bottom" Margin="10,0,0,0" Padding="14,7"
+                    Command="{Binding RefreshCommand}"
+                    ToolTip="重新读一遍 workshop 目录（装了新壁纸之后点这里）"/>
+        </Grid>
+
+        <!-- 列表 / 空状态 / 扫描中，三者互斥 -->
+        <Border Grid.Row="2" Margin="0,12,0,0"
+                Background="{StaticResource Card}"
+                BorderBrush="{StaticResource Line}" BorderThickness="1"
+                CornerRadius="{StaticResource RadiusLg}">
+            <Grid>
+                <ListBox x:Name="ItemsList"
+                         ItemsSource="{Binding Items}"
+                         SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
+                         ItemContainerStyle="{StaticResource PickerItemStyle}"
+                         Background="Transparent" BorderThickness="0" Padding="10"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         Visibility="{Binding ShowList, Converter={StaticResource BoolToVis}}"
+                         MouseDoubleClick="ItemsList_MouseDoubleClick">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="4"/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border x:Name="Card" Margin="6" Padding="6"
+                                    Background="{StaticResource SurfaceAlt}"
+                                    BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                    CornerRadius="{StaticResource RadiusMd}"
+                                    ToolTip="{Binding Title}">
+                                <StackPanel>
+                                    <!-- 缩略图：WE 自己写的 preview.gif（动态预览的第一帧）/ preview.jpg -->
+                                    <Border Height="104" Background="{StaticResource FieldBg}"
+                                            CornerRadius="{StaticResource RadiusSm}">
+                                        <Grid>
+                                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <TextBlock Text="无预览图"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource Muted}"
+                                                       FontSize="{StaticResource FontSizeCaption}"
+                                                       Visibility="{Binding HasThumbnail, Converter={StaticResource InverseBoolToVis}}"/>
+                                            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6"
+                                                    Padding="8,2" CornerRadius="{StaticResource RadiusPill}"
+                                                    Background="#CC5AA0FF"
+                                                    Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="当前" Foreground="White"
+                                                           FontSize="{StaticResource FontSizeCaption}"/>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+
+                                    <TextBlock Text="{Binding Title}"
+                                               Foreground="{StaticResource Fg}"
+                                               FontSize="{StaticResource FontSizeSmall}"
+                                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                               MaxHeight="36" Margin="2,8,2,0"/>
+                                    <TextBlock Text="{Binding DetailText}"
+                                               Foreground="{StaticResource Muted}"
+                                               FontSize="{StaticResource FontSizeCaption}"
+                                               TextTrimming="CharacterEllipsis" Margin="2,4,2,0"/>
+                                </StackPanel>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <!-- 选中：2px 强调的是描边，Margin 同步减 1px 让外框不跳动 -->
+                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}"
+                                             Value="True">
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                    <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
+                                    <Setter TargetName="Card" Property="Margin" Value="5"/>
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- 空状态：没扫到视频壁纸时说明路径 / 是否装了 WE -->
+                <Border Padding="26" Visibility="{Binding ShowEmpty, Converter={StaticResource BoolToVis}}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel MaxWidth="760" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding EmptyTitle}"
+                                       Foreground="{StaticResource Fg}"
+                                       FontSize="{StaticResource FontSizeSubtitle}"
+                                       FontWeight="SemiBold"
+                                       HorizontalAlignment="Center"/>
+                            <TextBlock Text="{Binding EmptyDetail}"
+                                       Style="{StaticResource HintText}"
+                                       Margin="0,12,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+
+                <TextBlock Text="正在扫描 Wallpaper Engine 壁纸目录…"
+                           Foreground="{StaticResource Muted}"
+                           FontSize="{StaticResource FontSizeSmall}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Visibility="{Binding ShowBusy, Converter={StaticResource BoolToVis}}"/>
+            </Grid>
+        </Border>
+
+        <!-- 底部：已选说明 + 两个按钮 -->
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0"
+                       Text="{Binding SelectedDetailText}"
+                       Foreground="{StaticResource Muted}"
+                       FontSize="{StaticResource FontSizeSmall}"
+                       VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Content="使用选中"
+                        Style="{StaticResource PrimaryButton}"
+                        Padding="18,7"
+                        IsEnabled="{Binding HasSelection}"
+                        IsDefault="True"
+                        Click="UseSelected_Click"/>
+                <Button Content="取消"
+                        Style="{StaticResource GhostButton}"
+                        Padding="18,7" Margin="8,0,0,0"
+                        Click="Cancel_Click"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</chrome:ChromeWindow>

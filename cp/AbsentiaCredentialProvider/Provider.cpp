@@ -17,6 +17,7 @@
 #include <new>
 #include <cstdio>
 #include <cstdarg>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <thread>
@@ -746,10 +747,11 @@ static bool DecodeTilePng(const TilePngAsset& asset, TilePixels& out)
 static void ExtendEdgesIntoTransparent(TilePixels& pixels);   // 定义在下面（老路径兜底用）
 
 // 非预乘 BGRA -> 预乘 BGRA。
-//   opaqueFallback = true  ：alpha==0 的像素用边缘扩散色填满（老 SRCCOPY 路径的兜底）
+//   opaqueFallback = true  ：alpha==0 的像素填固定底色（老 SRCCOPY 路径的兜底）
 //   opaqueFallback = false ：alpha==0 的像素 RGB 清零 —— AlphaBlend 语义下必须这样，
 //                            否则 dst = src + dst*(1-a) 会把透明区背景整体提亮
-static void PremultiplyTilePixels(TilePixels& pixels, bool opaqueFallback)
+//   premultiply    = false ：只清透明区 RGB，保留非预乘 alpha（对照实验用）
+static void PremultiplyTilePixels(TilePixels& pixels, bool opaqueFallback, bool premultiply = true)
 {
     BYTE* px = pixels.bgra.data();
     const size_t count = (size_t)pixels.width * pixels.height;
@@ -766,6 +768,7 @@ static void PremultiplyTilePixels(TilePixels& pixels, bool opaqueFallback)
             if (!opaqueFallback) p[0] = p[1] = p[2] = 0;
             continue;
         }
+        if (!premultiply) continue;
         p[0] = (BYTE)((p[0] * a + 127) / 255);
         p[1] = (BYTE)((p[1] * a + 127) / 255);
         p[2] = (BYTE)((p[2] * a + 127) / 255);
@@ -776,56 +779,27 @@ static void PremultiplyTilePixels(TilePixels& pixels, bool opaqueFallback)
     if (opaqueFallback)
         ExtendEdgesIntoTransparent(pixels);
 
-    LogLine("tile pixels %ux%u alpha=[%u,%u] fallback=%d fill=#%02X%02X%02X",
+    LogLine("tile pixels %ux%u alpha=[%u,%u] fallback=%d premul=%d fill=#%02X%02X%02X",
         pixels.width, pixels.height, (unsigned)minA, (unsigned)maxA, (int)opaqueFallback,
+        (int)premultiply,
         (unsigned)kTileTransparentFillBgr[2], (unsigned)kTileTransparentFillBgr[1],
         (unsigned)kTileTransparentFillBgr[0]);
 }
 
-// 老路径（SRCCOPY，alpha 被丢弃）用：把不透明像素的颜色向透明区扩散。
-// 圆角卡片外侧于是会得到与卡片边缘一致的渐变，丢弃 alpha 后看到的是「一直铺到
-// 方块边缘的卡片」，而不是「卡片外面套一圈别的颜色」；纯线稿（v3）则会得到
-// 一圈向外延伸的线条颜色，等价于原来的纯色填充。
+// 老路径（SRCCOPY，alpha 被丢弃）用：透明区统一填 kTileTransparentFillBgr。
+//
+// v5 图标是「白脸 + 四角扫描线」的纯白线稿，透明区占绝大多数。这里**不能**再用
+// 边缘颜色扩散（v4 卡片时代的做法）：白色图形向外扩散会把整个方块刷成白色，
+// 丢弃 alpha 后在锁屏上就是一块刺眼的白板。固定填深色（生成期给定，v5 回落到
+// #1A1E24）时，看到的是「深灰底 + 白色图案」，在深色/浅色壁纸上都能用。
 static void ExtendEdgesIntoTransparent(TilePixels& pixels)
 {
     const UINT w = pixels.width, h = pixels.height;
     if (!w || !h) return;
     BYTE* px = pixels.bgra.data();
-    // 只把「够实」的像素当颜色源：抗锯齿边缘那些 alpha 只有几点的像素
-    // 预乘后 RGB 接近 0，拿它们做种子会把外圈染成黑色。
-    std::vector<BYTE> known((size_t)w * h, 0);
-    for (size_t i = 0, n = (size_t)w * h; i < n; ++i)
-        known[i] = px[i * 4 + 3] >= 64 ? 1 : 0;
-
-    auto takeFrom = [&](size_t dst, size_t src)
-    {
-        if (known[dst] || !known[src]) return;
-        memcpy(px + dst * 4, px + src * 4, 3);   // 只拷 BGR，alpha 保持 0
-        known[dst] = 1;
-    };
-
-    for (UINT y = 0; y < h; ++y)             // 正向：取左边 / 上面
-        for (UINT x = 0; x < w; ++x)
-        {
-            const size_t i = (size_t)y * w + x;
-            if (known[i]) continue;
-            if (x > 0) takeFrom(i, i - 1);
-            if (!known[i] && y > 0) takeFrom(i, i - w);
-        }
-
-    for (int y = (int)h - 1; y >= 0; --y)    // 反向：取右边 / 下面
-        for (int x = (int)w - 1; x >= 0; --x)
-        {
-            const size_t i = (size_t)y * w + (size_t)x;
-            if (known[i]) continue;
-            if (x + 1 < (int)w) takeFrom(i, i + 1);
-            if (!known[i] && y + 1 < (int)h) takeFrom(i, i + w);
-        }
-
-    // 整幅都透明之类的极端情况：退回生成期给定色
     for (size_t i = 0, n = (size_t)w * h; i < n; ++i)
     {
-        if (known[i]) continue;
+        if (px[i * 4 + 3] != 0) continue;
         px[i * 4 + 0] = kTileTransparentFillBgr[0];
         px[i * 4 + 1] = kTileTransparentFillBgr[1];
         px[i * 4 + 2] = kTileTransparentFillBgr[2];
@@ -872,7 +846,101 @@ static HBITMAP CreateLegacyTileBitmap()
 // 这里先拼进缓存，真正交给宿主时再 CoTaskMemAlloc 一份副本 —— 缓冲区所有权
 // 转移给 LogonUI（它用 CoTaskMemFree 释放），所以不能把缓存指针直接递出去；
 // 而 PNG 解码结果缓存下来，避免它每次重绘都重新解一遍 WIC。
-static bool BuildTileBufferBytes(std::vector<BYTE>& out)
+// ------------------------------------------------------------------ tile mode
+// 磁贴图标路径的实验开关。改 C:\ProgramData\Absentia\tile-mode.txt 即可，
+// 不用重装 DLL（LogonUI 每次锁屏都是新进程，下次锁屏读到新值）：
+//
+//   png          （默认）把内嵌 PNG 的**原始文件字节**交给宿主。
+//                credprovhost!hasKnownImageFormat 认 PNG 魔数（89 50 4E 47），
+//                已知格式原样透传、**不加** BMP 文件头；之后由 WIC 解码 PNG。
+//                这是唯一可能保留 alpha 的路径（BMP 32bpp BI_RGB 的第 4 字节
+//                在 BMP 语义里是保留位，解码端按惯例会当不透明处理）。
+//   dib          BITMAPINFOHEADER + 32bpp 预乘像素（自下而上）—— 旧方案
+//   dib-topdown  同上，但 biHeight 为负（自上而下）
+//   dib-straight 同上，但像素是**非预乘** alpha
+//   hbmp-only    GetBitmapBufferValue 返回 E_NOTIMPL（只走老 HBITMAP 路径）
+//   buffer-only  GetBitmapValue 返回 E_NOTIMPL（buffer 给 DIB，只给 buffer）
+//   png-only     GetBitmapValue 返回 E_NOTIMPL（buffer 给 PNG）——**决定性实验**：
+//                只给 PNG 缓冲区时磁贴是什么样，就能判断 tile 到底走哪条路
+enum class TileMode { Png, PngOnly, Dib, DibTopDown, DibStraight, HbmpOnly, BufferOnly };
+
+static const char* TileModeName(TileMode m)
+{
+    switch (m)
+    {
+    case TileMode::Png:         return "png";
+    case TileMode::PngOnly:     return "png-only";
+    case TileMode::Dib:         return "dib";
+    case TileMode::DibTopDown:  return "dib-topdown";
+    case TileMode::DibStraight: return "dib-straight";
+    case TileMode::HbmpOnly:    return "hbmp-only";
+    case TileMode::BufferOnly:  return "buffer-only";
+    }
+    return "?";
+}
+
+static TileMode ReadTileMode()
+{
+    char buf[64] = {};
+    FILE* f = nullptr;
+    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\tile-mode.txt", "r") == 0 && f)
+    {
+        const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        char* s = buf;
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+        for (char* t = s; *t; ++t)
+            if (*t == '\r' || *t == '\n' || *t == ' ' || *t == '\t') { *t = 0; break; }
+
+        if (!strcmp(s, "png-only"))    return TileMode::PngOnly;
+        if (!strcmp(s, "dib"))         return TileMode::Dib;
+        if (!strcmp(s, "dib-topdown")) return TileMode::DibTopDown;
+        if (!strcmp(s, "dib-straight"))return TileMode::DibStraight;
+        if (!strcmp(s, "hbmp-only"))   return TileMode::HbmpOnly;
+        if (!strcmp(s, "buffer-only")) return TileMode::BufferOnly;
+    }
+    return TileMode::Png;
+}
+
+// 调用栈：宿主里到底是谁在调这些回调（模块+偏移），用于定位绘制链路。
+// 只打 6 帧，LogonUI 一次锁屏调几次，日志量可控。
+static void LogCallerStack(const char* tag)
+{
+    void* frames[16] = {};
+    const USHORT n = CaptureStackBackTrace(1, 16, frames, nullptr);
+    for (USHORT i = 0; i < n && i < 6; ++i)
+    {
+        HMODULE mod = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(frames[i]), &mod) || !mod)
+            continue;
+        wchar_t path[MAX_PATH] = {};
+        GetModuleFileNameW(mod, path, MAX_PATH);
+        const wchar_t* base = wcsrchr(path, L'\\');
+        base = base ? base + 1 : path;
+        LogLine("%s frame[%u] %ls+0x%llX", tag, (unsigned)i, base,
+            (unsigned long long)((const BYTE*)frames[i] - (const BYTE*)mod));
+    }
+}
+
+// V3 缓冲区：内嵌 PNG 的原始文件字节（不解码、不预乘 —— 由宿主按 PNG 解码）。
+static bool BuildTilePngBytes(std::vector<BYTE>& out)
+{
+    out.clear();
+    const UINT target = TileTargetPixelSize();
+    const TilePngAsset& asset = PickTileAsset(target);
+    if (!asset.data || asset.length < 8) return false;
+    out.assign(asset.data, asset.data + asset.length);
+    LogLine("tile(png) dpi=%u target=%u asset=%u bytes=%u magic=%02X%02X%02X%02X",
+        SystemDpi(), target, asset.size, (unsigned)asset.length,
+        asset.data[0], asset.data[1], asset.data[2], asset.data[3]);
+    return true;
+}
+
+// V3 缓冲区：BITMAPINFOHEADER + 32bpp 像素（默认自下而上、预乘 alpha）。
+static bool BuildTileBufferBytes(std::vector<BYTE>& out, TileMode mode)
 {
     out.clear();
 
@@ -880,8 +948,11 @@ static bool BuildTileBufferBytes(std::vector<BYTE>& out)
     const TilePngAsset& asset = PickTileAsset(target);
     TilePixels pixels;
     if (!DecodeTilePng(asset, pixels)) return false;
-    PremultiplyTilePixels(pixels, false);
 
+    const bool premultiply = (mode != TileMode::DibStraight);
+    PremultiplyTilePixels(pixels, false, premultiply);
+
+    const bool topDown = (mode == TileMode::DibTopDown);
     const DWORD stride = pixels.width * 4;
     const DWORD imageBytes = stride * pixels.height;
     const DWORD total = (DWORD)sizeof(BITMAPINFOHEADER) + imageBytes;
@@ -890,7 +961,7 @@ static bool BuildTileBufferBytes(std::vector<BYTE>& out)
     BITMAPINFOHEADER* header = (BITMAPINFOHEADER*)out.data();
     header->biSize = sizeof(BITMAPINFOHEADER);
     header->biWidth = (LONG)pixels.width;
-    header->biHeight = (LONG)pixels.height;    // 正数 = 自下而上
+    header->biHeight = topDown ? -(LONG)pixels.height : (LONG)pixels.height;
     header->biPlanes = 1;
     header->biBitCount = 32;
     header->biCompression = BI_RGB;
@@ -898,11 +969,14 @@ static bool BuildTileBufferBytes(std::vector<BYTE>& out)
 
     BYTE* dst = out.data() + sizeof(BITMAPINFOHEADER);
     for (UINT y = 0; y < pixels.height; ++y)
-        memcpy(dst + (size_t)(pixels.height - 1 - y) * stride,
-               pixels.bgra.data() + (size_t)y * stride, stride);
+    {
+        const UINT srcRow = topDown ? y : (pixels.height - 1 - y);
+        memcpy(dst + (size_t)y * stride,
+               pixels.bgra.data() + (size_t)srcRow * stride, stride);
+    }
 
-    LogLine("tile(buffer) dpi=%u target=%u asset=%u bytes=%u",
-        SystemDpi(), target, asset.size, (unsigned)total);
+    LogLine("tile(buffer) dpi=%u target=%u asset=%u bytes=%u topdown=%d premul=%d",
+        SystemDpi(), target, asset.size, (unsigned)total, (int)topDown, (int)premultiply);
     return true;
 }
 
@@ -1044,6 +1118,16 @@ public:
         *phbmp = nullptr;
         if (dwFieldID != FI_TILE_IMAGE) return E_INVALIDARG;
 
+        const TileMode mode = ReadTileMode();
+        LogCallerStack("hbmp-caller");
+
+        // 对照实验：只给 buffer，看老 HBITMAP 路径是不是把 alpha 丢掉的元凶
+        if (mode == TileMode::BufferOnly || mode == TileMode::PngOnly)
+        {
+            LogLine("GetBitmapValue: mode=%s -> E_NOTIMPL", TileModeName(mode));
+            return E_NOTIMPL;
+        }
+
         // 懒创建 + 缓存：LogonUI 在一次磁贴生命周期里可能反复调这里，
         // 每次都新建位图既泄漏又闪烁。
         if (!_hTileBmp && !_tileBmpTried)
@@ -1067,18 +1151,25 @@ public:
         *ppImageBuffer = nullptr;
         if (dwFieldID != FI_TILE_IMAGE) return E_NOTIMPL;
 
-        if (TileLegacyModeRequested())
+        const TileMode mode = ReadTileMode();
+        LogCallerStack("buffer-caller");
+
+        if (mode == TileMode::HbmpOnly || TileLegacyModeRequested())
         {
-            LogLine("GetBitmapBufferValue: tile-legacy.flag 存在，回退 GetBitmapValue");
-            return E_FAIL;
+            LogLine("GetBitmapBufferValue: mode=%s -> 回退 GetBitmapValue", TileModeName(mode));
+            return E_NOTIMPL;
         }
 
-        // 懒构建 + 缓存，每次调用只做一次 CoTaskMemAlloc + memcpy
-        if (!_tileBufferTried)
+        // 懒构建 + 缓存（模式变化时重建），每次调用只做一次 CoTaskMemAlloc + memcpy
+        if (!_tileBufferTried || _tileBufferMode != (int)mode)
         {
             _tileBufferTried = true;
-            if (!BuildTileBufferBytes(_tileBufferBytes))
-                _tileBufferBytes.clear();
+            _tileBufferMode = (int)mode;
+            const bool pngMode = (mode == TileMode::Png || mode == TileMode::PngOnly);
+            const bool ok = pngMode
+                ? BuildTilePngBytes(_tileBufferBytes)
+                : BuildTileBufferBytes(_tileBufferBytes, mode);
+            if (!ok) _tileBufferBytes.clear();
         }
         if (_tileBufferBytes.empty()) return E_FAIL;
 
@@ -1089,7 +1180,7 @@ public:
 
         *pImageBufferSize = total;
         *ppImageBuffer = buffer;
-        LogLine("GetBitmapBufferValue ok bytes=%u", (unsigned)total);
+        LogLine("GetBitmapBufferValue ok mode=%s bytes=%u", TileModeName(mode), (unsigned)total);
         return S_OK;
     }
 
@@ -1191,8 +1282,9 @@ private:
     bool _unlock;
     HBITMAP _hTileBmp;              // 懒创建的老接口位图，析构时 DeleteObject
     bool _tileBmpTried;             // 解码失败后不再重试，避免每次调用都撞 WIC
-    std::vector<BYTE> _tileBufferBytes;  // V3 缓冲区模板（BITMAPINFOHEADER + 像素）
+    std::vector<BYTE> _tileBufferBytes;  // V3 缓冲区模板（PNG 字节 / BITMAPINFOHEADER + 像素）
     bool _tileBufferTried = false;       // 同上，构建失败不重试
+    int _tileBufferMode = -1;            // 构建时的 TileMode（模式变化要重建）
 };
 
 // ------------------------------------------------------------------- Provider

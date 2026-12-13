@@ -17,6 +17,7 @@
 | `*.xaml.cs` | 只剩 `InitializeComponent` + `DataContext` 装配 + 窗口生命周期（`Loaded`/`Closed`/原生定位） |
 | `LockScreenEditorView.xaml` / `.xaml.cs` | 锁屏布局编辑器的**视图**：整屏画布 + 悬浮工具条 + **右键位置弹出**的属性面板；code-behind 只放点选 / Ctrl 多选 / 框选 / 拖拽 / 缩放手势与「退出」事件，状态全在 `LockScreenEditorViewModel` |
 | `LockScreenEditorWindow.xaml` / `.xaml.cs` | 编辑器**宿主**：无边框 + `WindowState=Maximized` 覆盖整屏，内容就是 `LockScreenEditorView`；只有 DataContext 装配、Esc / 按钮退出 |
+| `WallpaperEngineVideoPickerWindow.xaml` / `.xaml.cs` | 「选择 Wallpaper Engine 视频壁纸」对话框：4 列缩略图网格 + 标题搜索 + 空状态说明；业务全在 `WallpaperEngineVideoPickerViewModel`，code-behind 只有模态打开、确认 / 取消 / 双击 / Esc |
 
 ## 2. ViewModel 一览
 
@@ -53,6 +54,10 @@
   面板不会越过屏幕边缘；面板实际高度由视图 `SizeChanged` 回送（`SetPropertyPanelSize`），窗口尺寸由 `SetHostSize` 回送。
   多选时面板切成「N 个组件」的紧凑视图（`MultiFontSizeText` / `MultiColor` / `MultiSelectedAlign` / `MultiVisible`），只改共有属性。
   双击组件是打开面板的次要入口。
+- 背景组件（`ComponentItemViewModel`）的字段：`SelectedBackgroundMode`、`BackgroundImagePath` + 「浏览…」、
+  `BackgroundWeVideoPath` + 「选择壁纸…」（`PickWallpaperEngineVideoCommand`，弹 `WallpaperEngineVideoPickerWindow`）、
+  `BackgroundColor` / `BackgroundOpacity` / `BackgroundBlur`；画布背景层由 `RefreshCanvasBackground()` 重算
+  （视频壁纸用 WE 的 preview 图当缩略图）。
 - 命令：`AddCommand`（按 `SelectedAddKind` 加一个默认组件到画布中心）、`DeleteCommand`（删掉所有选中）、
   `ResetCommand`（恢复 `Default()`）、`SaveCommand`（`SettingsViewModel` 注入：写 `_settings.LockScreen` +
   `SettingsStore.Save` + `ApplySettings`）。
@@ -69,6 +74,19 @@
   Esc 先问视图 `TryHandleEscape()`：面板开着就只关面板、框选进行中就只取消框选，都没有才关窗。
 - 生命周期：ViewModel 由 `SettingsViewModel` 长期持有，窗口每次打开都是新视图，关窗不丢未保存的改动；
   视图在 `Unloaded` 里退订 ViewModel 的 `PropertyChanged`，避免长命 VM 拖着已销毁的视图。
+
+### WallpaperEngineVideoPickerViewModel（选择 WE 视频壁纸）
+- `LoadAsync()`：在 `Task.Run` 里调 Core 的 `WallpaperEngineLocator.Resolve()` +
+  `WallpaperEngineVideoScanner.Scan()`，顺手把 `preview.gif` / `preview.jpg` 解码成已冻结的 `ImageSource`
+  （后台线程做完，UI 线程只负责填列表）。
+- 字段：`Items`（过滤后的 4 列网格）、`SearchText`（按标题过滤）、`SelectedItem` / `SelectedVideo` /
+  `HasSelection` / `SelectedDetailText`、`StatusText`（扫到几个 / 有预览图的几个 / 来源目录）、
+  `IsBusy` / `ShowBusy` / `ShowEmpty` / `ShowList`、`EmptyTitle` / `EmptyDetail`
+  （找不到 WE 时列出检查过的路径；找到 WE 但没有视频壁纸时解释 Scene 为什么不可用）。
+- 打开时用 `CurrentVideoPath` 预选当前配置里的那个视频，并给对应卡片打「当前」角标；
+  `RefreshCommand` 重新扫描（装了新壁纸之后用）。
+- 选中结果由窗口在 `DialogResult == true` 时从 `SelectedVideo` 取；`ComponentItemViewModel`
+  的「选择壁纸…」命令拿到后写 `BackgroundWeVideoPath` 并把背景模式切到 `WallpaperEngineVideo`。
 
 ### EnrollViewModel
 - 抓帧不在 VM 里：`ICameraPreviewService` 负责打开摄像头、80ms 推送预览帧、检测人脸、取 SFace 特征。
@@ -89,6 +107,11 @@
 ### OverlayViewModel
 - `Title` / `Subtitle` / `EscapeHint` / `HelpTitle` / `Footnote`
 - `CreateAbsent(hint)` 是状态机当前唯一用法（文案与重构前一致）；`CreatePresent(hint)` 备用。
+- 背景状态（由 `Layout` 派生的互斥几层）：`BackgroundBrush` / `BackgroundImage` / `BackgroundFrame` /
+  `BackgroundVideoSource` + `ShowWindowScrim` / `ShowBackgroundColor` / `ShowBackgroundImage` /
+  `ShowWallpaper` / `ShowBackgroundVideo`，以及 `BackgroundOpacity` / `BackgroundBlur`。
+- 视频壁纸：`BackgroundVideoSource` 交给 `OverlayWindow` 的 `MediaElement` 播放；解码失败由窗口回调
+  `ReportVideoFailure()` 关掉视频层、退回纯色并写日志（详见 `LOCKSCREEN-BACKGROUND.md`）。
 
 ### ToastViewModel
 - `Title` / `Body`；淡入淡出动画留在窗口里（纯视觉）。

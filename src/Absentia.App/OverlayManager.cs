@@ -25,12 +25,20 @@ public sealed class OverlayManager
             monitors = [new MonitorRect(new() { Left = 0, Top = 0, Right = 1920, Bottom = 1080 }, true)];
         }
 
+        // 视频壁纸要用 MediaElement 播 mp4，而分层窗口（AllowsTransparency=True）拿不到视频面，
+        // 所以这一类背景必须把窗口切成非分层 —— 必须在 Show() 之前定下来，见 OverlayWindow.UseOpaqueVideoWindow。
+        var usesVideoWallpaper = LockScreenBackground.UsesVideoWallpaper(LockScreenBackground.Find(layout));
+
         foreach (var monitor in monitors)
         {
             var win = new OverlayWindow
             {
                 DataContext = OverlayViewModel.CreateAbsent(escapeHint, modeLabel, layout),
             };
+
+            if (usesVideoWallpaper)
+                win.UseOpaqueVideoWindow();
+
             win.Show();
             win.PlaceOn(monitor.Bounds);
             _windows.Add(win);
