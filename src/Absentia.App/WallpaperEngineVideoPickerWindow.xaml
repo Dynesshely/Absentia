@@ -132,6 +132,16 @@
                                                FontSize="{StaticResource FontSizeSmall}"
                                                TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                                                MaxHeight="36" Margin="2,8,2,0"/>
+                                    <!--
+                                        视频真实尺寸 + 最简比例（mp4 tkhd → 最大公约数化简）。
+                                        WE 的 preview 图是正方形缩略图，光看缩略图分不出宽屏 / 竖屏，
+                                        所以每张卡片都把这行标出来；读不到尺寸时显示「尺寸未知」。
+                                    -->
+                                    <TextBlock Text="{Binding AspectText}"
+                                               Foreground="{StaticResource Accent}"
+                                               FontSize="{StaticResource FontSizeCaption}"
+                                               FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" Margin="2,4,2,0"/>
                                     <TextBlock Text="{Binding DetailText}"
                                                Foreground="{StaticResource Muted}"
                                                FontSize="{StaticResource FontSizeCaption}"

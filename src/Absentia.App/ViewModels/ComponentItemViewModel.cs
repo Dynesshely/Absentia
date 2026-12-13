@@ -527,6 +527,7 @@ public sealed class ComponentItemViewModel : ObservableObject
             _component.BackgroundWeVideoPath = next;
             OnPropertyChanged();
             OnPropertyChanged(nameof(BackgroundWeVideoFileName));
+            OnPropertyChanged(nameof(BackgroundVideoSizeText));
             NotifyBackgroundChanged();
         }
     }
@@ -534,6 +535,24 @@ public sealed class ComponentItemViewModel : ObservableObject
     /// <summary>视频文件名（属性面板里显示「已选哪个」）。</summary>
     public string BackgroundWeVideoFileName =>
         string.IsNullOrEmpty(BackgroundWeVideoPath) ? string.Empty : Path.GetFileName(BackgroundWeVideoPath);
+
+    /// <summary>
+    /// 视频真实尺寸与比例（「3840×2160 · 16:9」），从 mp4 头里读；
+    /// 读不到（webm / mkv / 文件不可读）时说明「尺寸未知」。属性面板在「填充方式」上方显示它，
+    /// 免得用户把 WE 的正方形 preview 缩略图当成视频比例。
+    /// </summary>
+    public string BackgroundVideoSizeText
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(BackgroundWeVideoPath))
+                return string.Empty;
+
+            return Mp4VideoSize.TryRead(BackgroundWeVideoPath, out var width, out var height)
+                ? "视频尺寸：" + VideoAspectRatio.ToLabel(width, height)
+                : "视频尺寸：尺寸未知（webm / mkv 或文件头不可读，画布按画布比例预览）";
+        }
+    }
 
     /// <summary>「填充方式」下拉的候选项（四项，与 WPF Stretch 一一对应）。</summary>
     public IReadOnlyList<VideoStretchOption> VideoStretchOptions => VideoStretchChoiceList;

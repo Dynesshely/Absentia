@@ -133,7 +133,22 @@ WE 的壁纸分两类，用 `project.json` 的 `type` 区分（本机 2026-12-13
   也支持显式传入安装目录 / workshop 内容目录 / config.json 路径（以后加「手动指定」设置项就走这条口子）。
 - `src/Absentia.Core/WallpaperEngineVideoScanner.cs` —— 遍历 `431960\*\project.json`，只留 `type == "video"`，
   读 `title` / `file` / `preview` / 目录名（workshop id），返回 `WallpaperEngineVideo`
-  （`WorkshopId` / `Title` / `VideoPath` / `PreviewPath` / `ProjectDirectory`）。
+  （`WorkshopId` / `Title` / `VideoPath` / `PreviewPath` / `ProjectDirectory` / `Width` / `Height`）。
+- `src/Absentia.Core/Mp4VideoSize.cs` —— 从 mp4 文件头读视频真实宽高（**为什么必须有**见下）。
+- `src/Absentia.Core/VideoAspectRatio.cs` —— 按最大公约数化简比例 + 生成 `1920×1080 · 16:9` 这类文案。
+- `src/Absentia.Core/VideoPreviewLayout.cs` —— 编辑器画布上「视频画面」矩形的尺寸（四种填充方式）。
+
+**为什么一定要读视频真实宽高**：WE 的 `preview.gif` / `preview.jpg` 是**正方形缩略图**
+（本机实测 192×192、800×800，比例都是 1:1），而视频本身是 16:9 / 21:9 之类。拿缩略图当画面直接铺到
+3413×1440 的画布上，看到的必然是「被压成正方形」的错误比例。
+
+`Mp4VideoSize` 的解析方式：顶层 box 找 `moov` → 子 box 找 `trak` → 子 box 找 `tkhd`，
+读 tkhd 末尾的 width / height（16.16 定点数、大端）。`tkhd` 的 version 0 / 1 时间字段长度不同
+（4 / 8 字节），宽高偏移分别是 76 / 88，两种都支持；64 位 box 长度（size=1 + largesize）也支持。
+只读 moov（几十 KB），mdat 用 seek 跳过 —— 几百 MB 的壁纸也只是几次定位。
+本机实测 62 个真实视频：平均 **0.19 ms/个**（最大的 6.7 GB 文件 0.77 ms）。
+解析失败（webm / mkv / 文件损坏 / 被独占占用）一律 `Width = Height = 0`，**不抛异常**。
+解析结果已用 ffprobe 逐一对拍本机 62 个视频壁纸：**62/62 一致**。
 
 健壮性策略（`WallpaperEngineVideoScannerTests` 逐条钉住）：
 
@@ -146,9 +161,11 @@ WE 的壁纸分两类，用 `project.json` 的 `type` 区分（本机 2026-12-13
 | `file` 缺失 / 路径非法 / 视频文件不存在 | 跳过（选了也只会黑屏） |
 | `preview` 缺失或指向不存在的文件 | **只跳过预览图**：条目保留、`PreviewPath = null`，排序排到最后 |
 | `title` 缺失 | 退回视频文件名，再退回 workshop id |
+| 视频宽高读不出来（webm / mkv / 文件头损坏） | 条目保留，`Width = Height = 0`，界面标「尺寸未知」，画布按画布比例预览 |
 
 排序：有预览图的在前 → 标题（`OrdinalIgnoreCase`）→ workshop id（保证稳定）。
-本机实测：497 个目录扫出 **62 个视频壁纸**，耗时约 **30 ms**（36 张 `preview.jpg` + 26 张 `preview.gif`）。
+本机实测：497 个目录扫出 **62 个视频壁纸**，耗时约 **35 ms**（含 62 个 mp4 头解析约 12 ms；
+36 张 `preview.jpg` + 26 张 `preview.gif`）。
 
 ### 编辑器 UI
 
@@ -158,7 +175,9 @@ WE 的壁纸分两类，用 `project.json` 的 `type` 区分（本机 2026-12-13
 - 「选择壁纸…」打开独立对话框 `WallpaperEngineVideoPickerWindow`（`ChromeWindow` 壳，1080×720）：
   - 顶部：说明（为什么只列 video）+ 扫描状态（共 N 个 / 有预览图的 M 个 / 来源目录）；
   - 搜索框按标题过滤（大小写不敏感）；
-  - 4 列 `UniformGrid` 缩略图网格：`preview.gif` / `preview.jpg` 等比裁切 + 标题（两行截断）+ 文件名 / workshop id；
+  - 4 列 `UniformGrid` 缩略图网格：`preview.gif` / `preview.jpg` 等比裁切 + 标题（两行截断）
+    + **尺寸 · 比例标注**（Accent 色一行，`3840×2160 · 16:9`；读不到尺寸时「尺寸未知」）
+    + 文件名 / workshop id；比例按最大公约数化简，所以 3840×2160 也是 16:9、1080×1920 是 9:16；
     当前配置里那个壁纸带「当前」角标，并在打开时**预选中**；选中项描边高亮（2px Accent）；
   - 双击缩略图 = 「使用选中」；「取消」/ Esc / 关闭按钮 = 一个字段都不写；
   - 空状态显示「没有找到 Wallpaper Engine 视频壁纸」+ 说明：找不到 WE 时列出**检查过的路径**（前 6 条），
@@ -196,6 +215,22 @@ WE 的壁纸分两类，用 `project.json` 的 `type` 区分（本机 2026-12-13
 画布上不播视频（每次拖滑块开一路解码器不值当），显示 WE 自己写的预览图
 （`preview.gif` / `preview.jpg`，WPF 的 `Image` 只画第一帧）；没有预览图时退回纯色。
 真播效果在遮罩里。
+
+**预览图不能直接铺到画布上**：它是正方形缩略图，直接 `UniformToFill` 到 3413×1440 只会得到一个
+方形的裁切结果（这就是「画布上视频变竖屏 / 比例错」的根因）。现在的做法是两层：
+
+1. VM 用 `VideoPreviewLayout.Compute` 按「视频真实宽高比 × 填充方式」算出**视频画面矩形**
+   （居中，允许超出画布，超出部分由画布 `ClipToBounds` 裁掉）：
+   - `UniformToFill`：等比放大到铺满画布，溢出的方向被裁；
+   - `Uniform`：等比缩放到完整显示，另一个方向留黑边；
+   - `Fill`：直接拉满画布（真实视频会被拉变形，预览如实呈现）；
+   - `None`：按视频原始像素（× 画布缩放）居中；
+   - 宽高未知（webm / 坏文件）：退回「按画布比例铺满」= 改动前的行为。
+2. XAML 里这块矩形包住 `Image`，preview 图在里面 `UniformToFill` 铺满 —— 缩略图只当「画面内容」，
+   方正与否不再影响画出来的比例。
+
+例：3413×1440 画布 + 3840×2160 视频，`UniformToFill` → 3413×1919.8（铺满宽度，上下各裁 240 像素的
+真实视频内容）；`Uniform` → 2560×1440（左右各留 426.5 像素黑边）。
 
 ### 限制：Winlogon overlay 阶段会退回纯色
 

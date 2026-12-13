@@ -35,6 +35,15 @@ public sealed class WallpaperEngineVideoItemViewModel
     /// <summary>「当前」标记：这一格就是背景当前用着的那个视频。</summary>
     public bool IsCurrent { get; }
 
+    /// <summary>
+    /// 卡片上的尺寸 + 比例标注：「1920×1080 · 16:9」。
+    /// <para>
+    /// WE 的 preview 图是正方形缩略图，光看缩略图完全看不出壁纸是宽屏还是竖屏，
+    /// 所以这里直接标视频真实像素与最简比例；读不到尺寸（webm / 文件损坏）时显示「尺寸未知」。
+    /// </para>
+    /// </summary>
+    public string AspectText => Video.AspectText;
+
     /// <summary>鼠标悬停 / 卡片副标题：文件名 + workshop id，方便确认选的是哪一个。</summary>
     public string DetailText => $"{FileName} · workshop {WorkshopId}";
 }
@@ -116,10 +125,10 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
 
     public bool HasSelection => _selectedItem is not null;
 
-    /// <summary>「使用选中」按钮右边的说明行。</summary>
+    /// <summary>「使用选中」按钮右边的说明行（带尺寸 / 比例，方便确认选的是不是宽屏那款）。</summary>
     public string SelectedDetailText => _selectedItem is null
         ? "未选择壁纸（双击缩略图也可以直接使用）"
-        : $"已选：{_selectedItem.Title} · {_selectedItem.FileName}";
+        : $"已选：{_selectedItem.Title} · {_selectedItem.FileName} · {_selectedItem.AspectText}";
 
     /// <summary>扫描进行中（界面上盖一层「正在扫描…」）。</summary>
     public bool IsBusy

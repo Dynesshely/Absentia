@@ -145,6 +145,44 @@ public class WallpaperEngineVideoScannerTests : IDisposable
     }
 
     [Fact]
+    public void Video_size_is_read_from_the_mp4_header_when_scanning()
+    {
+        var dir = Path.Combine(_root, "3101");
+        Directory.CreateDirectory(dir);
+        WriteFile(dir, "project.json", """{ "type": "video", "title": "宽屏", "file": "w.mp4", "preview": "preview.jpg" }""");
+        File.WriteAllBytes(Path.Combine(dir, "w.mp4"), TestMp4.MinimalMp4(3840, 2160));
+        File.WriteAllBytes(Path.Combine(dir, "preview.jpg"), [0]);
+
+        var video = WallpaperEngineVideoScanner.TryReadProject(dir);
+
+        Assert.NotNull(video);
+        Assert.Equal(3840, video!.Width);
+        Assert.Equal(2160, video.Height);
+        Assert.True(video.HasSize);
+        // 选择器卡片直接绑这个字符串
+        Assert.Equal("3840×2160 · 16:9", video.AspectText);
+    }
+
+    [Fact]
+    public void Video_size_stays_unknown_for_a_file_without_an_mp4_header()
+    {
+        // webm / mkv / 坏文件：条目要保留（能播就播），只是尺寸未知 → 界面上标「尺寸未知」
+        var dir = Path.Combine(_root, "3102");
+        Directory.CreateDirectory(dir);
+        WriteFile(dir, "project.json", """{ "type": "video", "title": "webm", "file": "v.webm" }""");
+        File.WriteAllBytes(Path.Combine(dir, "v.webm"),
+            [0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0xF7, 0x81]);
+
+        var video = WallpaperEngineVideoScanner.TryReadProject(dir);
+
+        Assert.NotNull(video);
+        Assert.Equal(0, video!.Width);
+        Assert.Equal(0, video.Height);
+        Assert.False(video.HasSize);
+        Assert.Equal(VideoAspectRatio.UnknownText, video.AspectText);
+    }
+
+    [Fact]
     public void Video_file_in_a_subdirectory_is_resolved_relative_to_the_project()
     {
         var dir = Path.Combine(_root, "3002");

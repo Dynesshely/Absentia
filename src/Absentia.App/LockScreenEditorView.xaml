@@ -22,7 +22,6 @@
         <mvvm:TextAlignConverter x:Key="TextAlign"/>
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
-        <mvvm:VideoStretchConverter x:Key="VideoStretch"/>
 
         <!-- transparent 模式在画布上的表示：棋盘格 = 这一层什么都不画，透出下面的画面 -->
         <DrawingBrush x:Key="TransparentChecker" TileMode="Tile" Stretch="None"
@@ -229,9 +228,26 @@
                                    Visibility="{Binding CanvasShowImage, Converter={StaticResource BoolToVis}}"/>
                             <Image Source="{Binding CanvasBackgroundFrame}" Stretch="UniformToFill"
                                    Visibility="{Binding CanvasShowWallpaper, Converter={StaticResource BoolToVis}}"/>
-                            <Image Source="{Binding CanvasBackgroundVideoPreview}"
-                                   Stretch="{Binding CanvasVideoStretch, Converter={StaticResource VideoStretch}}"
-                                   Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}"/>
+                            <!--
+                                视频壁纸预览：**不能**把 WE 的方形 preview 图直接铺到画布上
+                                （preview.gif / preview.jpg 是正方形缩略图，直接 UniformToFill 到
+                                3413×1440 会得到一个方形的裁切结果，看起来就是「比例错了」）。
+
+                                这里的做法：外层 Grid 的宽高由 VM 按「视频真实宽高比（mp4 tkhd）×
+                                填充方式」算好（VideoPreviewLayout），居中摆放、超出画布的部分由
+                                CanvasBackground 的 ClipToBounds 裁掉；preview 图只作为「画面内容」
+                                在这块正确比例的矩形里 UniformToFill 铺满。
+                                于是 UniformToFill / Uniform / Fill / None 与真实视频在锁屏上的
+                                表现一致，读不到视频尺寸时退回按画布比例铺满。
+                            -->
+                            <Grid Width="{Binding CanvasVideoPreviewWidth}"
+                                  Height="{Binding CanvasVideoPreviewHeight}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  ClipToBounds="True"
+                                  Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}">
+                                <Image Source="{Binding CanvasBackgroundVideoPreview}" Stretch="UniformToFill"
+                                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </Grid>
                         </Grid>
                     </Grid>
 
@@ -549,13 +565,15 @@
                                         </Grid>
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
                                                    Text="{Binding SelectedItem.BackgroundSummary}"/>
+                                        <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0"
+                                                   Text="{Binding SelectedItem.BackgroundVideoSizeText}"/>
 
                                         <TextBlock Text="填充方式" Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
                                         <ComboBox ItemsSource="{Binding SelectedItem.VideoStretchOptions}"
                                                   ItemTemplate="{StaticResource LabelItemTemplate}"
                                                   SelectedItem="{Binding SelectedItem.SelectedVideoStretch, Mode=TwoWay}"/>
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                                   Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布上的预览图用同一套规则。"/>
+                                                   Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布上的预览按视频真实宽高比展示同一套规则（WE 的 preview 图是正方形缩略图，只当作画面内容铺进正确比例的矩形里）。"/>
 
                                         <Border Margin="0,10,0,0" Padding="10" CornerRadius="8"
                                                 Background="{StaticResource SurfaceAlt}"

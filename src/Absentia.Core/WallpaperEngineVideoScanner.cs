@@ -29,6 +29,26 @@ public sealed class WallpaperEngineVideo
     /// <summary>壁纸项目目录（<c>project.json</c> 所在目录）。</summary>
     public string ProjectDirectory { get; init; } = string.Empty;
 
+    /// <summary>
+    /// 视频的真实显示宽度（像素），从 mp4 的 <c>tkhd</c> 里读（见 <see cref="Mp4VideoSize"/>）。
+    /// 读不出来（webm / mkv / 文件损坏 / 非 mp4）时为 0。
+    /// <para>
+    /// 为什么需要：WE 的 <c>preview.gif</c> / <c>preview.jpg</c> 是**正方形缩略图**
+    /// （本机实测 192×192、800×800），只有知道视频真实宽高，选择器才能标注比例、
+    /// 编辑器画布才能按真实比例摆预览。
+    /// </para>
+    /// </summary>
+    public int Width { get; init; }
+
+    /// <summary>视频的真实显示高度（像素）；读不出来时为 0（与 <see cref="Width"/> 同进退）。</summary>
+    public int Height { get; init; }
+
+    /// <summary>是否读到了真实的像素尺寸。</summary>
+    public bool HasSize => VideoAspectRatio.IsKnown(Width, Height);
+
+    /// <summary>「3840×2160 · 16:9」；读不到尺寸时是「尺寸未知」（选择器卡片直接绑它）。</summary>
+    public string AspectText => VideoAspectRatio.ToLabel(Width, Height);
+
     /// <summary>是否有可用预览图（排序的第一关键字）。</summary>
     public bool HasPreview => !string.IsNullOrEmpty(PreviewPath);
 
@@ -48,7 +68,9 @@ public sealed class WallpaperEngineVideo
 /// <item><c>type</c> 不是 video（Scene / Web / 空）→ 跳过；</item>
 /// <item>视频文件不存在 / 路径非法 → 跳过（选了也只会黑屏）；</item>
 /// <item>预览图不存在 → **只跳过预览图**，条目保留、<see cref="WallpaperEngineVideo.PreviewPath"/>
-/// 为 null（排序里排在最后，这也是「按是否有预览图排序」有意义的前提）。</item>
+/// 为 null（排序里排在最后，这也是「按是否有预览图排序」有意义的前提）；</item>
+/// <item>视频宽高解析失败（webm / mkv / 文件头损坏）→ 条目保留，<see cref="WallpaperEngineVideo.Width"/>
+/// 与 <see cref="WallpaperEngineVideo.Height"/> 为 0，界面上标「尺寸未知」，画布按画布比例预览。</item>
 /// </list>
 /// </summary>
 public static class WallpaperEngineVideoScanner
@@ -173,6 +195,9 @@ public static class WallpaperEngineVideoScanner
             if (string.IsNullOrEmpty(title))
                 title = workshopId;
 
+            // 只读 mp4 头（moov → trak → tkhd），不解码；读不到就是「尺寸未知」，不影响条目本身
+            Mp4VideoSize.TryRead(videoPath, out var width, out var height);
+
             return new WallpaperEngineVideo
             {
                 WorkshopId = workshopId,
@@ -180,6 +205,8 @@ public static class WallpaperEngineVideoScanner
                 VideoPath = videoPath,
                 PreviewPath = previewPath,
                 ProjectDirectory = directory,
+                Width = width,
+                Height = height,
             };
         }
     }

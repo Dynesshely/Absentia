@@ -93,6 +93,12 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private bool _canvasShowWallpaper;
     private bool _canvasShowVideoPreview;
     private bool _canvasShowTransparent;
+
+    // 视频壁纸的「真实画面」矩形：视频宽高从 mp4 头里读，矩形按填充方式算（见 VideoPreviewLayout）
+    private int _canvasVideoWidth;
+    private int _canvasVideoHeight;
+    private double _canvasVideoPreviewWidth;
+    private double _canvasVideoPreviewHeight;
     private bool _canvasWallpaperAttached;
 
     /// <param name="layout">要编辑的布局（会被复制，不会改到传进来的实例）。</param>
@@ -142,6 +148,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
             _canvasWidth = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(PreviewCanvasWidth));
+            RefreshCanvasVideoBounds();
             foreach (var item in Components)
                 item.SetCanvasSize(_canvasWidth, _canvasHeight);
         }
@@ -159,6 +166,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
             _canvasHeight = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(PreviewCanvasHeight));
+            RefreshCanvasVideoBounds();
             foreach (var item in Components)
                 item.SetCanvasSize(_canvasWidth, _canvasHeight);
         }
@@ -619,6 +627,9 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(PreviewCanvasWidth));
         OnPropertyChanged(nameof(PreviewCanvasHeight));
 
+        // 画布尺寸变了，视频画面矩形要跟着重算（尤其是 None：原始像素要乘缩放）
+        RefreshCanvasVideoBounds();
+
         foreach (var item in Components)
             item.SetScale(scale);
     }
@@ -689,14 +700,38 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 画布上视频预览图的填充方式（与遮罩 MediaElement 的 Stretch 同一套规则）。
-    /// 预览图本身是 WE 的 preview.gif / preview.jpg，但铺法与真实视频保持一致，
-    /// 这样在编辑器里改「填充方式」能立刻看到 Uniform / Fill / None 的差别。
+    /// 画布上视频内容的填充方式（与遮罩 MediaElement 的 Stretch 同一套规则）。
+    /// 预览图本身是 WE 的 preview.gif / preview.jpg，但**先按视频真实宽高比装进一块矩形**，
+    /// 再决定这块矩形在画布上怎么摆（<see cref="VideoPreviewLayout"/>），
+    /// 所以编辑器里看到的裁切 / 留边与真实视频一致，改「填充方式」也能立刻看到差别。
     /// </summary>
     public string CanvasVideoStretch
     {
         get => _canvasVideoStretch;
-        private set => SetProperty(ref _canvasVideoStretch, value);
+        private set
+        {
+            if (!SetProperty(ref _canvasVideoStretch, value))
+                return;
+
+            RefreshCanvasVideoBounds();
+        }
+    }
+
+    /// <summary>
+    /// 画布上「视频画面」矩形的宽（预览像素）。按视频真实宽高比 × 填充方式算出来，
+    /// 由 XAML 绑到包住 preview 图的那层 Grid 上；读不到视频尺寸时 = 画布宽（退回按画布比例铺满）。
+    /// </summary>
+    public double CanvasVideoPreviewWidth
+    {
+        get => _canvasVideoPreviewWidth;
+        private set => SetProperty(ref _canvasVideoPreviewWidth, value);
+    }
+
+    /// <summary>画布上「视频画面」矩形的高（预览像素），与 <see cref="CanvasVideoPreviewWidth"/> 同源。</summary>
+    public double CanvasVideoPreviewHeight
+    {
+        get => _canvasVideoPreviewHeight;
+        private set => SetProperty(ref _canvasVideoPreviewHeight, value);
     }
 
     public double CanvasBackgroundOpacity
@@ -800,8 +835,21 @@ public sealed class LockScreenEditorViewModel : ObservableObject
                 }
                 else
                 {
+                    // 视频真实宽高（mp4 的 tkhd）；读不到就是 0，RefreshCanvasVideoBounds 会退回画布比例
+                    if (Mp4VideoSize.TryRead(LockScreenBackground.ResolveVideoPath(active), out var videoWidth, out var videoHeight))
+                    {
+                        _canvasVideoWidth = videoWidth;
+                        _canvasVideoHeight = videoHeight;
+                    }
+                    else
+                    {
+                        _canvasVideoWidth = 0;
+                        _canvasVideoHeight = 0;
+                    }
+
                     CanvasBackgroundVideoPreview = videoPreview;
                     CanvasShowVideoPreview = true;
+                    RefreshCanvasVideoBounds();
                 }
 
                 break;
@@ -816,6 +864,29 @@ public sealed class LockScreenEditorViewModel : ObservableObject
             DetachCanvasWallpaper();
 
         OnPropertyChanged(nameof(CanvasBackgroundVisible));
+    }
+
+    /// <summary>
+    /// 重算「视频画面」在画布上占的矩形（宽高都要，居中摆放）。
+    /// <para>
+    /// 关键点：WE 的 preview 图是正方形缩略图，直接铺到 3413×1440 的画布上**比例一定是错的**。
+    /// 这里先按视频真实宽高比 + 填充方式算出「真实视频会占的那块矩形」，
+    /// XAML 再把 preview 图 UniformToFill 铺进这块矩形 —— 于是方形缩略图只被当成「画面内容」，
+    /// 看到的裁切 / 留边与真实视频一致。
+    /// </para>
+    /// </summary>
+    private void RefreshCanvasVideoBounds()
+    {
+        var bounds = VideoPreviewLayout.Compute(
+            PreviewCanvasWidth,
+            PreviewCanvasHeight,
+            _canvasVideoWidth,
+            _canvasVideoHeight,
+            _canvasVideoStretch,
+            _previewScale);
+
+        CanvasVideoPreviewWidth = Math.Round(bounds.Width, 2);
+        CanvasVideoPreviewHeight = Math.Round(bounds.Height, 2);
     }
 
     private void AttachCanvasWallpaper()
