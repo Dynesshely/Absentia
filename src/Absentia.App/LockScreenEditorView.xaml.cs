@@ -4,7 +4,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using Absentia.App.Services;
 using Absentia.App.ViewModels;
+using Absentia.Core;
 
 namespace Absentia.App;
 
@@ -43,12 +45,20 @@ public partial class LockScreenEditorView : UserControl
     private Point _marqueeStart;
 
     // ---- 属性面板里的「画面位置」白框拖动 ----
-    private bool _cropDragging;
+    /// <summary>按下了白框（鼠标已被白框捕获）；能不能真的改变画面另外看 <c>CanDragVideoCrop</c>。</summary>
+    private bool _cropPressed;
+    private ComponentItemViewModel? _cropItem;
     private Point _cropDragStart;
     private double _cropOriginOffsetX;
     private double _cropOriginOffsetY;
     private double _cropTravelX;
     private double _cropTravelY;
+    private int _cropMoveCount;
+    private bool _cropLoggedFirstMove;
+
+    // ---- 画布背景的真实播放（libvlc）----
+    private VideoPlaybackSession? _canvasVideoSession;
+    private string? _canvasVideoPlayingPath;
 
     private LockScreenEditorViewModel? _subscribedViewModel;
 
@@ -80,6 +90,10 @@ public partial class LockScreenEditorView : UserControl
         if (e.PropertyName is nameof(LockScreenEditorViewModel.CanvasBackgroundBlur)
             or nameof(LockScreenEditorViewModel.PreviewScale))
             ApplyBackgroundBlur();
+
+        // 画布背景换了视频（或切走视频模式）：重开 / 停掉 libvlc 播放会话
+        if (e.PropertyName is nameof(LockScreenEditorViewModel.CanvasVideoPath))
+            UpdateCanvasVideo();
     }
 
     /// <summary>
@@ -126,6 +140,84 @@ public partial class LockScreenEditorView : UserControl
         _subscribedViewModel = null;
     }
 
+    // ---------------- 画布背景的真实播放（libvlc） ----------------
+    // 画布背景不再只显示一张抓出来的静态帧：这里按 VM 给的视频路径开一路 libvlc 播放会话，
+    // 帧画在 CanvasVideoLive 那一层（独立于静态帧，见 LockScreenEditorView.xaml）。
+    // 关键点：**画面尺寸 / 位置仍由 VM 的 CanvasVideoRect* 决定**（VideoPlacement 同一套公式），
+    // 所以填充方式与「画面位置」在编辑器里看到的效果与锁屏遮罩完全一致。
+    // 播放器是视图的资源：窗口关掉（Unloaded）就 dispose，不留解码线程。
+
+    /// <summary>按当前 VM 状态决定要不要开 / 换 / 停画布背景的播放会话。</summary>
+    private void UpdateCanvasVideo()
+    {
+        var path = ViewModel?.CanvasVideoPath;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            StopCanvasVideo();
+            return;
+        }
+
+        // 同一份视频已经在播：不重启解码（换填充方式 / 拖白框会高频触发这里）
+        if (_canvasVideoSession is not null
+            && string.Equals(_canvasVideoPlayingPath, path, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        StopCanvasVideo();
+
+        var session = VideoPlaybackService.CreateSession(Dispatcher);
+        if (session is null)
+        {
+            Log.Warn("编辑器：画布背景无法播放视频（libvlc 不可用："
+                + (VideoPlaybackService.UnavailableReason ?? "未知原因") + "），退回静态帧 - " + path);
+            return;
+        }
+
+        _canvasVideoSession = session;
+        _canvasVideoPlayingPath = path;
+
+        session.Failed += (_, reason) =>
+        {
+            if (!ReferenceEquals(_canvasVideoSession, session))
+                return;
+
+            Log.Warn("编辑器：画布背景的视频播放失败，退回静态帧 - " + reason);
+            StopCanvasVideo();
+        };
+
+        _ = PlayCanvasVideoAsync(session, path);
+    }
+
+    private async Task PlayCanvasVideoAsync(VideoPlaybackSession session, string path)
+    {
+        var started = await session.PlayAsync(path, muted: true).ConfigureAwait(true);
+        if (!started || !ReferenceEquals(_canvasVideoSession, session))
+            return;
+
+        CanvasVideoLive.Source = session.Frame;
+        CanvasVideoLiveLayer.Visibility = Visibility.Visible;
+        Log.Info($"编辑器：画布背景开始 libvlc 播放 - {path}"
+            + $"（源 {session.SourceWidth}×{session.SourceHeight} → 输出 {session.OutputWidth}×{session.OutputHeight}）");
+    }
+
+    private void StopCanvasVideo()
+    {
+        var session = _canvasVideoSession;
+        _canvasVideoSession = null;
+        _canvasVideoPlayingPath = null;
+
+        CanvasVideoLive.Source = null;
+        CanvasVideoLiveLayer.Visibility = Visibility.Collapsed;
+
+        try
+        {
+            session?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("编辑器：停止画布视频播放时出错 - " + ex.Message);
+        }
+    }
+
     // ---------------- 缩放 / 尺寸回送 ----------------
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -137,10 +229,13 @@ public partial class LockScreenEditorView : UserControl
         Subscribe(viewModel);
         viewModel.StartPreviewClock();
         UpdatePreviewScale();
+        UpdateCanvasVideo();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        // 窗口关掉了就没有理由继续解码：立刻停掉画布背景的播放
+        StopCanvasVideo();
         ViewModel?.StopPreviewClock();
         Unsubscribe();
     }
@@ -376,24 +471,49 @@ public partial class LockScreenEditorView : UserControl
     // 这里只做一件事：把鼠标位移 ÷ 可移动范围换算成 0~1 的 offset 增量。
     // 用「按下时记下起点」的方式（与画布拖动组件同一套做法），避免逐帧累积误差。
 
+    /// <summary>
+    /// 白框按下。**无论当前填充方式能不能裁切都进来**（白框不再绑 <c>IsEnabled</c>）——
+    /// 之前那一版把 <c>IsEnabled</c> 绑到 <c>IsVideoCropEnabled</c>，而 WPF 对禁用元素不做输入命中测试，
+    /// 鼠标按下连事件都到不了这里，用户看到的就是「白框完全拖不动，也没人告诉我为什么」。
+    /// 现在拖不动会明确说出来（属性面板 + 工具条状态行），并给一键切到「铺满并裁切」的入口。
+    /// </summary>
     private void VideoCropThumb_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (ViewModel?.SelectedItem is not { } item || !item.IsVideoCropEnabled)
+        if (ViewModel?.SelectedItem is not { } item)
             return;
 
         e.Handled = true;
-        _cropDragging = true;
+
+        _cropPressed = true;
+        _cropItem = item;
         _cropDragStart = e.GetPosition(VideoCropThumb);
         _cropOriginOffsetX = item.BackgroundVideoOffsetX;
         _cropOriginOffsetY = item.BackgroundVideoOffsetY;
         _cropTravelX = item.CropTravelX;
         _cropTravelY = item.CropTravelY;
+        _cropMoveCount = 0;
+        _cropLoggedFirstMove = false;
+
+        // 诊断日志：用户反馈「白框拖不动」时，先看这一行就知道按没按到、为什么拖不动
+        Log.Info($"编辑器：白框按下 stretch={item.BackgroundVideoStretch}"
+            + $" 视频={item.VideoPixelSizeText} travel=({_cropTravelX:0.#},{_cropTravelY:0.#})"
+            + $" 可拖={item.CanDragVideoCrop} offset=({_cropOriginOffsetX:0.###},{_cropOriginOffsetY:0.###})");
+
+        if (!item.CanDragVideoCrop)
+        {
+            var reason = item.IsVideoCropAvailable
+                ? "拖动没有生效：视频尺寸未知，算不出画面能移动多少（详见日志）。"
+                : "拖动没有生效：当前填充方式不裁切画面，没有可移动的余量 —— 点下面的「改用「铺满并裁切」后拖动」。";
+            item.ReportVideoCropBlocked(reason);
+            ViewModel?.ReportVideoCropBlocked(reason);
+        }
+
         VideoCropThumb.CaptureMouse();
     }
 
     private void VideoCropThumb_MouseMove(object sender, MouseEventArgs e)
     {
-        if (!_cropDragging || ViewModel?.SelectedItem is not { } item)
+        if (!_cropPressed || _cropItem is not { } item)
             return;
 
         if (e.LeftButton != MouseButtonState.Pressed)
@@ -402,7 +522,24 @@ public partial class LockScreenEditorView : UserControl
             return;
         }
 
+        e.Handled = true;
+        _cropMoveCount++;
+
+        // 拖不动（方式不裁切 / 尺寸未知）：位移不写回，但日志里留一次「确实收到事件」的证据
+        if (!item.CanDragVideoCrop)
+        {
+            if (!_cropLoggedFirstMove)
+            {
+                _cropLoggedFirstMove = true;
+                Log.Info("编辑器：白框收到 MouseMove 但当前不可拖（CanDragVideoCrop=false），位移已忽略");
+            }
+
+            return;
+        }
+
         var position = e.GetPosition(VideoCropThumb);
+        var beforeX = item.BackgroundVideoOffsetX;
+        var beforeY = item.BackgroundVideoOffsetY;
 
         // 可移动范围为 0 的方向（画面没有溢出）不参与拖动：位移除以 0 会得到无穷大
         if (_cropTravelX > 0.5)
@@ -411,12 +548,28 @@ public partial class LockScreenEditorView : UserControl
         if (_cropTravelY > 0.5)
             item.BackgroundVideoOffsetY = _cropOriginOffsetY + (position.Y - _cropDragStart.Y) / _cropTravelY;
 
-        e.Handled = true;
+        var changed = Math.Abs(item.BackgroundVideoOffsetX - beforeX) > 0.000001
+                      || Math.Abs(item.BackgroundVideoOffsetY - beforeY) > 0.000001;
+
+        if (changed)
+        {
+            // 拖动真的改变了画面：把过时的「拖不动」提示撤掉
+            item.ClearVideoCropNotice();
+            ViewModel?.ClearVideoCropStatus();
+
+            if (!_cropLoggedFirstMove)
+            {
+                _cropLoggedFirstMove = true;
+                Log.Info($"编辑器：白框开始生效 offset=({_cropOriginOffsetX:0.###},{_cropOriginOffsetY:0.###}) → "
+                    + $"({item.BackgroundVideoOffsetX:0.###},{item.BackgroundVideoOffsetY:0.###})"
+                    + $" 鼠标位移=({position.X - _cropDragStart.X:0.#},{position.Y - _cropDragStart.Y:0.#})");
+            }
+        }
     }
 
     private void VideoCropThumb_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (!_cropDragging)
+        if (!_cropPressed)
             return;
 
         e.Handled = true;
@@ -427,13 +580,23 @@ public partial class LockScreenEditorView : UserControl
 
     private void EndCropDrag(bool releaseCapture = true)
     {
-        if (!_cropDragging)
+        if (!_cropPressed)
             return;
 
-        _cropDragging = false;
+        _cropPressed = false;
+        var item = _cropItem;
+        _cropItem = null;
 
         if (releaseCapture && VideoCropThumb.IsMouseCaptured)
             VideoCropThumb.ReleaseMouseCapture();
+
+        if (item is null)
+            return;
+
+        // 诊断日志：一次拖动结束时的总结（鼠标事件数 + offset 起止）——用户反馈拖不动时看这一行
+        Log.Info($"编辑器：白框松开 移动事件={_cropMoveCount} 生效={_cropLoggedFirstMove}"
+            + $" offset=({_cropOriginOffsetX:0.###},{_cropOriginOffsetY:0.###}) → "
+            + $"({item.BackgroundVideoOffsetX:0.###},{item.BackgroundVideoOffsetY:0.###})");
     }
 
     // ---------------- 框选 ----------------

@@ -252,6 +252,7 @@
                                       Canvas.Left="{Binding CanvasVideoRectX}"
                                       Canvas.Top="{Binding CanvasVideoRectY}"
                                       ClipToBounds="True">
+                                    <!-- 静态帧：真实播放没起来时的退路（ffmpeg / MediaPlayer 抓的 frame.jpg，或 WE 缩略图） -->
                                     <Image Source="{Binding CanvasVideoImage}" Stretch="UniformToFill"
                                            RenderOptions.BitmapScalingMode="HighQuality"/>
                                     <!-- 抓帧是异步的：先给用户一句「在干活」，别让他以为背景没生效 -->
@@ -260,6 +261,28 @@
                                                Foreground="{StaticResource Muted}"
                                                FontSize="{StaticResource FontSizeSmall}"
                                                Visibility="{Binding CanvasVideoFrameLoading, Converter={StaticResource BoolToVis}}"/>
+                                </Grid>
+                            </Canvas>
+
+                            <!--
+                                真实播放层：libvlc 的帧（见 Services/VideoPlaybackService.cs）。
+                                单独一层而不是塞进上面那个 Canvas，原因有两条：
+                                ① 上面那层的可见性由 VM 的 CanvasShowVideoPreview 决定（抓帧失败时会整层收起），
+                                   而真在播时根本不需要静态帧 —— 播放在跑就显示这层，跟抓帧无关；
+                                ② 它的 Source 是 WriteableBitmap（属于播放会话的资源），由 code-behind 挂上来，
+                                   Visibility 也由 code-behind 控制，不掺进 VM 状态。
+                                几何与静态帧那一层完全相同：CanvasVideoRect* 已经是「视频真实比例 × 填充方式 +
+                                offset」算出来的矩形，所以 Image 用 Stretch=Fill 铺满即可（再 Uniform 一次反而会缩边）。
+                            -->
+                            <Canvas x:Name="CanvasVideoLiveLayer" ClipToBounds="True"
+                                    IsHitTestVisible="False" Visibility="Collapsed">
+                                <Grid Width="{Binding CanvasVideoRectWidth}"
+                                      Height="{Binding CanvasVideoRectHeight}"
+                                      Canvas.Left="{Binding CanvasVideoRectX}"
+                                      Canvas.Top="{Binding CanvasVideoRectY}"
+                                      ClipToBounds="True">
+                                    <Image x:Name="CanvasVideoLive" Stretch="Fill"
+                                           RenderOptions.BitmapScalingMode="HighQuality"/>
                                 </Grid>
                             </Canvas>
                         </Grid>
@@ -592,17 +615,24 @@
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" TextWrapping="Wrap"
                                                    Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布与下面的位置缩略图都用从视频里抓的真实帧（优先 ffmpeg，其次 MediaPlayer），按视频真实宽高比展示同一套规则。"/>
 
+                                        <TextBlock Text="画面位置（拖动白框选择可见区域）"
+                                                   Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
                                         <!--
                                             画面位置：缩略图 + 可拖动白框。
                                             白框 = 当前可见区域：尺寸由「视频比例 vs 画布比例」决定（16:9 视频放进
                                             2.37:1 画布 → 宽占满、高占 75%），拖动只改位置（offsetX/offsetY 0~1），
                                             画面比例不变。几何全在 Core 的 VideoCropGeometry 里算（Crop* 属性），
                                             鼠标拖动由视图 code-behind 翻译成 offset 增量。
-                                            只在 UniformToFill 且知道视频真实宽高时可拖，其余情况置灰并说明原因
-                                            （IsVideoCropEnabled / VideoCropHint）。
+
+                                            **不再绑 IsEnabled**：早先这块 Grid 绑了
+                                            IsEnabled="{Binding SelectedItem.IsVideoCropEnabled}"，
+                                            而填充方式不是「铺满并裁切」时那是 false —— WPF 对禁用元素不做输入
+                                            命中测试，于是鼠标按下连事件都到不了处理器，用户看到的就是
+                                            「白框完全拖不动、也没有任何提示」（禁用元素的 ToolTip 默认也不弹）。
+                                            现在按下始终可达，拖不动时由视图写 VideoCropNotice 说明原因，
+                                            并给一个「改用铺满并裁切」的一键按钮。
+                                            光标用 DataTrigger 表达「现在能不能拖」，比禁用更直观。
                                         -->
-                                        <TextBlock Text="画面位置（拖动白框选择可见区域）"
-                                                   Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
                                         <Grid x:Name="VideoCropThumb"
                                               Width="{Binding SelectedItem.CropThumbnailWidth}"
                                               Height="{Binding SelectedItem.CropThumbnailHeight}"
@@ -610,13 +640,22 @@
                                               Background="{StaticResource SurfaceAlt}"
                                               ClipToBounds="True"
                                               Opacity="{Binding SelectedItem.VideoCropOpacity}"
-                                              IsEnabled="{Binding SelectedItem.IsVideoCropEnabled}"
-                                              Cursor="SizeAll"
                                               ToolTip="白框就是锁屏上真正看得见的那一块：按住拖动即可改变位置（画面比例不变）"
+                                              ToolTipService.ShowOnDisabled="True"
                                               MouseLeftButtonDown="VideoCropThumb_MouseLeftButtonDown"
                                               MouseMove="VideoCropThumb_MouseMove"
                                               MouseLeftButtonUp="VideoCropThumb_MouseLeftButtonUp"
                                               LostMouseCapture="VideoCropThumb_LostMouseCapture">
+                                            <Grid.Style>
+                                                <Style TargetType="Grid">
+                                                    <Setter Property="Cursor" Value="Arrow"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding SelectedItem.CanDragVideoCrop}" Value="True">
+                                                            <Setter Property="Cursor" Value="SizeAll"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Grid.Style>
                                             <!--
                                                 完整视频画面 = **从视频里抓的真实帧**（frame.jpg），不是 WE 的方形缩略图。
                                                 这样白框盖住的就是真实画面的对应区域，用户能直观判断选中的位置对不对。
@@ -677,6 +716,23 @@
                                             <TextBlock Style="{StaticResource HintText}" Margin="12,0,0,0"
                                                        Text="{Binding SelectedItem.VideoOffsetXText}"/>
                                         </StackPanel>
+
+                                        <!--
+                                            拖动被拒时的即时反馈（由视图在按下时写入 item.VideoCropNotice）。
+                                            以前拖不动是完全静默的：白框被 IsEnabled=false 禁用，按下去连提示都没有。
+                                        -->
+                                        <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                   Foreground="{StaticResource Accent}"
+                                                   Text="{Binding SelectedItem.VideoCropNotice}"
+                                                   Visibility="{Binding SelectedItem.HasVideoCropNotice, Converter={StaticResource BoolToVis}}"/>
+
+                                        <!-- 填充方式不裁切时的一键入口：与其让用户去下拉框里找，不如直接把该按的按钮摆出来 -->
+                                        <Button Content="改用「铺满并裁切」后拖动"
+                                                Style="{StaticResource SecondaryButton}"
+                                                HorizontalAlignment="Left" Margin="0,6,0,0" Padding="10,0"
+                                                Command="{Binding SelectedItem.UseUniformToFillCommand}"
+                                                Visibility="{Binding SelectedItem.ShowSwitchToUniformToFill, Converter={StaticResource BoolToVis}}"/>
+
                                         <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,4,0,0"
                                                    Text="{Binding SelectedItem.VideoCropHint}"/>
 
@@ -685,7 +741,7 @@
                                                 BorderBrush="{StaticResource Line}" BorderThickness="1">
                                             <StackPanel>
                                                 <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
-                                                           Text="WPF 遮罩用 MediaElement 直接播放这个视频（循环、静音、按上面的填充方式铺满画布），不依赖桌面上有没有 Wallpaper Engine 在跑。视频文件不存在 / 解码失败时退回上面的纯色并写日志。"/>
+                                                           Text="遮罩与这块画布都用 libvlc（VLC 内核）直接播放这个视频（循环、静音、按上面的填充方式铺满画布），不依赖桌面上有没有 Wallpaper Engine 在跑，也不依赖系统的 WMP / Media Foundation（Win11 已经移除了 wmp.dll）。视频文件不存在 / 解码失败时退回上面的纯色并写日志。"/>
                                                 <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                            Text="注意：锁屏升级到 Winlogon overlay 后由 C++ 侧绘制，它还不支持视频，这一阶段会退回纯色（本轮只做了 WPF 侧）。"/>
                                             </StackPanel>

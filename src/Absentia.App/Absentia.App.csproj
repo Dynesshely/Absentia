@@ -30,6 +30,37 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!--
+      视频播放：libvlc（VLC 内核）。Windows 11 已经移除 wmp.dll，
+      WPF 的 MediaElement / MediaPlayer 实测抛 InvalidWmpVersionException，
+      所以视频壁纸不再走 WMF，直接改用 libvlc。
+
+      LibVLCSharp        —— libvlc 的 .NET 绑定（MediaPlayer / Media / 事件）
+      LibVLCSharp.WPF    —— WPF 集成（VideoView）。本轮渲染不走它（它靠 ForegroundWindow +
+                            HwndHost，会盖住同一区域的 WPF 内容、不参与 Opacity/Effect），
+                            渲染改由 libvlc 的 vmem 回调写到 WriteableBitmap，见
+                            Services/VideoPlaybackService.cs。保留引用是为了后续想切回
+                            VideoView 时不用再改依赖。
+      VideoLAN.LibVLC.Windows —— 原生 libvlc.dll + plugins/（约 100MB，随构建输出），
+                            所以不需要用户机器上装过 VLC。
+    -->
+    <PackageReference Include="LibVLCSharp" Version="3.10.2" />
+    <PackageReference Include="LibVLCSharp.WPF" Version="3.10.2" />
+    <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!--
+      VideoLAN.LibVLC.Windows 在 AnyCPU 下默认把 x64 / x86 / arm64 **三套**原生库全拷进输出目录：
+      实测 libvlc 一共 299MB（x64 106MB + x86 103MB + arm64 90MB），而本项目只可能是 64 位进程
+      （Win11 只有 x64/arm64，程序是 AnyCPU + WPF）。关掉另外两套，输出目录只多 106MB。
+      这两个属性是包自己的 build target 认的（见 VideoLAN.LibVLC.Windows.targets）。
+    -->
+    <VlcWindowsX86Enabled>false</VlcWindowsX86Enabled>
+    <VlcWindowsArm64Enabled>false</VlcWindowsArm64Enabled>
+  </PropertyGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Absentia.Core\Absentia.Core.csproj" />
     <ProjectReference Include="..\Absentia.Interop\Absentia.Interop.csproj" />
   </ItemGroup>

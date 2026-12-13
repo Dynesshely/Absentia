@@ -132,21 +132,21 @@
             <Image Source="{Binding BackgroundFrame}" Stretch="UniformToFill"
                    Visibility="{Binding ShowWallpaper, Converter={StaticResource BoolToVis}}"/>
             <!--
-                视频层用 Canvas 承载：MediaElement 的宽高与左上角由代码隐藏层算（VideoPlacement），
+                视频层用 Canvas 承载：画面的宽高与左上角由代码隐藏层算（VideoPlacement），
                 超出窗口的部分由 Canvas 的 ClipToBounds 裁掉 —— 于是「白框拖到哪就露哪」是精确的，
                 而不是三档对齐能表达的粒度。
+
+                为什么是普通 Image 而不是 MediaElement：Windows 11 移除了 wmp.dll，
+                MediaElement（Media Foundation / WMP 那条路）在本机直接抛 InvalidWmpVersionException，
+                视频根本起不来。现在由 libvlc 解码（见 Services/VideoPlaybackService.cs），
+                帧通过 vmem 回调拷进一块 WriteableBitmap，这里只是一个普通 Image ——
+                因此它照样参与 BackgroundHost 的 Opacity / BlurEffect、也能放进分层窗口。
             -->
             <Canvas x:Name="VideoHost" ClipToBounds="True"
                     Visibility="{Binding ShowBackgroundVideo, Converter={StaticResource BoolToVis}}">
-                <MediaElement x:Name="BackgroundVideo"
-                              Stretch="Fill"
-                              IsMuted="True"
-                              LoadedBehavior="Manual"
-                              UnloadedBehavior="Manual"
-                              ScrubbingEnabled="False"
-                              MediaOpened="OnBackgroundVideoOpened"
-                              MediaEnded="OnBackgroundVideoEnded"
-                              MediaFailed="OnBackgroundVideoFailed"/>
+                <Image x:Name="BackgroundVideo"
+                       Stretch="Fill"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
             </Canvas>
         </Grid>
 

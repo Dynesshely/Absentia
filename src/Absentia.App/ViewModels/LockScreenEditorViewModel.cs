@@ -96,6 +96,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private readonly VideoFrameService _videoFrameService;
 
     private string _canvasVideoStretch = LockScreenBackground.DefaultVideoStretch;
+    private string? _canvasVideoPath;
     private double _canvasVideoOffsetX = VideoOffset.Default;
     private double _canvasVideoOffsetY = VideoOffset.Default;
     private double _canvasBackgroundOpacity = 1.0;
@@ -116,6 +117,13 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
     /// <summary>上一次读 mp4 头用的「路径 + 修改时间」：拖白框会高频重算，同一文件不该反复读盘。</summary>
     private string? _canvasVideoSizeKey;
+
+    /// <summary>上一次用 libvlc 解析尺寸的文件键 / 请求号（与 mp4 头那条路互不干扰）。</summary>
+    private string? _canvasVideoSizeProbeKey;
+    private int _canvasVideoSizeProbe;
+
+    /// <summary>回 UI 线程用（抓帧 / libvlc 解析都在后台线程跑）。</summary>
+    private readonly Dispatcher _dispatcher;
 
     private bool _canvasWallpaperAttached;
 
@@ -140,7 +148,8 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         DistributeCommand = new RelayCommand<string>(DistributeSelection, _ => SelectionCount >= 3);
 
         // 抓帧是后台活，结果要回到 UI 线程；这里必须拿到「真正在跑消息泵」的那个 Dispatcher
-        _videoFrameService = new VideoFrameService(Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+        _dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        _videoFrameService = new VideoFrameService(_dispatcher);
 
         foreach (var component in source.Components)
             AddItem(new ComponentItemViewModel(LockScreenComponentFactory.Clone(component), _previewScale));
@@ -293,6 +302,35 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     {
         get => _statusText;
         private set => SetProperty(ref _statusText, value);
+    }
+
+    /// <summary>状态行现在显示的是不是「白框拖不动」那条（用于只在需要时清掉它）。</summary>
+    private bool _showingVideoCropStatus;
+
+    /// <summary>
+    /// 视图在「白框按下但拖不动」时调用：把原因写到工具条状态行。
+    /// <para>
+    /// 为什么还要写状态行：属性面板里那段说明可能正好被滚出视野，
+    /// 用户按下去没反应又看不到解释，就会以为坏了。状态行一直在屏幕底部。
+    /// </para>
+    /// </summary>
+    /// <param name="message">给人看的原因（已完整成句）。</param>
+    public void ReportVideoCropBlocked(string message)
+    {
+        StatusText = message;
+        StatusIsError = true;
+        _showingVideoCropStatus = true;
+    }
+
+    /// <summary>拖动真的生效了：把状态行上那条「拖不动」撤掉（别的提示不动）。</summary>
+    public void ClearVideoCropStatus()
+    {
+        if (!_showingVideoCropStatus)
+            return;
+
+        _showingVideoCropStatus = false;
+        StatusText = string.Empty;
+        StatusIsError = false;
     }
 
     public bool StatusIsError
@@ -768,6 +806,21 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 画布背景正在显示的那个视频文件（绝对路径）；不是视频背景 / 路径不可用时为 null。
+    /// <para>
+    /// 视图拿它去开 libvlc 播放会话（<see cref="Services.VideoPlaybackService"/>），
+    /// 于是画布背景是**真在播的视频**，而不是一张抓出来的静态帧。
+    /// 路径解析沿用 <see cref="LockScreenBackground.ResolveVideoPath"/>（文件不存在 / 扩展名不像视频 → null），
+    /// 与遮罩、C++ overlay 用同一份判据。
+    /// </para>
+    /// </summary>
+    public string? CanvasVideoPath
+    {
+        get => _canvasVideoPath;
+        private set => SetProperty(ref _canvasVideoPath, value);
+    }
+
+    /// <summary>
     /// 画布上视频画面的横向位置，0~1（与锁屏遮罩同一个字段、同一套语义）。
     /// 与真实遮罩同源：只有 UniformToFill 下 <see cref="VideoPlacement"/> 才按 offset 挪画面，
     /// 其它填充方式一律居中，所以编辑器里看到的裁切位置与锁屏一致。
@@ -889,6 +942,11 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         CanvasBackgroundOpacity = LockScreenBackground.ClampOpacity(active?.BackgroundOpacity ?? 1.0);
         CanvasBackgroundBlur = LockScreenBackground.ClampBlur(active?.BackgroundBlur ?? 0.0);
         CanvasVideoStretch = LockScreenBackground.NormalizeVideoStretch(active?.BackgroundVideoStretch);
+
+        // 视图据此开 / 停 libvlc 播放会话：只有视频背景才有路径，其余模式一律 null（停播）
+        CanvasVideoPath = mode == BackgroundMode.WallpaperEngineVideo
+            ? LockScreenBackground.ResolveVideoPath(active)
+            : null;
 
         // 老配置只有 align、没有 offset 时，模型 getter 已经换算好了（Left=0 / Center=0.5 / Right=1）；
         // 不按填充方式把 offset 压回 0.5 —— VideoPlacement 自己在非 UniformToFill 下忽略它，
@@ -1012,17 +1070,72 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
         if (videoPath is not null && Mp4VideoSize.TryRead(videoPath, out var width, out var height))
         {
-            _canvasVideoWidth = width;
-            _canvasVideoHeight = height;
-        }
-        else
-        {
-            _canvasVideoWidth = 0;
-            _canvasVideoHeight = 0;
+            ApplyCanvasVideoSize(width, height);
+            return;
         }
 
-        Components.FirstOrDefault(item => item.IsBackground)?.SetVideoPixelSize(_canvasVideoWidth, _canvasVideoHeight);
+        ApplyCanvasVideoSize(0, 0);
+
+        // mp4 的 tkhd 读不出来（webm / mkv / 少见封装）：交给 libvlc 在后台解析。
+        // 这一步很关键 —— 尺寸未知时属性面板那枚白框会被判成「拖不动」，
+        // 而 libvlc 对这些容器都能报出真实宽高。
+        if (videoPath is not null)
+            ProbeVideoSizeWithLibVlc(videoPath, key);
+        else
+            _canvasVideoSizeProbeKey = null;
+    }
+
+    /// <summary>写回视频真实宽高并刷新白框几何 / 画布矩形（同一组值不重复刷）。</summary>
+    private void ApplyCanvasVideoSize(int width, int height)
+    {
+        if (_canvasVideoWidth == width && _canvasVideoHeight == height)
+            return;
+
+        _canvasVideoWidth = width;
+        _canvasVideoHeight = height;
+
+        Components.FirstOrDefault(item => item.IsBackground)?.SetVideoPixelSize(width, height);
         RefreshCanvasVideoBounds();
+    }
+
+    /// <summary>
+    /// 用 libvlc 解析视频真实宽高（后台线程 + 回 UI 线程）。只在 mp4 头读不出来时兜底，
+    /// 同一个文件（路径 + 修改时间）只问一次。
+    /// </summary>
+    private void ProbeVideoSizeWithLibVlc(string videoPath, string? key)
+    {
+        if (string.Equals(key, _canvasVideoSizeProbeKey, StringComparison.Ordinal))
+            return;
+
+        _canvasVideoSizeProbeKey = key;
+        var request = ++_canvasVideoSizeProbe;
+
+        Task.Run(() =>
+        {
+            var found = VideoPlaybackService.TryReadVideoSize(videoPath, out var width, out var height);
+            try
+            {
+                _dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (request != _canvasVideoSizeProbe)
+                        return;
+
+                    if (found)
+                    {
+                        Log.Info($"视频尺寸：libvlc 解析到 {width}×{height} - {videoPath}");
+                        ApplyCanvasVideoSize(width, height);
+                    }
+                    else
+                    {
+                        Log.Warn("视频尺寸：mp4 头与 libvlc 都没读出来，属性面板白框会置灰 - " + videoPath);
+                    }
+                }));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or TaskCanceledException)
+            {
+                // 编辑器已经关掉 / Dispatcher 已关闭：结果没人要了
+            }
+        });
     }
 
     // ---------------- 视频真实帧（异步抓帧） ----------------

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using Absentia.App.Services;
 using Absentia.App.ViewModels;
 using Absentia.Core;
 using Absentia.Interop;
@@ -17,6 +18,12 @@ public partial class OverlayWindow : Window
     private const double MinVisibleBlur = 0.6;
 
     private OverlayViewModel? _viewModel;
+
+    /// <summary>视频壁纸的 libvlc 播放会话（没有视频背景时是 null）。</summary>
+    private VideoPlaybackSession? _videoSession;
+
+    /// <summary>当前会话在播的文件路径；用于「同一份视频不要重开解码」。</summary>
+    private string? _videoPath;
 
     public OverlayWindow()
     {
@@ -37,13 +44,15 @@ public partial class OverlayWindow : Window
     }
 
     /// <summary>
-    /// 把遮罩切成**非分层**窗口 —— 视频壁纸模式必须这么做。
+    /// 把遮罩切成**非分层**窗口。
     /// <para>
-    /// 原因：<see cref="System.Windows.Controls.MediaElement"/> 的视频面由 DWM 单独合成，
-    /// <c>AllowsTransparency=True</c>（WS_EX_LAYERED + 逐像素 alpha）的窗口拿不到这一层，
-    /// 实际表现是「窗口其它内容都在、视频区域透明/黑」。代价是这类窗口不能再有逐像素透明，
-    /// 所以只在背景模式是 <see cref="BackgroundMode.WallpaperEngineVideo"/> 时切（transparent
-    /// 模式仍然要分层），并由窗口自己的底色 <c>OverlayBg</c> 顶上原来透出去的那块。
+    /// 历史原因：旧的 <see cref="System.Windows.Controls.MediaElement"/> 依赖 DWM 单独合成的视频面，
+    /// <c>AllowsTransparency=True</c> 的窗口拿不到那一层。现在视频走 libvlc + <c>Image</c>
+    /// （就是普通 WPF 像素，分层窗口也能画），所以这条不再是「必须」——
+    /// 但视频背景是每帧都在变的整屏内容，分层窗口每帧都要多合成一遍 alpha 通道，
+    /// 而这类窗口用不上 ClearType。所以仍然只在
+    /// <see cref="BackgroundMode.WallpaperEngineVideo"/> 模式下切（transparent 模式照旧分层），
+    /// 并由窗口自己的底色 <c>OverlayBg</c> 顶上原来透出去的那块。
     /// </para>
     /// <para>必须在 <see cref="Window.Show"/> 之前调用：窗口一旦建好 HWND，改这两个属性会抛异常。</para>
     /// </summary>
@@ -107,93 +116,108 @@ public partial class OverlayWindow : Window
     }
 
     /// <summary>
-    /// 按 ViewModel 的 <see cref="OverlayViewModel.BackgroundVideoSource"/> 开 / 停 MediaElement。
-    /// 媒体文件是懒打开的：只有真的显示视频时才会去读盘、拉解码器。
+    /// 按 ViewModel 的 <see cref="OverlayViewModel.BackgroundVideoSource"/> 开 / 停 libvlc 播放会话。
+    /// 媒体是懒打开的：只有真的显示视频时才会去读盘、拉解码器。
+    /// <para>
+    /// 同一个视频（路径相同）已经很近地在播就不重开 —— 这个方法是「设置变了就重来一遍」，
+    /// 但 offset / 填充方式的改动不该让画面黑一下。
+    /// </para>
     /// </summary>
     private void ApplyVideoSource()
     {
-        var source = _viewModel?.BackgroundVideoSource;
-        if (source is null)
+        var viewModel = _viewModel;
+        if (viewModel?.ShowBackgroundVideo != true || viewModel.BackgroundVideoSource is not { } source)
         {
             StopVideo();
             return;
         }
 
-        // 窗口还没加载时 Play() 会被忽略（LoadedBehavior=Manual）；Loaded 里会再调一次
+        // 窗口还没加载时先不动：Loaded 里会再调一次
         if (!IsLoaded)
             return;
 
-        try
+        var path = source.LocalPath;
+        if (_videoSession is { } existing && string.Equals(_videoPath, path, StringComparison.OrdinalIgnoreCase))
         {
-            if (BackgroundVideo.Source != source)
-                BackgroundVideo.Source = source;
-
-            // 画面位置（offset）在 Source 设好之后就要跟上：MediaOpened 之前 NaturalVideoWidth 为 0，
-            // VideoPlacement 会退回「铺满窗口 + 居中」（等于改动前的行为），首帧到达后再精确摆放。
+            // 同一份视频已经在播：只刷一次位置，不重启解码
             ApplyVideoPlacement();
+            return;
+        }
 
-            BackgroundVideo.Position = TimeSpan.Zero;
-            BackgroundVideo.Play();
-            Log.Info("背景：开始播放 Wallpaper Engine 视频壁纸 - " + source.LocalPath);
-        }
-        catch (Exception ex)
+        StopVideo();
+
+        var session = VideoPlaybackService.CreateSession(Dispatcher);
+        if (session is null)
         {
-            Log.Warn("背景：启动视频播放失败 - " + ex.Message);
-            _viewModel?.ReportVideoFailure(ex.Message);
+            viewModel.ReportVideoFailure(VideoPlaybackService.UnavailableReason ?? "libvlc 不可用");
+            return;
         }
+
+        _videoSession = session;
+        _videoPath = path;
+
+        // 失败（解码器缺失 / 文件损坏 / 容器不支持）→ 退回纯色 + 写日志，不留黑屏
+        session.Failed += (_, reason) =>
+        {
+            if (!ReferenceEquals(_videoSession, session))
+                return;
+
+            StopVideo();
+            _viewModel?.ReportVideoFailure(reason);
+        };
+
+        _ = PlayVideoAsync(session, path);
+    }
+
+    /// <summary>
+    /// 遮罩这块屏要申请多大的解码输出（长边像素）。
+    /// <para>
+    /// 为什么按屏幕物理尺寸算：vmem 的帧要整块拷进 WPF 位图，尺寸越大每帧的拷贝越贵；
+    /// 太小则整屏放大发虚（本机 5120×2160 的屏用 1600 宽的输出就是 3 倍放大）。
+    /// 折中：取屏幕物理长边，夹在 1280~2560 —— 2560×1440 的 BGRA 帧约 14.7MB，
+    /// 60fps 也就每秒 0.9GB 的内存拷贝，锁屏遮罩的 UI 线程本来没有别的事要做。
+    /// </para>
+    /// </summary>
+    private int ComputeOverlayVideoLongSide()
+    {
+        var dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var width = BackgroundHost.ActualWidth * dpiScale;
+        var height = BackgroundHost.ActualHeight * dpiScale;
+
+        if (width <= 0 || height <= 0)
+            return 1920;
+
+        return (int)Math.Clamp(Math.Max(width, height), 1280, 2560);
+    }
+
+    /// <summary>起播（异步解析文件头）；成功后把位图挂到 <c>BackgroundVideo</c> 并按 offset 摆好。</summary>
+    private async Task PlayVideoAsync(VideoPlaybackSession session, string path)
+    {
+        var started = await session.PlayAsync(path, muted: true, ComputeOverlayVideoLongSide()).ConfigureAwait(true);
+        if (!started || !ReferenceEquals(_videoSession, session))
+            return;
+
+        BackgroundVideo.Source = session.Frame;
+
+        // 现在知道真实宽高（以及我们申请的输出尺寸）了：这一刻才能精确摆放画面
+        ApplyVideoPlacement();
+        Log.Info("背景：开始播放 Wallpaper Engine 视频壁纸 - " + path);
     }
 
     private void StopVideo()
     {
+        var session = _videoSession;
+        _videoSession = null;
+        _videoPath = null;
+        BackgroundVideo.Source = null;
+
         try
         {
-            BackgroundVideo.Stop();
-            BackgroundVideo.Close();
-            BackgroundVideo.Source = null;
+            session?.Dispose();
         }
         catch (Exception ex)
         {
             Log.Warn("背景：停止视频播放时出错 - " + ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// 媒体打开后再确认一次在播：`Play()` 如果在文件还没打开时调用，有可能被 MediaElement 忽略
-    /// （LoadedBehavior=Manual 时没有"自动开播"兜底），这里补一次。
-    /// </summary>
-    private void OnBackgroundVideoOpened(object sender, RoutedEventArgs e)
-    {
-        if (_viewModel?.ShowBackgroundVideo != true)
-            return;
-
-        try
-        {
-            // 首帧到达后才知道视频真实宽高：这一刻才能算出画面该占多大、偏移多少
-            ApplyVideoPlacement();
-
-            // MediaElement 没有 SyncState 之类的只读状态可查，再次 Play() 对"已经在播"是幂等的
-            BackgroundVideo.Play();
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("背景：视频打开后启动播放失败 - " + ex.Message);
-        }
-    }
-
-    /// <summary>MediaElement 没有原生循环开关：播完把位置拉回 0 再播。</summary>
-    private void OnBackgroundVideoEnded(object sender, RoutedEventArgs e)
-    {
-        if (_viewModel?.ShowBackgroundVideo != true)
-            return;
-
-        try
-        {
-            BackgroundVideo.Position = TimeSpan.Zero;
-            BackgroundVideo.Play();
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("背景：视频循环播放失败 - " + ex.Message);
         }
     }
 
@@ -207,8 +231,13 @@ public partial class OverlayWindow : Window
     /// 位置在 UniformToFill 下是 <c>-offset × 溢出量</c>，其它填充方式居中。
     /// </para>
     /// <para>
-    /// 视频还没打开（<c>NaturalVideoWidth = 0</c>）时 VideoPlacement 退回「铺满窗口、居中」，
+    /// 视频还没起播（真实宽高未知）时 VideoPlacement 退回「铺满窗口、居中」，
     /// 也就是改动前的表现，不会出现一闪而过的错位。
+    /// </para>
+    /// <para>
+    /// 宽高取自 libvlc 解析出来的**视频原始尺寸**（<see cref="VideoPlaybackSession.SourceWidth"/>），
+    /// 而不是我们申请的 vmem 输出尺寸：解码输出为了省带宽会缩小（见 <see cref="VideoOutputSize"/>），
+    /// 但比例一致，用原始尺寸更符合 <c>None / 原始尺寸</c> 那一档的语义。
     /// </para>
     /// </summary>
     private void ApplyVideoPlacement()
@@ -218,11 +247,14 @@ public partial class OverlayWindow : Window
         if (hostWidth <= 0 || hostHeight <= 0)
             return;
 
+        var videoWidth = _videoSession?.SourceWidth ?? 0;
+        var videoHeight = _videoSession?.SourceHeight ?? 0;
+
         var rect = VideoPlacement.Compute(
             hostWidth,
             hostHeight,
-            BackgroundVideo.NaturalVideoWidth,
-            BackgroundVideo.NaturalVideoHeight,
+            videoWidth,
+            videoHeight,
             _viewModel?.BackgroundVideoStretch ?? LockScreenBackground.DefaultVideoStretch,
             _viewModel?.BackgroundVideoOffsetX ?? VideoOffset.Default,
             _viewModel?.BackgroundVideoOffsetY ?? VideoOffset.Default);
@@ -235,10 +267,6 @@ public partial class OverlayWindow : Window
         Canvas.SetLeft(BackgroundVideo, rect.X);
         Canvas.SetTop(BackgroundVideo, rect.Y);
     }
-
-    /// <summary>解码器缺失 / 文件损坏 / 不支持的容器：退回纯色，日志里留下原因。</summary>
-    private void OnBackgroundVideoFailed(object sender, ExceptionRoutedEventArgs e) =>
-        _viewModel?.ReportVideoFailure(e.ErrorException?.Message);
 
     /// <summary>
     /// 背景模糊：模型里的半径是「设计稿像素」，这里按「窗口宽 / 画布宽」换算成设备无关像素，

@@ -136,6 +136,9 @@ public sealed class ComponentItemViewModel : ObservableObject
     private int _videoPixelWidth;
     private int _videoPixelHeight;
 
+    /// <summary>拖动被拒时的说明（空 = 没有提示）。见 <see cref="VideoCropNotice"/>。</summary>
+    private string _videoCropNotice = string.Empty;
+
     private double _scale;
     private double _canvasWidth;
     private double _canvasHeight;
@@ -188,6 +191,7 @@ public sealed class ComponentItemViewModel : ObservableObject
 
         BrowseBackgroundImageCommand = new RelayCommand(BrowseBackgroundImage);
         PickWallpaperEngineVideoCommand = new RelayCommand(PickWallpaperEngineVideo);
+        UseUniformToFillCommand = new RelayCommand(UseUniformToFill);
     }
 
     /// <summary>模型字段被改动（拖拽 / 属性面板 / 命令）时触发，编辑器用它标记「有未保存修改」。</summary>
@@ -205,6 +209,13 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     /// <summary>「选择壁纸…」：打开 Wallpaper Engine 视频壁纸选择器，把视频路径填进 BackgroundWeVideoPath。</summary>
     public RelayCommand PickWallpaperEngineVideoCommand { get; }
+
+    /// <summary>
+    /// 「改用铺满并裁切」：把填充方式切回 UniformToFill。
+    /// 属性面板在白框拖不动时给这个一键入口 —— 「画面位置」只在会裁切的模式下有意义，
+    /// 让用户自己去下拉框里找那个选项太绕了。
+    /// </summary>
+    public RelayCommand UseUniformToFillCommand { get; }
 
     // ---------------- 只读 / 分类 ----------------
 
@@ -667,13 +678,48 @@ public sealed class ComponentItemViewModel : ObservableObject
     public bool IsVideoCropAvailable => VideoAlignment.IsCropOnly(_component.BackgroundVideoStretch);
 
     /// <summary>
-    /// 白框能不能拖：既要填充方式会裁切，又得知道视频真实宽高（否则算不出可见比例）。
-    /// webm / mkv 读不到尺寸时置灰 —— 锁屏上仍然按居中铺满（等于改动前的行为）。
+    /// 白框能不能真的改变画面：既要填充方式会裁切，又得知道视频真实宽高（否则算不出可见比例）。
+    /// 不满足时白框压暗到 0.45（仍然可点，见 <see cref="CanDragVideoCrop"/>）。
     /// </summary>
     public bool IsVideoCropEnabled => IsVideoCropAvailable && _videoPixelWidth > 0 && _videoPixelHeight > 0;
 
     /// <summary>白框的透明度：置灰时压暗到 0.45，让人一眼看出「这里现在不能拖」。</summary>
     public double VideoCropOpacity => IsVideoCropEnabled ? 1.0 : 0.45;
+
+    /// <summary>
+    /// 白框现在能不能真的拖动（= <see cref="IsVideoCropEnabled"/>）。
+    /// <para>
+    /// 命名上分开是为了说清一件事：**元素本身永远可点**（视图里不再绑 <c>IsEnabled</c>）。
+    /// 早先版本把 <c>IsEnabled</c> 绑到 <see cref="IsVideoCropEnabled"/> 上，而 WPF 对
+    /// <c>IsEnabled=false</c> 的元素**根本不做输入命中测试** —— 鼠标按下连事件都到不了处理器，
+    /// 用户看到的就是「白框完全拖不动，也没有任何解释」（连 ToolTip 都不弹，
+    /// 除非显式打开 <c>ToolTipService.ShowOnDisabled</c>）。现在改成：拖动始终可达，
+    /// 拖不动时由视图给出 <see cref="VideoCropNotice"/> 说明原因。
+    /// </para>
+    /// </summary>
+    public bool CanDragVideoCrop => IsVideoCropEnabled;
+
+    /// <summary>白框被按下的位置能不能移动（横向 / 纵向任一方向有余量即可）。</summary>
+    public bool HasVideoCropTravel => CropTravelX > 0.5 || CropTravelY > 0.5;
+
+    /// <summary>
+    /// 要不要在属性面板里显示「改用铺满并裁切」这个一键按钮：
+    /// 当前填充方式根本不会裁切（Uniform / Fill / None）时显示 —— 这时候白框注定拖不动，
+    /// 与其让用户在下拉框里猜，不如直接把该按的那个按钮摆出来。
+    /// </summary>
+    public bool ShowSwitchToUniformToFill => !IsVideoCropAvailable;
+
+    /// <summary>
+    /// 「你刚才那次拖动为什么没生效」的一句话提示（空 = 没有提示）。
+    /// 由视图在拖动被拒时写进来，切换填充方式 / 换视频 / 重新拖动成功后清空。
+    /// </summary>
+    public string VideoCropNotice => _videoCropNotice;
+
+    public bool HasVideoCropNotice => _videoCropNotice.Length > 0;
+
+    /// <summary>视频真实像素宽高的可读形式（日志 / 提示用；未知时「未知」）。</summary>
+    public string VideoPixelSizeText =>
+        _videoPixelWidth > 0 && _videoPixelHeight > 0 ? _videoPixelWidth + "×" + _videoPixelHeight : "未知";
 
     private VideoCropGeometry.CropFrame CropFrame => VideoCropGeometry.Compute(
         CropThumbnailWidth,
@@ -709,16 +755,16 @@ public sealed class ComponentItemViewModel : ObservableObject
     /// <summary>纵向百分比文案（「垂直 35%」）。</summary>
     public string VideoOffsetYText => "垂直 " + VideoOffset.ToPercentText(BackgroundVideoOffsetY);
 
-    /// <summary>缩略图下面的说明：可用时讲清白框的语义，不可用时说明为什么置灰。</summary>
+    /// <summary>缩略图下面的说明：可用时讲清白框的语义，不可用时说明为什么拖不动。</summary>
     public string VideoCropHint
     {
         get
         {
             if (!IsVideoCropAvailable)
-                return $"画面位置只在「铺满并裁切」下起作用。当前是「{VideoStretchLabel}」，画面不会被裁掉，所以白框已置灰。";
+                return $"画面位置只在「铺满并裁切」下起作用。当前是「{VideoStretchLabel}」，画面不会被裁掉、没有可移动的余量 —— 白框拖不动，点上面的按钮改成「铺满并裁切」再来拖。";
 
             if (_videoPixelWidth <= 0 || _videoPixelHeight <= 0)
-                return "视频尺寸未知（webm / mkv 或文件头不可读），算不出画面会溢出多少，白框暂时不能拖；锁屏上仍按居中铺满。";
+                return "视频尺寸未知（文件头不可读），算不出画面会溢出多少，白框暂时拖不动；锁屏上仍按居中铺满。";
 
             if (CropTravelX < 0.5 && CropTravelY < 0.5)
                 return "视频比例与画布一致，画面没有溢出，白框已铺满缩略图 —— 拖动不会改变可见范围。";
@@ -749,13 +795,44 @@ public sealed class ComponentItemViewModel : ObservableObject
         NotifyVideoCropChanged();
     }
 
+    /// <summary>
+    /// 视图在「按下去但拖不动」时调用：写一句原因，让用户知道不是坏了。
+    /// </summary>
+    /// <param name="reason">原因（已经是给人看的完整句子）。</param>
+    internal void ReportVideoCropBlocked(string reason)
+    {
+        var next = reason?.Trim() ?? string.Empty;
+        if (string.Equals(_videoCropNotice, next, StringComparison.Ordinal))
+            return;
+
+        _videoCropNotice = next;
+        OnPropertyChanged(nameof(VideoCropNotice));
+        OnPropertyChanged(nameof(HasVideoCropNotice));
+    }
+
+    /// <summary>拖动真的改变画面之后就没什么好提示的了。</summary>
+    internal void ClearVideoCropNotice() => ReportVideoCropBlocked(string.Empty);
+
+    /// <summary>
+    /// 把填充方式切回「铺满并裁切」（白框拖不动时的一键入口）。
+    /// 换填充方式本身会走 <see cref="NotifyVideoCropChanged"/>，过时的提示会被清掉。
+    /// </summary>
+    private void UseUniformToFill() => BackgroundVideoStretch = "UniformToFill";
+
     /// <summary>白框相关的派生属性（几何 + 文案 + 可否拖动）一起刷新。</summary>
     private void NotifyVideoCropChanged()
     {
         OnPropertyChanged(nameof(CropThumbnailHeight));
         OnPropertyChanged(nameof(IsVideoCropAvailable));
         OnPropertyChanged(nameof(IsVideoCropEnabled));
+        OnPropertyChanged(nameof(CanDragVideoCrop));
+        OnPropertyChanged(nameof(HasVideoCropTravel));
+        OnPropertyChanged(nameof(ShowSwitchToUniformToFill));
+        OnPropertyChanged(nameof(VideoPixelSizeText));
         OnPropertyChanged(nameof(VideoCropOpacity));
+
+        // 状态变了（换了填充方式 / 换视频 / 视频尺寸读到了）：旧的「为什么拖不动」已经过时
+        ClearVideoCropNotice();
         OnPropertyChanged(nameof(CropFrameX));
         OnPropertyChanged(nameof(CropFrameY));
         OnPropertyChanged(nameof(CropFrameWidth));
