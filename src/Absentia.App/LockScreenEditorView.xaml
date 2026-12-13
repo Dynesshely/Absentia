@@ -22,6 +22,7 @@
         <mvvm:TextAlignConverter x:Key="TextAlign"/>
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
+        <mvvm:VideoStretchConverter x:Key="VideoStretch"/>
 
         <!-- transparent 模式在画布上的表示：棋盘格 = 这一层什么都不画，透出下面的画面 -->
         <DrawingBrush x:Key="TransparentChecker" TileMode="Tile" Stretch="None"
@@ -217,6 +218,7 @@
                           Width="{Binding PreviewCanvasWidth}"
                           Height="{Binding PreviewCanvasHeight}"
                           IsHitTestVisible="False"
+                          ClipToBounds="True"
                           Visibility="{Binding CanvasBackgroundVisible, Converter={StaticResource BoolToVis}}">
                         <Grid x:Name="CanvasBackgroundHost" Opacity="{Binding CanvasBackgroundOpacity}">
                             <Rectangle Fill="{StaticResource TransparentChecker}"
@@ -227,7 +229,8 @@
                                    Visibility="{Binding CanvasShowImage, Converter={StaticResource BoolToVis}}"/>
                             <Image Source="{Binding CanvasBackgroundFrame}" Stretch="UniformToFill"
                                    Visibility="{Binding CanvasShowWallpaper, Converter={StaticResource BoolToVis}}"/>
-                            <Image Source="{Binding CanvasBackgroundVideoPreview}" Stretch="UniformToFill"
+                            <Image Source="{Binding CanvasBackgroundVideoPreview}"
+                                   Stretch="{Binding CanvasVideoStretch, Converter={StaticResource VideoStretch}}"
                                    Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}"/>
                         </Grid>
                     </Grid>
@@ -547,12 +550,19 @@
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
                                                    Text="{Binding SelectedItem.BackgroundSummary}"/>
 
+                                        <TextBlock Text="填充方式" Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
+                                        <ComboBox ItemsSource="{Binding SelectedItem.VideoStretchOptions}"
+                                                  ItemTemplate="{StaticResource LabelItemTemplate}"
+                                                  SelectedItem="{Binding SelectedItem.SelectedVideoStretch, Mode=TwoWay}"/>
+                                        <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                                   Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布上的预览图用同一套规则。"/>
+
                                         <Border Margin="0,10,0,0" Padding="10" CornerRadius="8"
                                                 Background="{StaticResource SurfaceAlt}"
                                                 BorderBrush="{StaticResource Line}" BorderThickness="1">
                                             <StackPanel>
                                                 <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
-                                                           Text="WPF 遮罩用 MediaElement 直接播放这个视频（循环、静音、等比铺满），不依赖桌面上有没有 Wallpaper Engine 在跑。视频文件不存在 / 解码失败时退回上面的纯色并写日志。"/>
+                                                           Text="WPF 遮罩用 MediaElement 直接播放这个视频（循环、静音、按上面的填充方式铺满画布），不依赖桌面上有没有 Wallpaper Engine 在跑。视频文件不存在 / 解码失败时退回上面的纯色并写日志。"/>
                                                 <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                            Text="注意：锁屏升级到 Winlogon overlay 后由 C++ 侧绘制，它还不支持视频，这一阶段会退回纯色（本轮只做了 WPF 侧）。"/>
                                             </StackPanel>

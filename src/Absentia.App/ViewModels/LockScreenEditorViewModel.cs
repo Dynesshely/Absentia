@@ -85,6 +85,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private ImageSource? _canvasBackgroundImage;
     private ImageSource? _canvasBackgroundFrame;
     private ImageSource? _canvasBackgroundVideoPreview;
+    private string _canvasVideoStretch = LockScreenBackground.DefaultVideoStretch;
     private double _canvasBackgroundOpacity = 1.0;
     private double _canvasBackgroundBlur;
     private bool _canvasShowColor;
@@ -687,6 +688,17 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         private set => SetProperty(ref _canvasBackgroundVideoPreview, value);
     }
 
+    /// <summary>
+    /// 画布上视频预览图的填充方式（与遮罩 MediaElement 的 Stretch 同一套规则）。
+    /// 预览图本身是 WE 的 preview.gif / preview.jpg，但铺法与真实视频保持一致，
+    /// 这样在编辑器里改「填充方式」能立刻看到 Uniform / Fill / None 的差别。
+    /// </summary>
+    public string CanvasVideoStretch
+    {
+        get => _canvasVideoStretch;
+        private set => SetProperty(ref _canvasVideoStretch, value);
+    }
+
     public double CanvasBackgroundOpacity
     {
         get => _canvasBackgroundOpacity;
@@ -740,6 +752,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
         CanvasBackgroundOpacity = LockScreenBackground.ClampOpacity(active?.BackgroundOpacity ?? 1.0);
         CanvasBackgroundBlur = LockScreenBackground.ClampBlur(active?.BackgroundBlur ?? 0.0);
+        CanvasVideoStretch = LockScreenBackground.NormalizeVideoStretch(active?.BackgroundVideoStretch);
 
         var color = BackgroundVisuals.SolidBrush(active?.BackgroundColor);
         CanvasBackgroundBrush = color;

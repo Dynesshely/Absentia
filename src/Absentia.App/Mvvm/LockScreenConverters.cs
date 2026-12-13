@@ -155,6 +155,30 @@ public sealed class ComponentKindFontWeightConverter : IValueConverter
         throw new NotSupportedException();
 }
 
+/// <summary>
+/// 视频壁纸的填充方式字符串（<c>UniformToFill</c> / <c>Uniform</c> / <c>Fill</c> / <c>None</c>）
+/// → <see cref="Stretch"/>。Core 不依赖 WPF，所以字符串到枚举的换算是 App 侧的事；
+/// 解析复用 Core 的宽松规则（别名 / 大小写 / 数字都认，未知值按 UniformToFill），
+/// 遮罩的 MediaElement 与编辑器画布预览图共用这一个转换器。
+/// </summary>
+public sealed class VideoStretchConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is string text ? ToStretch(text) : Stretch.UniformToFill;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+
+    /// <summary>字符串 → WPF Stretch；识别不出时退回 UniformToFill（改动前写死的值）。</summary>
+    public static Stretch ToStretch(string? text) => LockScreenBackground.NormalizeVideoStretch(text) switch
+    {
+        "None" => Stretch.None,
+        "Fill" => Stretch.Fill,
+        "Uniform" => Stretch.Uniform,
+        _ => Stretch.UniformToFill,
+    };
+}
+
 /// <summary>数值偏移（参数如 "+2.5"）：提示卡片里高亮行比正文大一档，但不额外加字段。</summary>
 public sealed class DoubleOffsetConverter : IValueConverter
 {

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -133,6 +135,26 @@ public sealed class LockScreenComponent
     /// 为空或文件不存在时渲染层退回纯色。
     /// </summary>
     public string? BackgroundWeVideoPath { get; set; }
+
+    private string _backgroundVideoStretch = LockScreenBackground.DefaultVideoStretch;
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式的填充方式，取 WPF <c>System.Windows.Media.Stretch</c> 的枚举名：
+    /// <c>UniformToFill</c>（默认，等比铺满并裁切）/ <c>Uniform</c>（完整显示留黑边）/
+    /// <c>Fill</c>（拉伸铺满，不保持比例）/ <c>None</c>（原始尺寸居中）。
+    /// <para>
+    /// 存字符串而不是 WPF 枚举有两个原因：Core 不依赖 WPF；C++ overlay 与手写 settings.json
+    /// 都能直接读写。反序列化走 <see cref="VideoStretchJsonConverter"/> 的宽松解析，
+    /// 别名 / 大小写 / 数字 0~3 都认，认不出的值退回 <see cref="LockScreenBackground.DefaultVideoStretch"/>。
+    /// 属性 setter 也做同样的收敛，程序里写错的值不会流进渲染层。
+    /// </para>
+    /// </summary>
+    [JsonConverter(typeof(VideoStretchJsonConverter))]
+    public string BackgroundVideoStretch
+    {
+        get => _backgroundVideoStretch;
+        set => _backgroundVideoStretch = LockScreenBackground.NormalizeVideoStretch(value);
+    }
 
     /// <summary>color 模式（以及 image 加载失败时的兜底）的纯色，#RRGGBB 或 #AARRGGBB。</summary>
     public string? BackgroundColor { get; set; } = LockScreenBackground.DefaultColor;

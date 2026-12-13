@@ -29,6 +29,7 @@ public sealed class OverlayViewModel : ObservableObject
     private ImageSource? _backgroundImage;
     private ImageSource? _backgroundFrame;
     private Uri? _backgroundVideoSource;
+    private string _backgroundVideoStretch = LockScreenBackground.DefaultVideoStretch;
     private Brush? _backgroundPlaceholder;
     private double _backgroundOpacity = 1.0;
     private double _backgroundBlur;
@@ -125,6 +126,17 @@ public sealed class OverlayViewModel : ObservableObject
         private set => SetProperty(ref _backgroundVideoSource, value);
     }
 
+    /// <summary>
+    /// 视频层的填充方式（WPF <c>Stretch</c> 的名字，见 <see cref="LockScreenComponent.BackgroundVideoStretch"/>）。
+    /// 遮罩的 MediaElement 通过 <c>VideoStretchConverter</c> 绑到这里；默认 UniformToFill，
+    /// 与加这个选项之前写死的值一致。
+    /// </summary>
+    public string BackgroundVideoStretch
+    {
+        get => _backgroundVideoStretch;
+        private set => SetProperty(ref _backgroundVideoStretch, value);
+    }
+
     /// <summary>视频层要不要显示；播放失败（<see cref="ReportVideoFailure"/>）后会切回 false。</summary>
     public bool ShowBackgroundVideo
     {
@@ -176,6 +188,7 @@ public sealed class OverlayViewModel : ObservableObject
 
         BackgroundOpacity = LockScreenBackground.ClampOpacity(background?.BackgroundOpacity ?? 1.0);
         BackgroundBlur = LockScreenBackground.ClampBlur(background?.BackgroundBlur ?? 0.0);
+        BackgroundVideoStretch = LockScreenBackground.NormalizeVideoStretch(background?.BackgroundVideoStretch);
 
         var color = BackgroundVisuals.SolidBrush(background?.BackgroundColor);
         _backgroundPlaceholder = null;

@@ -97,6 +97,7 @@ public static class LockScreenComponentFactory
             BackgroundMode = source.BackgroundMode,
             BackgroundImagePath = source.BackgroundImagePath,
             BackgroundWeVideoPath = source.BackgroundWeVideoPath,
+            BackgroundVideoStretch = source.BackgroundVideoStretch,
             BackgroundColor = source.BackgroundColor,
             BackgroundOpacity = source.BackgroundOpacity,
             BackgroundBlur = source.BackgroundBlur,

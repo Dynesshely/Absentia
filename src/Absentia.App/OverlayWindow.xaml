@@ -27,6 +27,7 @@
         <mvvm:TextAlignConverter x:Key="TextAlign"/>
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
+        <mvvm:VideoStretchConverter x:Key="VideoStretch"/>
 
         <!-- 所有组件共用的一套只读文本外观：颜色/字体/字号/对齐/字重全部来自组件属性 -->
         <Style x:Key="ComponentTextBlock" TargetType="TextBlock">
@@ -115,7 +116,9 @@
               视频 —— wallpaperEngineVideo 模式：MediaElement 直接播 WE 的视频壁纸。
                      LoadedBehavior=Manual 让代码隐藏层显式 Play()（窗口建好之前不播），
                      IsMuted=True 不加声，循环由 MediaEnded 回到 0 再播实现，
-                     Stretch=UniformToFill 与其它背景层保持同一种铺法。
+                     填充方式由背景组件的 backgroundVideoStretch 决定（默认 UniformToFill，
+                     与其它背景层保持同一种铺法；可改成 Uniform / Fill / None），
+                     见 VideoStretchConverter。
             模糊由代码隐藏层套 BlurEffect（Radius 要按窗口缩放换算，XAML 里算不了）。
         -->
         <Grid x:Name="BackgroundHost" Opacity="{Binding BackgroundOpacity}">
@@ -126,7 +129,7 @@
             <Image Source="{Binding BackgroundFrame}" Stretch="UniformToFill"
                    Visibility="{Binding ShowWallpaper, Converter={StaticResource BoolToVis}}"/>
             <MediaElement x:Name="BackgroundVideo"
-                          Stretch="UniformToFill"
+                          Stretch="{Binding BackgroundVideoStretch, Converter={StaticResource VideoStretch}}"
                           IsMuted="True"
                           LoadedBehavior="Manual"
                           UnloadedBehavior="Manual"

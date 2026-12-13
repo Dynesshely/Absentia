@@ -176,6 +176,53 @@ public static class LockScreenBackground
         component is { Kind: ComponentKind.Background, Visible: true }
         && component.BackgroundMode == BackgroundMode.WallpaperEngineVideo;
 
+    // ---- 视频壁纸的填充方式 -------------------------------------------------
+    // 用字符串而不是 WPF 的 System.Windows.Media.Stretch：Core 不依赖 WPF，
+    // C++ overlay 与手写 settings.json 也能直接读。规范写法就是 WPF 枚举名，
+    // 数值顺序与之相同（None=0 / Fill=1 / Uniform=2 / UniformToFill=3）。
+
+    /// <summary>
+    /// 视频壁纸的默认填充方式。必须与改动前 MediaElement 写死的 <c>Stretch=UniformToFill</c> 一致，
+    /// 旧配置没有这个字段时行为不变。
+    /// </summary>
+    public const string DefaultVideoStretch = "UniformToFill";
+
+    /// <summary>四种填充方式的规范写法，下标等于 WPF <c>Stretch</c> 的枚举值。</summary>
+    public static readonly IReadOnlyList<string> VideoStretches = new[] { "None", "Fill", "Uniform", "UniformToFill" };
+
+    /// <summary>
+    /// 宽松解析视频壁纸的填充方式：大小写 / 下划线 / 连字符 / 数字（0=None, 1=Fill, 2=Uniform,
+    /// 3=UniformToFill）都认；空值与识别不出的值退回 <see cref="DefaultVideoStretch"/>，
+    /// 绝不抛异常 —— 手写坏一个值不该让整份 settings.json 回到默认。
+    /// </summary>
+    public static string NormalizeVideoStretch(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return DefaultVideoStretch;
+
+        var trimmed = value.Trim();
+
+        // 数字（枚举值）也认：与 WPF Stretch 保持一致，越界（含负号）按默认。
+        // 必须在剥掉分隔符之前判断，否则 "-1" 会被当成 "1"（Fill）。
+        if (int.TryParse(trimmed, out var number))
+            return number >= 0 && number < VideoStretches.Count ? VideoStretches[number] : DefaultVideoStretch;
+
+        var normalized = trimmed
+            .Replace("_", string.Empty)
+            .Replace("-", string.Empty)
+            .Replace(" ", string.Empty)
+            .ToLowerInvariant();
+
+        return normalized switch
+        {
+            "uniformtofill" => "UniformToFill",
+            "uniform" => "Uniform",
+            "fill" => "Fill",
+            "none" => "None",
+            _ => DefaultVideoStretch,
+        };
+    }
+
     /// <summary>把 #RRGGBB / #AARRGGBB / RRGGBB 规范成 # 开头；不合法时退回 <see cref="DefaultColor"/>。</summary>
     public static string NormalizeColor(string? value)
     {
@@ -310,4 +357,40 @@ public sealed class BackgroundModeJsonConverter : JsonConverter<BackgroundMode>
         BackgroundMode.Transparent => "transparent",
         _ => "none",
     };
+}
+
+/// <summary>
+/// 视频壁纸填充方式（<see cref="LockScreenComponent.BackgroundVideoStretch"/>）的 JSON 读写：
+/// 写成 WPF <c>Stretch</c> 的枚举名（默认 <c>UniformToFill</c>），读的时候宽松解析 ——
+/// 别名 / 大小写 / 下划线 / 数字（0~3）都认，未知值退回默认而不是让整份配置解析失败。
+/// </summary>
+/// <remarks>
+/// 挂在属性上（<c>[JsonConverter]</c>）而不是注册进全局 options：全局的
+/// <c>JsonConverter&lt;string&gt;</c> 会把 settings.json 里所有字符串都接管掉，代价太大。
+/// </remarks>
+public sealed class VideoStretchJsonConverter : JsonConverter<string>
+{
+    /// <summary>JSON 里的 null 也交给这个转换器，直接读成默认值（否则属性会被置空）。</summary>
+    public override bool HandleNull => true;
+
+    public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+            return LockScreenBackground.NormalizeVideoStretch(reader.GetString());
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var number))
+            return number >= 0 && number < LockScreenBackground.VideoStretches.Count
+                ? LockScreenBackground.VideoStretches[number]
+                : LockScreenBackground.DefaultVideoStretch;
+
+        if (reader.TokenType is JsonTokenType.Null)
+            return LockScreenBackground.DefaultVideoStretch;
+
+        // true / 对象 / 数组等：跳过，退回默认
+        reader.Skip();
+        return LockScreenBackground.DefaultVideoStretch;
+    }
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(LockScreenBackground.NormalizeVideoStretch(value));
 }

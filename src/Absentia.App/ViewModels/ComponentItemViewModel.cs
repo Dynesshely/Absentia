@@ -22,6 +22,12 @@ public sealed record ColorPreset(string Value, string Label);
 public sealed record BackgroundModeOption(BackgroundMode Mode, string Label);
 
 /// <summary>
+/// 属性面板「填充方式」下拉里的一项。<see cref="Value"/> 是 Core 里的规范写法
+/// （UniformToFill / Uniform / Fill / None，即 WPF Stretch 的枚举名）。
+/// </summary>
+public sealed record VideoStretchOption(string Value, string Label);
+
+/// <summary>
 /// 画布上的一个组件：包装 Core 的 <see cref="LockScreenComponent"/>，负责三件事：
 /// <list type="number">
 /// <item>把编辑结果直接写回模型对象（模型仍是渲染层唯一的数据源）；</item>
@@ -95,6 +101,18 @@ public sealed class ComponentItemViewModel : ObservableObject
         new(BackgroundMode.WallpaperEngine, "Wallpaper Engine 动态壁纸（自抓帧）"),
         new(BackgroundMode.WallpaperEngineVideo, "Wallpaper Engine 视频壁纸（直接播放）"),
         new(BackgroundMode.Transparent, "透明（用系统的锁屏壁纸）"),
+    ];
+
+    /// <summary>
+    /// Wallpaper Engine 视频壁纸的填充方式。顺序与 WPF <c>Stretch</c> 的枚举值一致，
+    /// 第一项就是默认值（与加这个选项之前写死的 UniformToFill 相同）。
+    /// </summary>
+    private static readonly VideoStretchOption[] VideoStretchChoiceList =
+    [
+        new("UniformToFill", "铺满并裁切（默认）"),
+        new("Uniform", "完整显示，留黑边"),
+        new("Fill", "拉伸铺满（不保持比例）"),
+        new("None", "原始尺寸居中"),
     ];
 
     private static readonly IReadOnlyDictionary<ComponentKind, string> KindLabels =
@@ -517,6 +535,41 @@ public sealed class ComponentItemViewModel : ObservableObject
     public string BackgroundWeVideoFileName =>
         string.IsNullOrEmpty(BackgroundWeVideoPath) ? string.Empty : Path.GetFileName(BackgroundWeVideoPath);
 
+    /// <summary>「填充方式」下拉的候选项（四项，与 WPF Stretch 一一对应）。</summary>
+    public IReadOnlyList<VideoStretchOption> VideoStretchOptions => VideoStretchChoiceList;
+
+    /// <summary>
+    /// 视频壁纸的填充方式。读写都按 Core 的规则收敛：别名 / 大小写 / 数字都认，
+    /// 认不出退回 UniformToFill，所以下拉框永远能选中当前值。
+    /// </summary>
+    public string BackgroundVideoStretch
+    {
+        get => LockScreenBackground.NormalizeVideoStretch(_component.BackgroundVideoStretch);
+        set
+        {
+            var next = LockScreenBackground.NormalizeVideoStretch(value);
+            if (string.Equals(_component.BackgroundVideoStretch, next, StringComparison.Ordinal))
+                return;
+
+            _component.BackgroundVideoStretch = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SelectedVideoStretch));
+            NotifyBackgroundChanged();
+        }
+    }
+
+    /// <summary>下拉选中的填充方式；未知值按 UniformToFill 显示（与渲染层一致）。</summary>
+    public VideoStretchOption? SelectedVideoStretch
+    {
+        get => VideoStretchChoiceList.FirstOrDefault(o =>
+            string.Equals(o.Value, LockScreenBackground.NormalizeVideoStretch(_component.BackgroundVideoStretch), StringComparison.Ordinal));
+        set
+        {
+            if (value is not null)
+                BackgroundVideoStretch = value.Value;
+        }
+    }
+
     /// <summary>纯色（#RRGGBB / #AARRGGBB）。与文字颜色 <see cref="Color"/> 是两个字段。</summary>
     public string BackgroundColor
     {
@@ -629,6 +682,8 @@ public sealed class ComponentItemViewModel : ObservableObject
         OnPropertyChanged(nameof(IsBackgroundWallpaperMode));
         OnPropertyChanged(nameof(ShowBackgroundVideoFields));
         OnPropertyChanged(nameof(IsBackgroundVideoMode));
+        OnPropertyChanged(nameof(BackgroundVideoStretch));
+        OnPropertyChanged(nameof(SelectedVideoStretch));
         MarkChanged();
     }
 
