@@ -2837,17 +2837,115 @@ static VideoBuffer g_vidBuf[VID_BUFFER_COUNT];
 static CRITICAL_SECTION g_vidGate;
 static bool g_vidGateReady = false;
 
-// 解码输出尺寸是**固定**的 16:9 / 长边 1920（= WPF 侧 VideoOutputSize.OverlayMaxLongSide 那一档）。
+// ---------------- 解码输出尺寸：屏幕的整数分之一 ----------------
 //
-// 为什么固定、不做"按视频比例申请"：
-//   1. libvlc 的 vmem 只能通过 libvlc_video_set_format 建立 chroma/pitch；而这个函数的尺寸
-//      与 format 回调返回的尺寸一旦不一致，实测画面会被按两套行距打散成乱码。
-//      所以要动尺寸就必须重启播放器，代价与复杂度都不值得。
-//   2. 固定比例**不会**让画面变形：vmem 会把画面拉伸填满缓冲，而贴图时我们又按视频真实比例
-//      装进正确的目标矩形（见 DrawVideoFrame），两次各向异性缩放正好抵消 ——
-//      最终几何等价于"把源画面等比/拉伸铺到目标矩形"。
-static const int VID_BUFFER_W = 1920;
-static const int VID_BUFFER_H = 1080;
+// 现场问题（2026-12-14）：解码输出原来是**固定** 1920×1080，屏幕 5120×2160，
+// UniformToFill 之后目标矩形是 5120×2880 → 5120/1920 = 2.667 倍，是**非整数倍**。
+// GDI 的 StretchBlt 只有整数倍放大才走 COLORONCOLOR 快速路径；2.667 倍被判成
+// "需要过滤"，走 HALFTONE，本机实测 72ms/帧（≈14fps），这就是用户看到的低帧率。
+//
+// 现在按「目标矩形 / 整数倍」反推解码尺寸（本机 5120×2880 的目标矩形）：
+//   factor=2 → 2560×1440，factor=4 → 1280×720，两者都是严格的整数倍，
+//   贴图走 COLORONCOLOR（≈10ms/帧，这个数字由 --probe-video 每次实测刷新）。
+//
+// 两条约束必须保住：
+//   1. libvlc 的 vmem 只能通过 libvlc_video_set_format 建立 chroma/pitch；它给出的尺寸
+//      与 format 回调返回的尺寸一旦不一致，实测画面会被按两套行距打散成乱码 ——
+//      所以尺寸在**起播前**算好，一次播放里不再变（换尺寸就换播放器）。
+//   2. 目标矩形由视频真实比例决定，而首帧之前还不知道比例，所以先用上次学到的比例
+//      （默认 16:9）；比例真的不同只会失去"整数倍"，不会画错（见 DrawVideoFrame）。
+static int g_vidOutW = 0;               // 解码输出尺寸（= vmem 缓冲尺寸），起播前算好
+static int g_vidOutH = 0;
+static int g_vidAspectW = 16;           // 上次学到的视频比例（默认 16:9），用于下次起播
+static int g_vidAspectH = 9;
+
+// 目标长边上限（越大越清楚、越吃 CPU）。默认 2560 = 本机 5120×2880 的 1/2；
+// 想更省就设 ABSENTIA_VIDEO_MAX_LONGSIDE=1920（→ 1280×720，4×）。
+static const int VID_OUT_MAX_LONGSIDE_DEFAULT = 2560;
+static const int VID_OUT_MIN_WIDTH = 960;
+
+static void VidComputeOutputSize(int* outW, int* outH)
+{
+    // 显式覆盖（排查 / A-B 实测用）：ABSENTIA_VIDEO_BUFFER=1920x1080
+    const std::wstring forced = EnvValue(L"ABSENTIA_VIDEO_BUFFER");
+    if (!forced.empty())
+    {
+        int w = 0, h = 0;
+        if (swscanf_s(forced.c_str(), L"%dx%d", &w, &h) == 2 && w >= 16 && h >= 16)
+        {
+            *outW = w & ~1;
+            *outH = h & ~1;
+            Log("video: 解码输出尺寸被 ABSENTIA_VIDEO_BUFFER 强制为 %dx%d（不走整数倍逻辑）", *outW, *outH);
+            return;
+        }
+    }
+
+    int maxLongSide = VID_OUT_MAX_LONGSIDE_DEFAULT;
+    const std::wstring cap = EnvValue(L"ABSENTIA_VIDEO_MAX_LONGSIDE");
+    if (!cap.empty())
+    {
+        const int v = _wtoi(cap.c_str());
+        if (v >= 320)
+            maxLongSide = v;
+    }
+
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    if (screenW < 320 || screenH < 240)
+    {
+        *outW = 1920;
+        *outH = 1080;
+        Log("video: 屏幕尺寸异常（%dx%d），解码输出退回 1920x1080", screenW, screenH);
+        return;
+    }
+
+    // 目标矩形：UniformToFill（等比铺满 + 居中裁切），与 DrawVideoFrame 的摆放一致
+    const double aspectW = g_vidAspectW > 0 ? g_vidAspectW : 16.0;
+    const double aspectH = g_vidAspectH > 0 ? g_vidAspectH : 9.0;
+    const double fit = (std::max)(screenW / aspectW, screenH / aspectH);
+    const int destW = (int)lround(aspectW * fit);
+    const int destH = (int)lround(aspectH * fit);
+
+    // 从 1 开始找第一个「整除目标矩形、宽不超过上限、又不太小」的因子
+    for (int factor = 1; factor <= 8; ++factor)
+    {
+        if (destW % factor != 0 || destH % factor != 0)
+            continue;
+        const int w = destW / factor;
+        const int h = destH / factor;
+        if (w < VID_OUT_MIN_WIDTH || h < 240)
+            break;      // 再往下只会更糊，交给下面的等比兜底
+        if (w > maxLongSide)
+            continue;   // 太大：继续往下除
+
+        *outW = w;
+        *outH = h;
+        Log("video: 解码输出 %dx%d = 目标矩形 %dx%d 的 1/%d（屏幕 %dx%d，视频比例 %d:%d，"
+            "长边上限 %d）→ StretchBlt 是严格 %d 倍，走 COLORONCOLOR",
+            w, h, destW, destH, factor, screenW, screenH,
+            g_vidAspectW, g_vidAspectH, maxLongSide, factor);
+        return;
+    }
+
+    // 屏幕尺寸没法整除（例如 3440×1440）：退回"长边不超过上限"的等比尺寸。
+    // 这条路径仍是非整数倍 → 会走 HALFTONE，日志里留一条证据。
+    const double shrink = (double)maxLongSide / (double)(std::max)(destW, destH);
+    const int w = (int)lround(destW * (shrink < 1.0 ? shrink : 1.0)) & ~1;
+    const int h = (int)lround(destH * (shrink < 1.0 ? shrink : 1.0)) & ~1;
+    *outW = (std::max)(w, 320);
+    *outH = (std::max)(h, 180);
+    Log("video: 屏幕 %dx%d 与目标矩形 %dx%d 没有可用的整数因子，解码输出退回 %dx%d"
+        "（非整数倍 → StretchBlt 走 HALFTONE；可用 ABSENTIA_VIDEO_MAX_LONGSIDE 调上限）",
+        screenW, screenH, destW, destH, *outW, *outH);
+}
+
+// 起播前调用一次；已经算过就直接用（一次播放里尺寸不能变）。
+static void VidEnsureOutputSize()
+{
+    if (g_vidOutW > 0 && g_vidOutH > 0)
+        return;
+    VidComputeOutputSize(&g_vidOutW, &g_vidOutH);
+}
 
 static int g_vidBufferW = 0;            // 当前缓冲尺寸（= vmem 输出尺寸）
 static int g_vidBufferH = 0;
@@ -3076,12 +3174,20 @@ static void* __cdecl VidLockCb(void* opaque, void** planes)
     if (pick < 0)
     {
         // 缓冲还没建出来（或正在停）：交一块**整帧大小**的垃圾桶。
-        // 这里绝对不能用小块静态内存：libvlc 拿到指针就会整帧写进去（1920×1080×4 = 8MB），
+        // 这里绝对不能用小块静态内存：libvlc 拿到指针就会整帧写进去（2560×1440×4 = 14MB），
         // 给 64 字节等于让它踩穿堆 —— 那正是"退出/换视频时随机 0xC0000005"的真正原因。
+        // 尺寸按**当前播放实际用到的缓冲**算（g_vidBufferW/H 是唯一事实，g_vidOutW/H 只是
+        // 起播前的计划值），只增不减：旧块故意不释放，免得给可能还在用的 libvlc 留悬空指针。
         static void* discard = nullptr;
-        if (discard == nullptr)
+        static int discardW = 0;
+        static int discardH = 0;
+        const int needW = g_vidBufferW > 0 ? g_vidBufferW : (g_vidOutW > 0 ? g_vidOutW : 1920);
+        const int needH = g_vidBufferH > 0 ? g_vidBufferH : (g_vidOutH > 0 ? g_vidOutH : 1080);
+        if (discard == nullptr || needW > discardW || needH > discardH)
         {
-            discard = VirtualAlloc(nullptr, (SIZE_T)VID_BUFFER_W * 4 * VID_BUFFER_H,
+            discardW = (std::max)(needW, discardW);
+            discardH = (std::max)(needH, discardH);
+            discard = VirtualAlloc(nullptr, (SIZE_T)discardW * 4 * discardH,
                 MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         }
         planes[0] = discard;
@@ -3153,9 +3259,8 @@ static void __cdecl VidDisplayCb(void* opaque, void* picture)
 // vmem 的 format 回调：libvlc 在这里告诉我们「解码器能给出的尺寸」，
 // 我们回答「要多大、每行多少字节、几块平面」。
 //
-// 输出尺寸按 VideoOutputSize.OverlayMaxLongSide 那一档限制长边 ≤ 1920、宽高取偶数
-// （锁屏背景不需要 4K 的 CPU 代价；奇数宽高在 YUV→BGRA 转换里容易出半像素黑边）。
-// 比例保持与源一致 → 「vmem 会拉伸填满」在这里等于无感。
+// 输出尺寸 = 目标矩形 / 整数倍（见 VidComputeOutputSize，2026-12-14 起不再固定 1920×1080）。
+// 锁屏背景不需要 4K 的 CPU 代价；奇数宽高在 YUV→BGRA 转换里容易出半像素黑边。
 static unsigned __cdecl VidFormatCb(void** opaque, char* chroma,
     unsigned* width, unsigned* height, unsigned* pitches, unsigned* lines)
 {
@@ -3175,12 +3280,28 @@ static unsigned __cdecl VidFormatCb(void** opaque, char* chroma,
     {
         g_vidSourceW = srcW;
         g_vidSourceH = srcH;
+
+        // 学到真实比例：与本次起播时假设的比例差别超过 2% 就记下来，
+        // 下次起播会按它重算解码尺寸（本次不能改 —— set_format 已经生效了）。
+        const double oldAspect = (double)g_vidAspectW / (double)g_vidAspectH;
+        const double newAspect = (double)srcW / (double)srcH;
+        if (std::fabs(newAspect - oldAspect) / oldAspect > 0.02)
+        {
+            g_vidAspectW = srcW;
+            g_vidAspectH = srcH;
+            g_vidOutW = 0;   // 下次起播按新比例重算（本次仍用已生效的缓冲尺寸）
+            g_vidOutH = 0;
+            Log("video: 视频真实比例 %dx%d（与起播假设 %.3f 不同，%.3f），下次起播按新比例重算解码尺寸",
+                srcW, srcH, oldAspect, newAspect);
+        }
     }
 
     // 答案必须与 libvlc_video_set_format 给出的完全一致（尺寸 / pitch）。
     // 一旦不一致，vmem 就会按两套行距写，画面被打散成乱码（实测）。
-    const int outW = VID_BUFFER_W;
-    const int outH = VID_BUFFER_H;
+    // 所以这里**只读**起播前算好的 g_vidOutW/H，绝不在这里重新计算。
+    VidEnsureOutputSize();
+    const int outW = g_vidOutW;
+    const int outH = g_vidOutH;
 
     // chroma 只接受 RV32（32 位 BGRA，小端），与 GDI 的 DIB 行序、WPF 的 Bgra32 都一致。
     // libvlc 给的是 5 字节（4CC + NUL）缓冲；只在这 4 个字节确实不同时才覆盖。
@@ -3418,12 +3539,13 @@ static bool VideoStart(const std::wstring& path)
         //      按什么布局往我们的缓冲里写，是唯一事实；
         //   2. format 回调只用来**学习视频真实尺寸**（摆放要用它），回调里回报与 set_format
         //      完全相同的尺寸/pitch（不一致 = 画面被两套行距打散，实测过）。
+        VidEnsureOutputSize();   // 每次起播前算；比例变了的话上一轮已经把它清零
         g_video.videoSetCallbacks(player, &VidLockCb, &VidUnlockCb, &VidDisplayCb, nullptr);
-        g_video.videoSetFormat(player, "RV32", (unsigned)VID_BUFFER_W, (unsigned)VID_BUFFER_H,
-            (unsigned)(VID_BUFFER_W * 4));
+        g_video.videoSetFormat(player, "RV32", (unsigned)g_vidOutW, (unsigned)g_vidOutH,
+            (unsigned)(g_vidOutW * 4));
         if (g_video.videoSetFormatCallbacks)
             g_video.videoSetFormatCallbacks(player, &VidFormatCb, nullptr);
-        VidEnsureBuffers(VID_BUFFER_W, VID_BUFFER_H);
+        VidEnsureBuffers(g_vidOutW, g_vidOutH);
         g_vidPlayer = player;
     }
     g_video.mediaRelease(media);   // 播放器已经持有引用
@@ -3802,9 +3924,10 @@ static bool DrawVideoFrame(HDC dc, const RECT& rc, const LayoutComponent& backgr
             const int dw = (int)lround(place.width);
             const int dh = (int)lround(place.height);
 
-            // 整数倍放大（1920×1080 → 3840×2160）用 COLORONCOLOR：GDI 的快速路径。
-            // 实测 HALFTONE 在 5K 屏上是 72ms/帧，超过 30fps 的预算；2× 最近邻在锁屏背景上
-            // 看不出差别（wallpaperEngine 那条路早就这么干了，见 StretchModeFor 的注释）。
+            // 整数倍放大走 COLORONCOLOR：GDI 的快速路径。
+            // 实测（本机 5120×2160 屏）HALFTONE 是 72ms/帧、COLORONCOLOR 约 10ms/帧；
+            // 解码尺寸现在按"目标矩形 / 整数倍"算（见 VidComputeOutputSize），
+            // 所以 2× / 4× 都能落到快速路径上。
             const double scale = (double)dw / (double)srcW;
             const int mode = g_weStretchOverride != 0 ? g_weStretchOverride : StretchModeFor(scale);
 
@@ -4602,6 +4725,20 @@ static int RenderFrameToBmp(const std::wstring& path, int width, int height)
 // 直接按当前布局起播 backgroundWeVideoPath，统计「首帧耗时 / 累计帧数 / 实际 fps /
 // 源尺寸 / 输出缓冲尺寸」，再把当前帧渲染成 BMP。锁屏上肉眼没法看画面时，
 // 这一行日志 + 一张 BMP 就是唯一的证据链（与 --probe-weframe 同一个用途）。
+// 本进程累计 CPU（内核 + 用户），单位毫秒。用来回答"整数倍之后 CPU 是不是变高了"。
+static double ProcessCpuMs()
+{
+    FILETIME created = {}, exited = {}, kernel = {}, user = {};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+        return 0.0;
+    ULARGE_INTEGER k = {}, u = {};
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    return (double)(k.QuadPart + u.QuadPart) / 10000.0;   // 100ns → ms
+}
+
 static int ProbeVideo(double seconds, const std::wstring& outPath, int bmpWidth, int bmpHeight)
 {
     if (!(seconds > 0.0))
@@ -4619,6 +4756,7 @@ static int ProbeVideo(double seconds, const std::wstring& outPath, int bmpWidth,
         background != nullptr ? background->backgroundVideoOffsetY : 0.0,
         seconds);
 
+    const double cpuStartMs = ProcessCpuMs();
     const double begin = QpcNowMs();
     const double deadline = begin + seconds * 1000.0;
     double firstFrameAt = 0.0;
@@ -4648,6 +4786,81 @@ static int ProbeVideo(double seconds, const std::wstring& outPath, int bmpWidth,
         frames, fps, g_vidSourceW, g_vidSourceH, g_vidBufferW, g_vidBufferH,
         g_vidPlayer != nullptr ? "在跑" : "已停",
         g_video.loadedFrom.empty() ? "未载入" : Utf8Of(g_video.loadedFrom).c_str());
+
+    // CPU：解码线程 + 主线程贴图都算在本进程里，这个数字才是"开锁屏视频到底多贵"
+    {
+        const double cpuMs = ProcessCpuMs() - cpuStartMs;
+        Log("video probe: CPU 累计 %.0fms / 观察 %.0fms → 单核 %.0f%%（机器 %u 核，含解码与贴图）",
+            cpuMs, elapsedMs, elapsedMs > 1.0 ? cpuMs * 100.0 / elapsedMs : 0.0,
+            GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    }
+
+    // 贴图耗时：只统计解码 fps 会漏掉"解码很快、贴图很慢"这一半，而现场 14fps 正是贴图造成的。
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    const LayoutComponent* bgNow = FindBackgroundComponent(GetLayout());
+    if (bgNow != nullptr && screenW > 0 && screenH > 0 && g_vidBufferW > 0)
+    {
+        HDC screen = GetDC(nullptr);
+        HDC mem = CreateCompatibleDC(screen);
+        void* dibBits = nullptr;
+        HBITMAP dib = mem ? CreateTopDownDib(mem, screenW, screenH, &dibBits) : nullptr;
+        if (mem && dib && dibBits)
+        {
+            const HGDIOBJ oldBmp = SelectObject(mem, dib);
+            RECT drawRc = { 0, 0, screenW, screenH };
+
+            // 每次画之前都要等一块新的 READY 帧：DrawVideoFrame 画完会把那块缓冲标回 FREE，
+            // 而解码器 58fps 才产出一帧，连着画 10 次的话后面几次会直接返回 false
+            // （第一次测 B/C 档就是 0/10、1/10 这种假数据）。
+            const int draws = 10;
+            int okDraws = 0;
+            double drawTotalMs = 0.0;
+            DrawVideoFrame(mem, drawRc, *bgNow, 1.0);   // 预热：首次会建中间层、也会记诊断日志
+            for (int i = 0; i < draws; ++i)
+            {
+                bool frameReady = false;
+                for (int wait = 0; wait < 200 && !frameReady; ++wait)
+                {
+                    EnterCriticalSection(&g_vidGate);
+                    frameReady = g_vidCurrent >= 0 && g_vidBuf[g_vidCurrent].bits != nullptr &&
+                        g_vidBuf[g_vidCurrent].state == VID_READY;
+                    LeaveCriticalSection(&g_vidGate);
+                    if (!frameReady)
+                        Sleep(1);
+                }
+                if (!frameReady)
+                    continue;
+
+                const double t1 = QpcNowMs();
+                const bool drew = DrawVideoFrame(mem, drawRc, *bgNow, 1.0);
+                GdiFlush();   // 必须强制刷出：GDI 会把 StretchBlt 攒起来，不刷就是在量空操作
+                const double took = QpcNowMs() - t1;
+                if (drew)
+                {
+                    okDraws++;
+                    drawTotalMs += took;
+                }
+            }
+            const double drawMs = okDraws > 0 ? drawTotalMs / okDraws : 0.0;
+
+            const VideoPlacementRect place = ComputeVideoRect((double)screenW, (double)screenH,
+                g_vidSourceW, g_vidSourceH, bgNow->backgroundVideoStretch,
+                bgNow->backgroundVideoOffsetX, bgNow->backgroundVideoOffsetY);
+            const double scale = g_vidBufferW > 0 ? place.width / (double)g_vidBufferW : 1.0;
+            const int mode = g_weStretchOverride != 0 ? g_weStretchOverride : StretchModeFor(scale);
+            Log("video probe: 贴图 %dx%d 屏 ← 缓冲 %dx%d → dest %.0fx%.0f，缩放 %.3f×，模式 %s，"
+                "平均 %.2f ms/帧（成功 %d/%d）→ 贴图上限 %.1f fps",
+                screenW, screenH, g_vidBufferW, g_vidBufferH, place.width, place.height, scale,
+                mode == COLORONCOLOR ? "COLORONCOLOR" : "HALFTONE", drawMs, okDraws, draws,
+                drawMs > 0.01 ? 1000.0 / drawMs : 0.0);
+
+            SelectObject(mem, oldBmp);
+        }
+        if (dib) DeleteObject(dib);
+        if (mem) DeleteDC(mem);
+        ReleaseDC(nullptr, screen);
+    }
 
     int rc = frames > 0 ? 0 : 1;
     if (!outPath.empty())

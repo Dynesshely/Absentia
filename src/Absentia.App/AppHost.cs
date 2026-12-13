@@ -45,6 +45,12 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     public Settings Settings => _settings;
     public PresenceState State => _state.State;
 
+    /// <summary>
+    /// 常驻抓帧器。录入 / 首次运行引导的预览靠它共享帧（<see cref="CaptureInference.AttachPreview"/>），
+    /// 不再自己打开第二路摄像头。主程序没在抓帧时它是 null 或已停止，预览会退回自开摄像头。
+    /// </summary>
+    public CaptureInference? Capture => _capture;
+
     public void Start()
     {
         Current = this;
@@ -551,30 +557,12 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     {
         _dispatcher.BeginInvoke(() =>
         {
-            // 向导要用摄像头，先停掉常驻抓帧，关闭后再重启（否则 MSMF 句柄会互相干扰）
-            _capture?.Stop();
-
-            _ui.ShowEnroll(ReloadTemplate, () =>
-            {
-                ReloadTemplate();
-                RestartCapture();
-            });
+            // 不再停掉常驻抓帧：录入窗口的预览会**附着**到这一路（共享帧），
+            // 抓帧期间只是把节奏临时提到 camera.previewFps，关窗后自动回落。
+            // 这样录入期间在场检测照常进行，也不会出现「停掉常驻抓帧但句柄没释放」
+            // 那种两路 DSHOW 并存、Open 成功却拿不到画面的状态。
+            _ui.ShowEnroll(ReloadTemplate, ReloadTemplate);
         });
-    }
-
-    private void RestartCapture()
-    {
-        try
-        {
-            _capture?.Dispose();
-        }
-        catch
-        {
-        }
-
-        _capture = null;
-        StartCapture();
-        _ui.ShowToast("摄像头已重启", "录入完成后已恢复在场检测。");
     }
 
     private void ReloadTemplate()

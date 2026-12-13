@@ -26,7 +26,31 @@ public sealed class CaptureInference : IDisposable
     private long _frameCount;
     private double _frameMsTotal;
 
+    // ---- 预览共享帧（录入向导 / 首次运行引导复用这一路的画面）----------------
+    // 为什么不让预览自己开第二路摄像头：本机实测（2026-12-14）DSHOW 确实允许多个客户端
+    // 同时读，但两路各自解码 2560×1440 会让常驻检测和预览互相抢帧、抢 CPU；更关键的是
+    // 「主程序正在读、预览再开一路」这条路径的失败模式不可控（Open 成功但拿不到新帧时
+    // 只能看到黑屏，现场无从判断）。共享同一路帧既省资源，也把「预览有没有画面」和
+    // 「常驻检测有没有画面」变成同一个事实来源。
+    private readonly object _previewGate = new();
+    private Action<Mat>? _previewHandler;
+    private volatile bool _previewDemand;
+    private int _previewIntervalMs = PreviewIntervalMs;
+    private readonly AutoResetEvent _wake = new(false);
+
+    /// <summary>预览帧的目标间隔（≈15fps）。主循环以 <see cref="Math.Min(int,int)"/> 与检测间隔取小。</summary>
+    public const int PreviewIntervalMs = 66;
+
     public bool IsAvailable { get; private set; }
+
+    /// <summary>抓帧线程是否在跑。预览服务靠它判断「主程序是否已经独占着摄像头」。</summary>
+    public bool IsRunning => _running;
+
+    /// <summary>当前是否有人订阅预览帧。</summary>
+    public bool HasPreviewSubscriber
+    {
+        get { lock (_previewGate) return _previewHandler is not null; }
+    }
     public string? LastError { get; private set; }
     public FaceTemplate? Template { get; set; }
     public double Threshold { get; set; } = 0.363;
@@ -103,6 +127,82 @@ public sealed class CaptureInference : IDisposable
         };
         _thread.Start();
         return true;
+    }
+
+    /// <summary>
+    /// 附着预览：把本路抓到的帧按 <paramref name="targetFps"/> 的节奏投递给 <paramref name="handler"/>。
+    /// <para>
+    /// 投递发生在**抓帧线程**上（不是 UI 线程），handle 里要做的事越少越好；约定是
+    /// 「这一帧的所有权交给 handler」，handler 不保留就必须自己 Dispose。
+    /// 之所以用「交出所有权」而不是每次拷两次：2560×1440 的一帧是 11MB，
+    /// 预览 15fps 时每帧多拷一次就是 165MB/s 的纯浪费。
+    /// </para>
+    /// </summary>
+    public void AttachPreview(Action<Mat> handler, int targetFps = 15)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+
+        var fps = Math.Clamp(targetFps, 1, 30);
+        lock (_previewGate)
+        {
+            _previewHandler = handler;
+            _previewIntervalMs = Math.Max(20, 1000 / fps);
+        }
+
+        _previewDemand = true;
+        _wake.Set();   // 让主循环立刻按新节奏醒来，不用等完 500ms 的检测间隔
+        Log.Info($"预览已附着：共享常驻抓帧（目标 {fps}fps / {_previewIntervalMs}ms，检测间隔 {_intervalMs}ms）");
+    }
+
+    /// <summary>解除预览：恢复常驻检测的原节奏（不关摄像头，常驻检测继续跑）。</summary>
+    public void DetachPreview()
+    {
+        bool wasActive;
+        lock (_previewGate)
+        {
+            wasActive = _previewHandler is not null;
+            _previewHandler = null;
+        }
+
+        _previewDemand = false;
+        _wake.Set();
+        if (wasActive)
+            Log.Info("预览已解除：常驻抓帧回到 " + _intervalMs + "ms 间隔");
+    }
+
+    /// <summary>
+    /// 把这一帧交给预览订阅方。克隆之后所有权转移，调用方（主循环）继续用自己那块 Mat。
+    /// 没有订阅者时几乎零成本（只有一次 bool 读）。
+    /// </summary>
+    private void PublishPreviewFrame(Mat frame)
+    {
+        Action<Mat>? handler;
+        lock (_previewGate)
+            handler = _previewHandler;
+
+        if (handler is null)
+            return;
+
+        Mat copy;
+        try
+        {
+            copy = frame.Clone();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("预览帧克隆失败：" + ex.Message);
+            return;
+        }
+
+        try
+        {
+            handler(copy);
+        }
+        catch (Exception ex)
+        {
+            copy.Dispose();
+            Log.Error("预览帧投递失败：" + ex.Message);
+        }
     }
 
     private bool OpenCamera()
@@ -200,7 +300,7 @@ public sealed class CaptureInference : IDisposable
                 {
                     IsAvailable = false;
                     ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
-                    Thread.Sleep(2000);
+                    _wake.WaitOne(2000);
                     continue;
                 }
             }
@@ -225,15 +325,18 @@ public sealed class CaptureInference : IDisposable
                         if (!OpenCamera())
                         {
                             IsAvailable = false;
-                            Thread.Sleep(3000);
+                            _wake.WaitOne(3000);
                         }
                     }
 
-                    Thread.Sleep(_intervalMs);
+                    _wake.WaitOne(EffectiveIntervalMs);
                     continue;
                 }
 
                 _readFailures = 0;
+
+                // 读到新帧就先给预览：放在检测之前，画面跟手；检测失败也不影响预览。
+                PublishPreviewFrame(frame);
 
                 Cv2.Resize(frame, resized, _detectSize);
                 _detector!.Detect(resized, faces);
@@ -286,7 +389,7 @@ public sealed class CaptureInference : IDisposable
             catch (Exception ex)
             {
                 Log.Error("抓帧循环异常：" + ex.Message);
-                Thread.Sleep(1000);
+                _wake.WaitOne(1000);
             }
 
             inferWatch.Stop();
@@ -303,12 +406,19 @@ public sealed class CaptureInference : IDisposable
         }
     }
 
+    /// <summary>
+    /// 有预览订阅时按预览节奏跑（预览 15fps → 66ms），否则按配置的检测间隔（默认 500ms）。
+    /// 用事件等而不是 Thread.Sleep：附着/解除的瞬间能被立刻唤醒，用户点开录入窗口时
+    /// 不用先等完一个完整的 500ms。
+    /// </summary>
+    private int EffectiveIntervalMs => _previewDemand ? Math.Min(_intervalMs, _previewIntervalMs) : _intervalMs;
+
     private void SleepRemainder(DateTime started)
     {
         var elapsed = (int)(DateTime.UtcNow - started).TotalMilliseconds;
-        var wait = _intervalMs - elapsed;
+        var wait = EffectiveIntervalMs - elapsed;
         if (wait > 0)
-            Thread.Sleep(wait);
+            _wake.WaitOne(wait);
     }
 
     public void Stop()
@@ -319,6 +429,7 @@ public sealed class CaptureInference : IDisposable
 
     public void Dispose()
     {
+        DetachPreview();
         Stop();
         _cap?.Dispose();
         _cap = null;

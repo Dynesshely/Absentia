@@ -12,6 +12,19 @@ public sealed class CameraSettings
     public string? Url { get; set; }
 
     public int CaptureIntervalMs { get; set; } = 500;
+
+    /// <summary>
+    /// 录入 / 引导窗口预览时的目标帧率（1~30）。主程序的常驻抓帧在有人订阅预览时
+    /// 会从 <see cref="CaptureIntervalMs"/>（默认 2fps）临时提到这个节奏，预览窗口关闭后自动回落。
+    /// </summary>
+    /// <remarks>
+    /// 为什么不直接复用 2fps：2fps 的预览肉眼就是「幻灯片」。本机实测（2026-12-14，
+    /// Absentia.exe --probe-preview）共享帧路径的实际投递帧率：目标 15fps → 15.1fps、
+    /// 10fps → 10.0fps、2fps → 2.1fps，首帧 85~190ms；进程 CPU 时间（含 OpenCV 4 线程，
+    /// 所以是墙钟的 1.4~1.5 倍）分别约 145% / 121% / 77% 单核。预览只在录入窗口打开期间生效。
+    /// settings.json 里是 <c>camera.previewFps</c>。
+    /// </remarks>
+    public int PreviewFps { get; set; } = 15;
 }
 
 public sealed class DetectionSettings

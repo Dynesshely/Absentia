@@ -15,6 +15,16 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // 离屏自检：Absentia.exe --probe-preview <秒> [fps] [out.txt]
+        // 走的是与生产完全相同的「常驻抓帧 → 附着 → 共享帧 → UI 投递」路径，只是不开窗口。
+        // 放在单实例检查之前：主程序正在跑的时候也要能测（两路 DSHOW 本来就允许并存）。
+        if (PreviewProbe.WantsProbe(e.Args))
+        {
+            var exitCode = PreviewProbe.Run(e.Args);
+            Shutdown(exitCode);
+            return;
+        }
+
         _mutex = new Mutex(true, @"Local\Absentia.SingleInstance", out var created);
         // 只有创建者才持有这个 mutex；已存在的实例不能 ReleaseMutex（会抛 ApplicationException）。
         _ownsMutex = created;
