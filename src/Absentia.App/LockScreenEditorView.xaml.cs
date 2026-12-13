@@ -60,6 +60,12 @@ public partial class LockScreenEditorView : UserControl
     private VideoPlaybackSession? _canvasVideoSession;
     private string? _canvasVideoPlayingPath;
 
+    /// <summary>起播请求的代号：换视频 / 卸载视图都会 +1，过期的异步结果直接丢掉。</summary>
+    private int _canvasVideoGeneration;
+
+    /// <summary>「视图 Loaded → 视频首帧」的诊断计时（用户反馈编辑器卡顿时看日志）。</summary>
+    private readonly System.Diagnostics.Stopwatch _sinceLoaded = new();
+
     private LockScreenEditorViewModel? _subscribedViewModel;
 
     public LockScreenEditorView()
@@ -164,7 +170,39 @@ public partial class LockScreenEditorView : UserControl
 
         StopCanvasVideo();
 
-        var session = VideoPlaybackService.CreateSession(Dispatcher);
+        _ = StartCanvasVideoAsync(path, _canvasVideoGeneration);
+    }
+
+    /// <summary>
+    /// 建会话并起播。
+    /// <para>
+    /// <b>为什么异步</b>：冷启动时建会话会同步触发 libvlc 初始化（加载 106MB 插件，
+    /// 本机实测 7.6~8.9 秒）。改动前这一段在视图的 <c>Loaded</c> 里同步跑，
+    /// 于是「点开编辑器 → 整个屏幕冻住好几秒」。现在先让界面出来（实测 &lt; 0.5s），
+    /// 预热完成后在后台起播，首帧到了再把画面挂上去。
+    /// </para>
+    /// </summary>
+    private async Task StartCanvasVideoAsync(string path, int generation)
+    {
+        VideoPlaybackSession? session;
+        try
+        {
+            session = await VideoPlaybackService.CreateSessionAsync(Dispatcher).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            // 起播只是画面上多一层视频：任何意外都不能让编辑器崩掉
+            Log.Warn("编辑器：创建视频会话失败 - " + ex);
+            return;
+        }
+
+        // 期间换了视频 / 编辑器已经关掉：这次结果没人要
+        if (generation != _canvasVideoGeneration || !IsLoaded)
+        {
+            session?.Dispose();
+            return;
+        }
+
         if (session is null)
         {
             Log.Warn("编辑器：画布背景无法播放视频（libvlc 不可用："
@@ -184,11 +222,12 @@ public partial class LockScreenEditorView : UserControl
             StopCanvasVideo();
         };
 
-        _ = PlayCanvasVideoAsync(session, path);
+        await PlayCanvasVideoAsync(session, path).ConfigureAwait(true);
     }
 
     private async Task PlayCanvasVideoAsync(VideoPlaybackSession session, string path)
     {
+        var playClock = System.Diagnostics.Stopwatch.StartNew();
         var started = await session.PlayAsync(path, muted: true).ConfigureAwait(true);
         if (!started || !ReferenceEquals(_canvasVideoSession, session))
             return;
@@ -197,10 +236,15 @@ public partial class LockScreenEditorView : UserControl
         CanvasVideoLiveLayer.Visibility = Visibility.Visible;
         Log.Info($"编辑器：画布背景开始 libvlc 播放 - {path}"
             + $"（源 {session.SourceWidth}×{session.SourceHeight} → 输出 {session.OutputWidth}×{session.OutputHeight}）");
+        Log.Info($"编辑器：视图可见 → 视频画面就绪 {_sinceLoaded.Elapsed.TotalMilliseconds:F0} ms"
+            + $"（PlayAsync {playClock.Elapsed.TotalMilliseconds:F0} ms）");
     }
 
     private void StopCanvasVideo()
     {
+        // 作废在途的起播（换视频 / 关窗：晚到的会话一律丢弃）
+        _canvasVideoGeneration++;
+
         var session = _canvasVideoSession;
         _canvasVideoSession = null;
         _canvasVideoPlayingPath = null;
@@ -229,6 +273,11 @@ public partial class LockScreenEditorView : UserControl
         Subscribe(viewModel);
         viewModel.StartPreviewClock();
         UpdatePreviewScale();
+
+        // 诊断计时要在起播请求之前开始：这一刻界面已经可见，视频还在后台起播
+        _sinceLoaded.Restart();
+        Log.Info($"编辑器：界面可见（视图 Loaded），VM 构造 → 画面就绪 {viewModel.MillisecondsSinceCreated:F0} ms");
+
         UpdateCanvasVideo();
     }
 

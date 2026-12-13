@@ -125,6 +125,12 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     /// <summary>回 UI 线程用（抓帧 / libvlc 解析都在后台线程跑）。</summary>
     private readonly Dispatcher _dispatcher;
 
+    /// <summary>
+    /// 从 VM 构造（= 打开设置页时）开始计时的诊断表。
+    /// 用户反馈「编辑器出来卡好几秒」时，日志里这几行能量出每一段各花多久。
+    /// </summary>
+    private readonly System.Diagnostics.Stopwatch _sinceCreated = System.Diagnostics.Stopwatch.StartNew();
+
     private bool _canvasWallpaperAttached;
 
     /// <param name="layout">要编辑的布局（会被复制，不会改到传进来的实例）。</param>
@@ -162,7 +168,13 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
         RefreshPreviews();
         RefreshCanvasBackground();
+
+        // 诊断：构造本身花了多久（附件 / 背景 / 视频帧请求都在这一步发起）
+        Log.Info($"编辑器：ViewModel 构造完成，用时 {_sinceCreated.Elapsed.TotalMilliseconds:F0} ms");
     }
+
+    /// <summary>从「打开设置页构造 VM」到现在过了多少毫秒（诊断日志用）。</summary>
+    public double MillisecondsSinceCreated => _sinceCreated.Elapsed.TotalMilliseconds;
 
     // ---------------- 画布 ----------------
 

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Input;
 using Absentia.App.ViewModels;
+using Absentia.Core;
 
 namespace Absentia.App;
 
@@ -14,10 +15,17 @@ namespace Absentia.App;
 /// </summary>
 public partial class LockScreenEditorWindow : Window
 {
+    /// <summary>「构造 → 首帧渲染」的诊断计时（用户反馈编辑器出现卡顿时看日志）。</summary>
+    private readonly System.Diagnostics.Stopwatch _sinceCreated = System.Diagnostics.Stopwatch.StartNew();
+
     public LockScreenEditorWindow(LockScreenEditorViewModel viewModel)
     {
         InitializeComponent();
         DataContext = viewModel;
+
+        // 窗口真正画出第一帧（此时用户已经看得见界面，视频可能还在后台起播）
+        ContentRendered += (_, _) => Log.Info(
+            $"编辑器：窗口首帧已渲染（构造 → 首帧渲染 {_sinceCreated.Elapsed.TotalMilliseconds:F0} ms）");
 
         // 工具条上的「退出编辑器」由视图发事件，关窗留在窗口里做
         Editor.CloseRequested += (_, _) => Close();

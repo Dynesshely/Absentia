@@ -22,8 +22,27 @@ namespace Absentia.Core;
 /// </summary>
 public static class VideoOutputSize
 {
-    /// <summary>默认的输出长边上限。1600×900 的 BGRA 帧约 5.8MB，桌面端拷贝与上传都可接受。</summary>
+    /// <summary>
+    /// 编辑器画布用的输出长边上限。1600×900 的 BGRA 帧约 5.5MB，
+    /// 离屏实测：这一档 4K60 源解码 + 拷贝约占单核 73%。
+    /// </summary>
     public const int DefaultMaxLongSide = 1600;
+
+    /// <summary>
+    /// 全屏遮罩用的输出长边上限（按屏幕物理长边取，再夹到这个上限）。
+    /// <para>
+    /// 为什么从 2560 降到 1920：遮罩是整屏画面，vmem 的帧要整块拷进 WPF 位图。
+    /// 本机（5120×2160 屏）实测 4K60 源：
+    /// 2560×1440 每帧 14.1MB → 单核 **102%**、每秒 844MB 拷贝；
+    /// 1920×1080 每帧 7.9MB → 单核 **68%**、每秒 474MB 拷贝。
+    /// 在 5120 宽的屏上 1920 的输出是 2.7 倍放大，但锁屏背景是动态画面 + 常被模糊覆盖，
+    /// 肉眼看不出差别 —— 用一半的 CPU 换这点清晰度不划算。
+    /// </para>
+    /// </summary>
+    public const int OverlayMaxLongSide = 1920;
+
+    /// <summary>全屏遮罩申请解码输出的长边下限（再小就真的糊了）。</summary>
+    public const int OverlayMinLongSide = 1280;
 
     /// <summary>尺寸未知时用的占位比例（16:9）。</summary>
     private const int FallbackWidth = 16;

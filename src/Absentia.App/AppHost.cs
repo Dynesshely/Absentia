@@ -65,6 +65,11 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _state.Start(DateTime.UtcNow);
 
         StartTray();
+
+        // 托盘已经出现之后再预热 libvlc：它要加载 106MB 插件（本机实测冷启动 7.6~8.9 秒），
+        // 放到这里，用户第一次打开编辑器 / 触发遮罩时它早就是热的了。全程后台，不阻塞启动。
+        StartVideoWarmUp();
+
         StartCapture();
         StartWatchdog();
 
@@ -85,6 +90,33 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         if (_settings.Identity.Enabled && _templateStore.Load() is null)
         {
             _ui.ShowToast("尚未录入人脸", "打开托盘菜单 → 重新录入人脸，否则身份判定不会生效。");
+        }
+    }
+
+    /// <summary>
+    /// 启动后台预热 libvlc（视频壁纸的解码器）。
+    /// <para>
+    /// 为什么必须预热：<c>new LibVLC(...)</c> 要扫描并加载 <c>libvlc/win-x64/plugins</c> 下
+    /// 323 个插件（106MB）。本机实测这一段冷启动 **7.6~8.9 秒**，而它原来发生在
+    /// 「第一次打开编辑器 / 第一次弹出遮罩」的 UI 线程上，用户看到的就是界面卡死好几秒。
+    /// </para>
+    /// <para>
+    /// 预热失败不影响任何功能：<see cref="VideoPlaybackService.EnsureInitializedAsync"/>
+    /// 自己吞掉异常并写日志，遮罩 / 编辑器会照旧退回静态帧或纯色。
+    /// </para>
+    /// </summary>
+    private void StartVideoWarmUp()
+    {
+        try
+        {
+            var task = VideoPlaybackService.EnsureInitializedAsync();
+            if (!task.IsCompleted)
+                Log.Info("视频：已在后台启动 libvlc 预热（不占用界面线程，也不阻塞启动）");
+        }
+        catch (Exception ex)
+        {
+            // 预热是纯优化，任何问题都不能影响启动
+            Log.Warn("视频：启动 libvlc 预热失败 - " + ex.Message);
         }
     }
 

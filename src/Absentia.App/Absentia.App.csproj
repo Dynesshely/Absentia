@@ -66,6 +66,19 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!--
+      libvlc 的原生库**必须留在单文件之外**。
+      PublishSingleFile + IncludeNativeLibrariesForSelfExtract 会把 libvlc.dll / libvlccore.dll
+      一起嵌进 Absentia.exe，运行时解压到临时目录；但 LibVLCSharp 的 Core.Initialize(path)
+      是按磁盘路径（libvlc\win-x64\libvlc.dll）去找的，找不到就抛
+      "Failed to load required native libraries"——实测就是这样，视频完全放不出来。
+      用 ExcludeFromSingleFile 让它们继续作为独立文件随发布目录输出。
+    -->
+    <Content Update="libvlc\**" ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="libvlc\**" ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- 模型随构建输出，不入库 -->
     <None Include="..\..\models\*.onnx" Condition="Exists('..\..\models')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

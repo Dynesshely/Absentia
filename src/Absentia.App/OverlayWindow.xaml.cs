@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -25,6 +26,12 @@ public partial class OverlayWindow : Window
     /// <summary>当前会话在播的文件路径；用于「同一份视频不要重开解码」。</summary>
     private string? _videoPath;
 
+    /// <summary>起播请求的代号：换视频 / 关窗都会 +1，过期的异步结果直接丢掉。</summary>
+    private int _videoGeneration;
+
+    /// <summary>「窗口创建 → 界面可见 → 视频首帧」的诊断计时（用户反馈卡顿时看日志里的这两行）。</summary>
+    private readonly Stopwatch _sinceCreated = Stopwatch.StartNew();
+
     public OverlayWindow()
     {
         InitializeComponent();
@@ -37,9 +44,12 @@ public partial class OverlayWindow : Window
         };
         Loaded += (_, _) =>
         {
+            Log.Info($"遮罩：窗口创建 → 界面可见（Loaded）{_sinceCreated.Elapsed.TotalMilliseconds:F0} ms");
             ApplyVideoSource();
             ApplyVideoPlacement();
         };
+        ContentRendered += (_, _) =>
+            Log.Info($"遮罩：窗口创建 → 首帧已渲染 {_sinceCreated.Elapsed.TotalMilliseconds:F0} ms");
         Closed += OnClosed;
     }
 
@@ -146,7 +156,39 @@ public partial class OverlayWindow : Window
 
         StopVideo();
 
-        var session = VideoPlaybackService.CreateSession(Dispatcher);
+        _ = StartVideoAsync(viewModel, path, _videoGeneration);
+    }
+
+    /// <summary>
+    /// 起一路播放会话并把画面挂到 <c>BackgroundVideo</c>。
+    /// <para>
+    /// <b>为什么异步</b>：冷启动时建会话会同步触发 libvlc 初始化（加载 106MB 插件，
+    /// 本机实测 7.6~8.9 秒）。改动前这一段直接在 <see cref="ApplyVideoSource"/> 里同步跑，
+    /// 遮罩的文案卡片跟着一起冻住 —— 用户看到的「遮罩出来卡好几秒」就是它。
+    /// 现在先让窗口出来，预热完成后在后台起播，失败照旧退回纯色。
+    /// </para>
+    /// </summary>
+    private async Task StartVideoAsync(OverlayViewModel viewModel, string path, int generation)
+    {
+        VideoPlaybackSession? session;
+        try
+        {
+            session = await VideoPlaybackService.CreateSessionAsync(Dispatcher).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            // 视频只是遮罩的一层背景：任何意外都退回纯色，绝不能让遮罩挂掉
+            Log.Warn("背景：创建视频会话失败 - " + ex);
+            return;
+        }
+
+        // 期间用户已经解锁 / 换了视频 / 窗口已经关了：这次结果没人要
+        if (!ReferenceEquals(_viewModel, viewModel) || generation != _videoGeneration || !IsLoaded)
+        {
+            session?.Dispose();
+            return;
+        }
+
         if (session is null)
         {
             viewModel.ReportVideoFailure(VideoPlaybackService.UnavailableReason ?? "libvlc 不可用");
@@ -166,16 +208,19 @@ public partial class OverlayWindow : Window
             _viewModel?.ReportVideoFailure(reason);
         };
 
-        _ = PlayVideoAsync(session, path);
+        await PlayVideoAsync(session, path).ConfigureAwait(true);
     }
 
     /// <summary>
     /// 遮罩这块屏要申请多大的解码输出（长边像素）。
     /// <para>
-    /// 为什么按屏幕物理尺寸算：vmem 的帧要整块拷进 WPF 位图，尺寸越大每帧的拷贝越贵；
-    /// 太小则整屏放大发虚（本机 5120×2160 的屏用 1600 宽的输出就是 3 倍放大）。
-    /// 折中：取屏幕物理长边，夹在 1280~2560 —— 2560×1440 的 BGRA 帧约 14.7MB，
-    /// 60fps 也就每秒 0.9GB 的内存拷贝，锁屏遮罩的 UI 线程本来没有别的事要做。
+    /// 为什么按屏幕物理尺寸算：vmem 的帧要整块拷进 WPF 位图，尺寸越大每帧的拷贝越贵
+    /// （都是 UI 线程上的 memcpy）；太小则整屏放大发虚。
+    /// </para>
+    /// <para>
+    /// 上限从 2560 降到 1920（见 <see cref="VideoOutputSize.OverlayMaxLongSide"/>）：
+    /// 本机 5120×2160 的屏实测 4K60 源 2560×1440 占单核 102%、每秒拷 844MB；
+    /// 1920×1080 只占 68%、每秒拷 474MB，锁屏背景的观感没区别。
     /// </para>
     /// </summary>
     private int ComputeOverlayVideoLongSide()
@@ -185,9 +230,10 @@ public partial class OverlayWindow : Window
         var height = BackgroundHost.ActualHeight * dpiScale;
 
         if (width <= 0 || height <= 0)
-            return 1920;
+            return VideoOutputSize.OverlayMaxLongSide;
 
-        return (int)Math.Clamp(Math.Max(width, height), 1280, 2560);
+        return (int)Math.Clamp(
+            Math.Max(width, height), VideoOutputSize.OverlayMinLongSide, VideoOutputSize.OverlayMaxLongSide);
     }
 
     /// <summary>起播（异步解析文件头）；成功后把位图挂到 <c>BackgroundVideo</c> 并按 offset 摆好。</summary>
@@ -202,10 +248,15 @@ public partial class OverlayWindow : Window
         // 现在知道真实宽高（以及我们申请的输出尺寸）了：这一刻才能精确摆放画面
         ApplyVideoPlacement();
         Log.Info("背景：开始播放 Wallpaper Engine 视频壁纸 - " + path);
+        Log.Info($"遮罩：窗口创建 → 视频画面就绪 {_sinceCreated.Elapsed.TotalMilliseconds:F0} ms"
+            + $"（源 {session.SourceWidth}×{session.SourceHeight} → 输出 {session.OutputWidth}×{session.OutputHeight}）");
     }
 
     private void StopVideo()
     {
+        // 作废在途的起播（换视频 / 隐藏遮罩 / 关窗：晚到的会话一律丢弃）
+        _videoGeneration++;
+
         var session = _videoSession;
         _videoSession = null;
         _videoPath = null;
