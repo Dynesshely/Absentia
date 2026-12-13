@@ -5,7 +5,7 @@ namespace Absentia.Core;
 /// <para>
 /// 背景：WE 的 preview 图是正方形缩略图，视频本身是宽屏。编辑器要预览的是「真实视频铺在这块
 /// 3413×1440 的画布上是什么样子」，所以先把视频的显示矩形按 <see cref="LockScreenBackground.NormalizeVideoStretch"/>
-/// 的四种语义算出来，再让 preview 图铺满这块矩形（而不是铺满整块画布）。
+/// 的四种语义算出来，再让真实帧铺满这块矩形（而不是铺满整块画布）。
 /// </para>
 /// <para>
 /// 四种填充方式对应的矩形（都居中，可以超出画布 —— 超出的部分由画布的 ClipToBounds 裁掉，

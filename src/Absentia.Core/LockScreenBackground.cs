@@ -128,19 +128,30 @@ public static class LockScreenBackground
     }
 
     /// <summary>
-    /// 视频壁纸的预览图（WPF 的 Image 只能画第一帧，所以拿 WE 自己写的 preview.gif / preview.jpg
-    /// 当编辑器画布缩略图）。视频路径不可用或同级没有预览图时返回 null。
+    /// 视频壁纸的 WE 预览图（preview.gif / preview.jpg）。**只作为抓不到真实帧时的退路**：
+    /// 它是正方形缩略图（本机实测 800×800），看着像视频画面但比例是错的，
+    /// 正常路径应该用 <c>VideoFrameExtractor</c> 抓出来的 <c>frame.jpg</c>。
+    /// 视频路径不可用或同级没有预览图时返回 null。
     /// </summary>
     public static string? ResolveVideoPreviewPath(LockScreenComponent? component)
     {
         var videoPath = ResolveVideoPath(component);
-        if (videoPath is null)
+        return videoPath is null ? null : FindPreviewFile(videoPath);
+    }
+
+    /// <summary>
+    /// 在视频所在目录里按 <see cref="WallpaperEngineVideoScanner.PreviewFileNames"/> 找 WE 的预览图。
+    /// 只做路径探测，不要求视频存在（抓帧失败的退路要用它）。
+    /// </summary>
+    public static string? FindPreviewFile(string? videoPath)
+    {
+        if (string.IsNullOrWhiteSpace(videoPath))
             return null;
 
         string? directory;
         try
         {
-            directory = Path.GetDirectoryName(videoPath);
+            directory = Path.GetDirectoryName(videoPath.Trim());
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -152,9 +163,9 @@ public static class LockScreenBackground
 
         foreach (var name in WallpaperEngineVideoScanner.PreviewFileNames)
         {
-            var candidate = Path.Combine(directory, name);
             try
             {
+                var candidate = Path.Combine(directory, name);
                 if (File.Exists(candidate))
                     return candidate;
             }

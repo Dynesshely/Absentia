@@ -543,7 +543,7 @@ public sealed class ComponentItemViewModel : ObservableObject
     /// <summary>
     /// 视频真实尺寸与比例（「3840×2160 · 16:9」），从 mp4 头里读；
     /// 读不到（webm / mkv / 文件不可读）时说明「尺寸未知」。属性面板在「填充方式」上方显示它，
-    /// 免得用户把 WE 的正方形 preview 缩略图当成视频比例。
+    /// 画布与「画面位置」缩略图按这个比例铺真实帧（抓不到帧时才退回 WE 的正方形 preview 缩略图）。
     /// </summary>
     public string BackgroundVideoSizeText
     {

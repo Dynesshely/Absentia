@@ -85,7 +85,16 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private Brush _canvasBackgroundBrush = Brushes.Transparent;
     private ImageSource? _canvasBackgroundImage;
     private ImageSource? _canvasBackgroundFrame;
-    private ImageSource? _canvasBackgroundVideoPreview;
+
+    // 视频壁纸在画布 / 裁剪缩略图上显示的画面：**从视频里抓的真实帧**（抓不到才退回 WE 缩略图）
+    private ImageSource? _canvasVideoImage;
+    private bool _canvasVideoImageIsFallback;
+    private bool _canvasVideoFrameLoading;
+    private string _canvasVideoFrameStatus = string.Empty;
+    private string? _canvasVideoFrameKey;
+    private int _canvasVideoFrameRequest;
+    private readonly VideoFrameService _videoFrameService;
+
     private string _canvasVideoStretch = LockScreenBackground.DefaultVideoStretch;
     private double _canvasVideoOffsetX = VideoOffset.Default;
     private double _canvasVideoOffsetY = VideoOffset.Default;
@@ -129,6 +138,9 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         SaveCommand = new RelayCommand(Save);
         AlignCommand = new RelayCommand<string>(AlignSelection, _ => HasSelection);
         DistributeCommand = new RelayCommand<string>(DistributeSelection, _ => SelectionCount >= 3);
+
+        // 抓帧是后台活，结果要回到 UI 线程；这里必须拿到「真正在跑消息泵」的那个 Dispatcher
+        _videoFrameService = new VideoFrameService(Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
 
         foreach (var component in source.Components)
             AddItem(new ComponentItemViewModel(LockScreenComponentFactory.Clone(component), _previewScale));
@@ -698,14 +710,43 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 视频壁纸在画布上的缩略图：直接用 WE 自己写的 preview.gif / preview.jpg。
-    /// 真去播视频（MediaPlayer + 抓第一帧）会让编辑器每次拖滑块都开一路解码器，不值当；
-    /// 真实播放效果在锁屏遮罩里（OverlayWindow 的 MediaElement）。
+    /// 视频壁纸在画布 / 「画面位置」缩略图上显示的画面：**从视频里抓出来的真实帧**
+    /// （<c>frame.jpg</c>，见 <see cref="VideoFrameService"/> / Core 的 <see cref="VideoFrameExtractor"/>）。
+    /// <para>
+    /// 为什么不再直接用 WE 的 preview 图：它是**正方形缩略图**，用户看到的永远是方形图被裁来裁去，
+    /// 根本判断不出真实视频的哪一块会露出来。真实帧是 16:9，铺进
+    /// <see cref="CanvasVideoRectWidth"/> × <see cref="CanvasVideoRectHeight"/> 的矩形时比例才对。
+    /// </para>
+    /// <para>
+    /// 抓不到帧（ffmpeg 和 MediaPlayer 都失败）时才退回 WE 的 preview 图，
+    /// 并用 <see cref="CanvasVideoImageIsFallback"/> / <see cref="CanvasVideoFrameStatus"/> 说明情况。
+    /// </para>
     /// </summary>
-    public ImageSource? CanvasBackgroundVideoPreview
+    public ImageSource? CanvasVideoImage
     {
-        get => _canvasBackgroundVideoPreview;
-        private set => SetProperty(ref _canvasBackgroundVideoPreview, value);
+        get => _canvasVideoImage;
+        private set => SetProperty(ref _canvasVideoImage, value);
+    }
+
+    /// <summary>当前画面是不是退路的 WE 缩略图（true = 没抓到真实帧）。</summary>
+    public bool CanvasVideoImageIsFallback
+    {
+        get => _canvasVideoImageIsFallback;
+        private set => SetProperty(ref _canvasVideoImageIsFallback, value);
+    }
+
+    /// <summary>正在后台抓帧（画布与缩略图上显示「正在提取视频帧…」占位）。</summary>
+    public bool CanvasVideoFrameLoading
+    {
+        get => _canvasVideoFrameLoading;
+        private set => SetProperty(ref _canvasVideoFrameLoading, value);
+    }
+
+    /// <summary>抓帧结果的一句话说明（成功用了哪条路径 / 为什么退回缩略图），属性面板直接显示。</summary>
+    public string CanvasVideoFrameStatus
+    {
+        get => _canvasVideoFrameStatus;
+        private set => SetProperty(ref _canvasVideoFrameStatus, value);
     }
 
     /// <summary>
@@ -858,12 +899,15 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         var color = BackgroundVisuals.SolidBrush(active?.BackgroundColor);
         CanvasBackgroundBrush = color;
         CanvasBackgroundImage = null;
-        CanvasBackgroundVideoPreview = null;
         CanvasShowImage = false;
         CanvasShowWallpaper = false;
         CanvasShowVideoPreview = false;
         CanvasShowColor = false;
         CanvasShowTransparent = false;
+
+        // 离开视频模式：把真实帧状态一起清掉，下次切回视频时重新走一次缓存查询（命中缓存很快）
+        if (mode != BackgroundMode.WallpaperEngineVideo)
+            ResetCanvasVideoFrame();
 
         switch (mode)
         {
@@ -893,22 +937,11 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
             case BackgroundMode.WallpaperEngineVideo:
                 // 视频真实宽高（mp4 的 tkhd）：属性面板的白框要靠它算可见比例。
-                // 放在 preview 图之前读 —— 没有 preview.jpg 的视频也要能拖白框（画布没有缩略图可看而已）。
+                // 放在抓帧之前读 —— 没有 preview.jpg 的视频也要能拖白框。
                 UpdateCanvasVideoSize(active);
 
-                var videoPreview = BackgroundVisuals.LoadImage(LockScreenBackground.ResolveVideoPreviewPath(active));
-                if (videoPreview is null)
-                {
-                    // 没有 preview.jpg / preview.gif（或视频路径不可用）：画布上退回纯色，
-                    // 属性面板的「背景」说明会写明「路径不可用」。
-                    CanvasShowColor = true;
-                }
-                else
-                {
-                    CanvasBackgroundVideoPreview = videoPreview;
-                    CanvasShowVideoPreview = true;
-                    RefreshCanvasVideoBounds();
-                }
+                // 真实帧异步抓（ffmpeg → MediaPlayer 兜底 → 退回 WE 缩略图），期间显示占位文字
+                RefreshCanvasVideoFrame(active);
 
                 break;
 
@@ -927,10 +960,9 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     /// <summary>
     /// 重算「视频画面」在画布上占的矩形（宽高都要，居中摆放）。
     /// <para>
-    /// 关键点：WE 的 preview 图是正方形缩略图，直接铺到 3413×1440 的画布上**比例一定是错的**。
-    /// 这里先按视频真实宽高比 + 填充方式算出「真实视频会占的那块矩形」，
-    /// XAML 再把 preview 图 UniformToFill 铺进这块矩形 —— 于是方形缩略图只被当成「画面内容」，
-    /// 看到的裁切 / 留边与真实视频一致。
+    /// 关键点：真实帧是视频的原始比例（16:9），但填充方式会让它**超出画布**（UniformToFill）
+    /// 或**留黑边**（Uniform）。这里先按视频真实宽高比 + 填充方式算出「真实视频会占的那块矩形」，
+    /// XAML 再把真实帧 UniformToFill 铺进这块矩形 —— 于是画布上看到的裁切 / 留边与真实视频一致。
     /// </para>
     /// </summary>
     private void RefreshCanvasVideoBounds()
@@ -991,6 +1023,94 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
         Components.FirstOrDefault(item => item.IsBackground)?.SetVideoPixelSize(_canvasVideoWidth, _canvasVideoHeight);
         RefreshCanvasVideoBounds();
+    }
+
+    // ---------------- 视频真实帧（异步抓帧） ----------------
+
+    /// <summary>
+    /// 按当前背景组件准备画布上的视频画面：同一份视频（路径 + 大小 + 修改时间）只请求一次。
+    /// <para>
+    /// 提醒：本方法只发起请求并维持已有画面；真正抓帧在 <see cref="VideoFrameService"/> 的后台线程里，
+    /// 完成后由回调换掉 <see cref="CanvasVideoImage"/>。拖白框会高频调用
+    /// <see cref="RefreshCanvasBackground"/>，所以绝不能在这里同步抓帧或重复读盘。
+    /// </para>
+    /// </summary>
+    private void RefreshCanvasVideoFrame(LockScreenComponent? active)
+    {
+        var videoPath = LockScreenBackground.ResolveVideoPath(active);
+        if (videoPath is null)
+        {
+            ResetCanvasVideoFrame();
+            CanvasShowColor = true;
+            CanvasVideoFrameStatus = "视频路径不可用（文件不存在或扩展名不受支持），画布用纯色占位。";
+            RefreshCanvasVideoBounds();
+            return;
+        }
+
+        var key = BuildCanvasVideoKey(videoPath);
+        if (!string.Equals(key, _canvasVideoFrameKey, StringComparison.Ordinal))
+        {
+            _canvasVideoFrameKey = key;
+            StartCanvasVideoFrameRequest(videoPath);
+        }
+
+        // 已经有画面（真实帧 / 退路缩略图）就一直挂着；加载中则让占位文字所在的那层可见
+        CanvasShowVideoPreview = true;
+        CanvasShowColor = true;
+        RefreshCanvasVideoBounds();
+    }
+
+    /// <summary>发起一次后台抓帧；只有最后一次请求的结果会被应用（旧视频的帧不会盖住新视频）。</summary>
+    private void StartCanvasVideoFrameRequest(string videoPath)
+    {
+        var request = ++_canvasVideoFrameRequest;
+
+        CanvasVideoImage = null;
+        CanvasVideoImageIsFallback = false;
+        CanvasVideoFrameLoading = true;
+        CanvasVideoFrameStatus = "正在提取视频帧…";
+        CanvasShowVideoPreview = true;
+        CanvasShowColor = true;
+
+        _videoFrameService.Request(videoPath, result =>
+        {
+            if (request != _canvasVideoFrameRequest)
+                return;
+
+            CanvasVideoFrameLoading = false;
+            CanvasVideoImage = result.Image;
+            CanvasVideoImageIsFallback = result.IsFallback;
+            CanvasVideoFrameStatus = result.Status;
+            CanvasShowVideoPreview = result.Image is not null;
+            CanvasShowColor = true;
+            RefreshCanvasVideoBounds();
+            OnPropertyChanged(nameof(CanvasBackgroundVisible));
+        });
+    }
+
+    /// <summary>把真实帧相关状态清空，并让在途请求作废（切到别的背景模式 / 视频不可用时）。</summary>
+    private void ResetCanvasVideoFrame()
+    {
+        _canvasVideoFrameKey = null;
+        _canvasVideoFrameRequest++;
+        CanvasVideoImage = null;
+        CanvasVideoImageIsFallback = false;
+        CanvasVideoFrameLoading = false;
+        CanvasVideoFrameStatus = string.Empty;
+    }
+
+    /// <summary>抓帧请求的去重键：路径 + 大小 + 修改时间（与 Core 的缓存新鲜度键同一套判据）。</summary>
+    private static string BuildCanvasVideoKey(string videoPath)
+    {
+        try
+        {
+            var info = new FileInfo(videoPath);
+            return videoPath + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return videoPath;
+        }
     }
 
     private void AttachCanvasWallpaper()

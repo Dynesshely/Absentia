@@ -211,7 +211,7 @@
                     <!--
                         画布背景层：与真实遮罩一样铺在最底层（在 ItemsControl 之下），
                         保证组件列表的 z-order 与锁屏一致。各层互斥，规则在 VM 里（RefreshCanvasBackground）。
-                        视频壁纸在画布上只显示 WE 的预览图（preview.gif / preview.jpg），
+                        视频壁纸在画布上显示从视频里抓的真实帧（frame.jpg；抓不到才退回 WE 的 preview 图），
                         真播视频留给锁屏遮罩的 MediaElement。
                     -->
                     <Grid x:Name="CanvasBackground"
@@ -230,16 +230,20 @@
                             <Image Source="{Binding CanvasBackgroundFrame}" Stretch="UniformToFill"
                                    Visibility="{Binding CanvasShowWallpaper, Converter={StaticResource BoolToVis}}"/>
                             <!--
-                                视频壁纸预览：**不能**把 WE 的方形 preview 图直接铺到画布上
-                                （preview.gif / preview.jpg 是正方形缩略图，直接 UniformToFill 到
-                                3413×1440 会得到一个方形的裁切结果，看起来就是「比例错了」）。
+                                视频壁纸画面：**用从视频里抓出来的真实帧**（frame.jpg），不是 WE 的方形 preview 图。
+                                preview.jpg 是 800×800 的正方形缩略图，铺到 3413×1440 的画布上比例一定是错的，
+                                用户也就看不出真实视频的哪一块会露出来。
 
                                 这里的做法：用 Canvas 承载一块「按视频真实宽高比（mp4 tkhd）× 填充方式」
                                 算出来的矩形（VideoPlacement，与遮罩窗口同一个公式），用 Canvas.Left/Top
                                 摆到 offset 指定的位置，超出画布的部分由 Canvas 的 ClipToBounds 裁掉；
-                                preview 图只作为「画面内容」在这块正确比例的矩形里 UniformToFill 铺满。
+                                真实帧作为「画面内容」在这块正确比例的矩形里 UniformToFill 铺满。
                                 于是 UniformToFill（含连续 offset）/ Uniform / Fill / None 与真实视频
                                 在锁屏上的表现一致，读不到视频尺寸时退回按画布比例铺满。
+
+                                帧还在后台抓（ffmpeg ~几百 ms）时，这块区域显示「正在提取视频帧…」；
+                                抓不到时 CanvasVideoImage 会退回 WE 的 preview 图（CanvasVideoImageIsFallback），
+                                并在属性面板里说明原因。
                             -->
                             <Canvas ClipToBounds="True"
                                     Visibility="{Binding CanvasShowVideoPreview, Converter={StaticResource BoolToVis}}">
@@ -248,8 +252,14 @@
                                       Canvas.Left="{Binding CanvasVideoRectX}"
                                       Canvas.Top="{Binding CanvasVideoRectY}"
                                       ClipToBounds="True">
-                                    <Image Source="{Binding CanvasBackgroundVideoPreview}" Stretch="UniformToFill"
+                                    <Image Source="{Binding CanvasVideoImage}" Stretch="UniformToFill"
                                            RenderOptions.BitmapScalingMode="HighQuality"/>
+                                    <!-- 抓帧是异步的：先给用户一句「在干活」，别让他以为背景没生效 -->
+                                    <TextBlock Text="正在提取视频帧…"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               Foreground="{StaticResource Muted}"
+                                               FontSize="{StaticResource FontSizeSmall}"
+                                               Visibility="{Binding CanvasVideoFrameLoading, Converter={StaticResource BoolToVis}}"/>
                                 </Grid>
                             </Canvas>
                         </Grid>
@@ -571,13 +581,16 @@
                                                    Text="{Binding SelectedItem.BackgroundSummary}"/>
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0"
                                                    Text="{Binding SelectedItem.BackgroundVideoSizeText}"/>
+                                        <!-- 真实帧抓取状态：成功用了哪条路径 / 为什么退回 WE 缩略图 -->
+                                        <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                   Text="{Binding CanvasVideoFrameStatus}"/>
 
                                         <TextBlock Text="填充方式" Style="{StaticResource PropertyLabel}" Margin="0,10,0,0"/>
                                         <ComboBox ItemsSource="{Binding SelectedItem.VideoStretchOptions}"
                                                   ItemTemplate="{StaticResource LabelItemTemplate}"
                                                   SelectedItem="{Binding SelectedItem.SelectedVideoStretch, Mode=TwoWay}"/>
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                                   Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布上的预览按视频真实宽高比展示同一套规则（WE 的 preview 图是正方形缩略图，只当作画面内容铺进正确比例的矩形里）。"/>
+                                                   Text="铺满并裁切 = 等比放大到铺满，多出的部分裁掉（默认，与旧版本一致）；完整显示 = 等比缩放到能完整显示，左右或上下留黑边；拉伸铺满 = 填满整块画布但不保持比例；原始尺寸 = 按视频原分辨率居中。编辑器画布与下面的位置缩略图都用从视频里抓的真实帧（优先 ffmpeg，其次 MediaPlayer），按视频真实宽高比展示同一套规则。"/>
 
                                         <!--
                                             画面位置：缩略图 + 可拖动白框。
@@ -605,15 +618,27 @@
                                               MouseLeftButtonUp="VideoCropThumb_MouseLeftButtonUp"
                                               LostMouseCapture="VideoCropThumb_LostMouseCapture">
                                             <!--
-                                                完整视频画面。用 Uniform（不是 UniformToFill）：
-                                                缩略图高度一般就等于视频比例，两者结果一样；而竖屏视频的缩略图被夹到
-                                                96~240 时，Uniform 会把整幅画面缩进盒子里（两侧留边），
+                                                完整视频画面 = **从视频里抓的真实帧**（frame.jpg），不是 WE 的方形缩略图。
+                                                这样白框盖住的就是真实画面的对应区域，用户能直观判断选中的位置对不对。
+                                                用 Uniform（不是 UniformToFill）：缩略图高度一般就等于视频比例，两者结果一样；
+                                                而竖屏视频的缩略图被夹到 96~240 时，Uniform 会把整幅画面缩进盒子里（两侧留边），
                                                 与 Core 的 VideoCropGeometry 的 contain 假定一致，白框才不会对不上画面。
+                                                抓不到帧时绑定值会退回 WE 的 preview 图（见 CanvasVideoFrameStatus）。
                                             -->
-                                            <Image Source="{Binding CanvasBackgroundVideoPreview}"
+                                            <Image Source="{Binding CanvasVideoImage}"
                                                    Stretch="Uniform"
                                                    RenderOptions.BitmapScalingMode="HighQuality"
                                                    IsHitTestVisible="False"/>
+
+                                            <!-- 帧还在后台抓：缩略图上给一句占位，别让白框对着空盒子拖 -->
+                                            <TextBlock Text="正在提取视频帧…"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource Muted}"
+                                                       FontSize="{StaticResource FontSizeSmall}"
+                                                       TextAlignment="Center" TextWrapping="Wrap"
+                                                       Margin="8"
+                                                       IsHitTestVisible="False"
+                                                       Visibility="{Binding CanvasVideoFrameLoading, Converter={StaticResource BoolToVis}}"/>
 
                                             <Canvas>
                                                 <!-- 白框外面压暗，白框里面保持原样 -->
