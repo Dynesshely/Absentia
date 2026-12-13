@@ -10,6 +10,12 @@
 // 背景组件新增 transparent 模式（2026-12-13）：不画背景，窗口改成 per-pixel alpha 的
 // 分层窗口（WS_EX_LAYERED + UpdateLayeredWindow），让下面的 LogonUI 原样透上来 ——
 // 包括 Wallpaper Engine 自己画的动态锁屏壁纸。实现见「透明模式：per-pixel alpha 分层窗口」一节。
+// MSVC 14.44（v143）的 ammintrin.h 把 __rmpadjust 声明成 4 个参数（实际是 5 个），
+// 于是任何 include <string> 的 TU 在解析这个**系统头**时都会收到 C4392。实测 HEAD 版本
+// 用同一套工具链也会报（与被改动的代码无关），而这个模块从不调用 __rmpadjust，
+// 所以在这里局部抑制，保持"编译 0 warning"。用 14.52 及以上工具链时这条自然不会触发。
+#pragma warning(disable : 4392)
+
 #define NOMINMAX
 #include <windows.h>
 // GDI+ 只用来画 Hint 卡片的抗锯齿圆角（Gdiplus::GraphicsPath + SmoothingModeAntiAlias）。
@@ -364,6 +370,63 @@ static std::string Utf8Of(const std::wstring& text)
     return out;
 }
 
+// 崩溃兜底：把异常码 / 地址 / 调用栈（模块+偏移）写进 overlay.log，然后直接结束。
+// 为什么必须有：overlay 跑在 Winlogon 安全桌面上，进程被 WER 接走就会在锁屏上弹一个
+// "程序已停止工作"的对话框 —— 那比没有锁屏更糟。日志里有地址就能定位是哪个模块。
+static void LogCrashStack(const char* tag, EXCEPTION_POINTERS* info);
+
+static LONG WINAPI OverlayUnhandledException(EXCEPTION_POINTERS* info)
+{
+    const EXCEPTION_RECORD* rec = info != nullptr ? info->ExceptionRecord : nullptr;
+    LogCrashStack("unhandled", info);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// 崩溃日志：先记首轮（vectored，跑在 SEH 之前）异常，再兜未处理异常。
+// 为什么两个都要：有的异常会被上层 SEH 吞掉，SetUnhandledExceptionFilter 就永远等不到；
+// 而 vectored 回调能拿到真正的出错地址和调用栈（模块+偏移），是现场定位的唯一线索。
+// 只记第一条，避免被可恢复异常刷屏。
+static volatile LONG g_crashLogged = 0;
+
+static void LogCrashStack(const char* tag, EXCEPTION_POINTERS* info)
+{
+    const EXCEPTION_RECORD* rec = info != nullptr ? info->ExceptionRecord : nullptr;
+    Log("crash[%s]: code=0x%08lX addr=%p tid=%lu",
+        tag,
+        rec != nullptr ? (unsigned long)rec->ExceptionCode : 0ul,
+        rec != nullptr ? rec->ExceptionAddress : nullptr,
+        (unsigned long)GetCurrentThreadId());
+
+    void* frames[32] = {};
+    const USHORT count = RtlCaptureStackBackTrace(1, 32, frames, nullptr);
+    for (USHORT i = 0; i < count; ++i)
+    {
+        HMODULE mod = nullptr;
+        wchar_t path[MAX_PATH] = {};
+        const DWORD_PTR addr = (DWORD_PTR)frames[i];
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                (LPCWSTR)frames[i], &mod) && mod != nullptr)
+        {
+            GetModuleFileNameW(mod, path, MAX_PATH);
+        }
+        Log("crash[%s]:   #%02u %p %s+0x%llX", tag, (unsigned)i, frames[i],
+            Utf8Of(std::wstring(path)).c_str(),
+            (unsigned long long)(addr - (DWORD_PTR)mod));
+    }
+}
+
+static LONG CALLBACK OverlayVectoredHandler(EXCEPTION_POINTERS* info)
+{
+    if (info != nullptr && info->ExceptionRecord != nullptr &&
+        info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        InterlockedCompareExchange(&g_crashLogged, 1, 0) == 0)
+    {
+        LogCrashStack("first-chance", info);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void Log(const char* fmt, ...)
 {
     // UCRT 的 ".UTF8" locale 让 %ls 按 UTF-8 转窄字符；取不到就维持默认（老调用点退化为截断）。
@@ -584,6 +647,14 @@ struct LayoutComponent
     std::wstring backgroundImagePath;
     double backgroundOpacity = 1.0;
     double backgroundBlur = 0.0;            // 只有 WPF 实现了模糊；C++ 侧保留字段不使用
+
+    // ---- 视频壁纸专用（backgroundMode == wallpaperEngineVideo）----
+    // 字段与命名逐字对齐 C# 的 LockScreenComponent.Background*（JSON 都是小驼峰），
+    // 语义见 src/Absentia.Core/VideoPlacement.cs 与 LockScreenBackground.NormalizeVideoStretch。
+    std::wstring backgroundWeVideoPath;     // settings.json 的 backgroundWeVideoPath（空 = 退回纯色）
+    int backgroundVideoStretch = 3;         // 0=None 1=Fill 2=Uniform 3=UniformToFill（= WPF Stretch 枚举序）
+    double backgroundVideoOffsetX = 0.5;    // 0~1，只在 UniformToFill 下有意义（默认 0.5 = 居中）
+    double backgroundVideoOffsetY = 0.5;
 };
 
 struct LockLayout
@@ -709,6 +780,10 @@ static const int BGK_WallpaperEngine = 3;
 // 透明：一个像素都不画，窗口整体改成 per-pixel alpha 分层，让下层（LogonUI + Wallpaper
 // Engine 动态锁屏壁纸）原样透上来。见「透明模式：per-pixel alpha 分层窗口」。
 static const int BGK_Transparent = 4;
+// 视频壁纸：overlay 自己用 libvlc 解码 settings.json 里的 backgroundWeVideoPath（vmem 回调
+// 拿解码帧），按 VideoPlacement 语义铺到窗口。与 wallpaperEngine 的区别是「帧从哪来」：
+// 那条路是别人送帧（共享内存），这条是我们自己解码本地文件。见「视频壁纸：libvlc + vmem」。
+static const int BGK_WallpaperEngineVideo = 5;
 
 static bool ParseHexColor(const std::string& text, COLORREF& out)
 {
@@ -982,6 +1057,8 @@ static int ParseBackgroundMode(const std::string& text)
     }
     if (mode == "color" || mode == "colour" || mode == "solid") return BGK_Color;
     if (mode == "image" || mode == "picture" || mode == "file") return BGK_Image;
+    // 注意顺序：完全没有歧义，两条都是整串相等比较；video 与 wallpaperEngine 是两种模式。
+    if (mode == "wallpaperenginevideo" || mode == "wevideo" || mode == "video") return BGK_WallpaperEngineVideo;
     if (mode == "wallpaperengine" || mode == "wallpaper" || mode == "we") return BGK_WallpaperEngine;
     if (mode == "transparent" || mode == "transparency" || mode == "alpha") return BGK_Transparent;
     return BGK_None;
@@ -998,6 +1075,139 @@ static int ParseAlign(const std::string& text)
     if (align == "center") return 1;
     if (align == "right") return 2;
     return 0;
+}
+
+// 视频壁纸的填充方式，取值与 WPF 的 System.Windows.Media.Stretch 枚举一一对应
+// （None=0 / Fill=1 / Uniform=2 / UniformToFill=3）。宽松解析规则照抄
+// LockScreenBackground.NormalizeVideoStretch：大小写 / 下划线 / 连字符 / 空格不敏感，
+// 数字 0~3 也认，认不出的一律回默认 UniformToFill —— 手写坏一个值不该让整份配置回到默认。
+// 严格整串整数解析（= C# 的 int.TryParse）：去首尾空白后必须整串都是整数，
+// "3.0" / "3x" 一律不认。手写 settings.json 时这一点很重要 —— 宽松到把 "1.5"
+// 读成 1（Fill）会让用户看到完全不同的填充方式。
+static bool TryParseIntExact(const std::string& text, int& out)
+{
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        return false;
+    const size_t last = text.find_last_not_of(" \t\r\n");
+    const std::string trimmed = text.substr(first, last - first + 1);
+
+    char* end = nullptr;
+    const long value = strtol(trimmed.c_str(), &end, 10);
+    if (end == nullptr || *end != '\0' || end == trimmed.c_str())
+        return false;
+    if (value < -2147483647L || value > 2147483647L)
+        return false;
+    out = (int)value;
+    return true;
+}
+
+static const int VID_STRETCH_NONE = 0;
+static const int VID_STRETCH_FILL = 1;
+static const int VID_STRETCH_UNIFORM = 2;
+static const int VID_STRETCH_UNIFORM_TO_FILL = 3;
+
+static int ParseVideoStretch(const std::string& text)
+{
+    std::string key;
+    for (char ch : text)
+    {
+        if (ch == '_' || ch == '-' || ch == ' ' || ch == '\t')
+            continue;
+        key.push_back((char)tolower((unsigned char)ch));
+    }
+    if (key.empty())
+        return VID_STRETCH_UNIFORM_TO_FILL;
+
+    // 数字（枚举值）也认；"−1" 之类越界值按默认（必须在剥分隔符之前判断）
+    {
+        int number = 0;
+        if (TryParseIntExact(text, number))
+            return (number >= 0 && number <= 3) ? number : VID_STRETCH_UNIFORM_TO_FILL;
+    }
+
+    if (key == "uniformtofill") return VID_STRETCH_UNIFORM_TO_FILL;
+    if (key == "uniform") return VID_STRETCH_UNIFORM;
+    if (key == "fill") return VID_STRETCH_FILL;
+    if (key == "none") return VID_STRETCH_NONE;
+    return VID_STRETCH_UNIFORM_TO_FILL;
+}
+
+// 「画面位置」三档兼容字段 → 连续 offset，与 VideoOffset.FromAlignX / FromAlignY 等值：
+// Left/Top = 0、Center = 0.5、Right/Bottom = 1（别名 / 大小写 / 数字 0~2 都认，未知值按 Center）。
+static int ParseVideoAlignCode(const std::string& text, bool horizontal)
+{
+    std::string key;
+    for (char ch : text)
+    {
+        if (ch == '_' || ch == '-' || ch == ' ' || ch == '\t')
+            continue;
+        key.push_back((char)tolower((unsigned char)ch));
+    }
+    if (key.empty())
+        return 1;
+
+    {
+        int number = 0;
+        if (TryParseIntExact(text, number))
+            return (number >= 0 && number <= 2) ? number : 1;
+    }
+
+    if (horizontal)
+    {
+        if (key == "left" || key == "l" || key == "start" || key == "begin" || key == "beginning") return 0;
+        if (key == "right" || key == "r" || key == "end") return 2;
+        return 1;
+    }
+    if (key == "top" || key == "t" || key == "upper" || key == "up" || key == "start" || key == "begin") return 0;
+    if (key == "bottom" || key == "b" || key == "lower" || key == "down" || key == "end") return 2;
+    return 1;
+}
+
+// 连续 offset：数字 / 数字字符串都认，NaN / 越界按 C# 的 VideoOffset.Clamp 收敛到 0~1。
+// 字段完全缺失时才回落到兼容字段 align（C# 是「offset ?? FromAlign(align)」；
+// 显式写了 null 时 C# 的 VideoOffsetJsonConverter 给的是默认 0.5，这里保持一致）。
+static double ParseVideoOffset(const nlohmann::json& j, const char* key, const char* alignKey, bool horizontal)
+{
+    auto it = j.find(key);
+    if (it != j.end())
+    {
+        double value = 0.5;
+        bool parsed = false;
+        if (it->is_number())
+        {
+            value = it->get<double>();
+            parsed = true;
+        }
+        else if (it->is_string())
+        {
+            // 与 VideoOffsetJsonConverter 一致：字符串也按数字解析（"0.35" 认，"abc" 退回默认）。
+            // double.TryParse 要求整串都是数字，所以 "0.35x" 也不认。
+            const std::string text = it->get<std::string>();
+            const size_t first = text.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos)
+            {
+                const size_t last = text.find_last_not_of(" \t\r\n");
+                const std::string trimmed = text.substr(first, last - first + 1);
+                char* end = nullptr;
+                const double v = strtod(trimmed.c_str(), &end);
+                if (end != nullptr && *end == '\0' && end != trimmed.c_str())
+                {
+                    value = v;
+                    parsed = true;
+                }
+            }
+        }
+        if (!parsed)
+            return 0.5;                       // null / true / 对象 / 数组
+        if (!(value >= 0.0))                  // NaN
+            return 0.5;
+        if (value > 1.0)
+            value = 1.0;
+        return value;
+    }
+
+    return (double)ParseVideoAlignCode(JStr(j, alignKey), horizontal) * 0.5;
 }
 
 static LockLayout DefaultLayout();
@@ -1103,6 +1313,14 @@ static bool ParseLayout(const std::string& text, LockLayout& out, std::wstring& 
             if (c.backgroundOpacity > 1.0)
                 c.backgroundOpacity = 1.0;
             c.backgroundBlur = JNum(jc, "backgroundBlur", 0.0);
+
+            // 视频壁纸（C# 侧同一批字段：LockScreenComponent.BackgroundWeVideoPath 等）。
+            // 这里**无条件**解析，不按 backgroundMode 过滤：模式先写成 color 再改成 video 时，
+            // 路径还在，切回来就能直接播（也方便 --render-frame 只改一个字段做验证）。
+            c.backgroundWeVideoPath = Utf8ToWide(JStr(jc, "backgroundWeVideoPath"));
+            c.backgroundVideoStretch = ParseVideoStretch(JStr(jc, "backgroundVideoStretch"));
+            c.backgroundVideoOffsetX = ParseVideoOffset(jc, "backgroundVideoOffsetX", "backgroundVideoAlignX", true);
+            c.backgroundVideoOffsetY = ParseVideoOffset(jc, "backgroundVideoOffsetY", "backgroundVideoAlignY", false);
 
             layout.components.push_back(c);
         }
@@ -1316,6 +1534,10 @@ static void LoadLayout()
                         Log("layout:       background mode=%d opacity=%.2f blur=%.2f（blur 仅 WPF） image=%s",
                             c.backgroundMode, c.backgroundOpacity, c.backgroundBlur,
                             Utf8Of(c.backgroundImagePath).c_str());
+                        Log("layout:       background video=%s stretch=%d（0=None 1=Fill 2=Uniform 3=UniformToFill）"
+                            " offset=%.3f,%.3f",
+                            Utf8Of(c.backgroundWeVideoPath).c_str(), c.backgroundVideoStretch,
+                            c.backgroundVideoOffsetX, c.backgroundVideoOffsetY);
                     }
                 }
                 return;
@@ -1375,6 +1597,20 @@ static bool MaybeReloadLayout()
     ClearFontCache();
     LoadLayout();
     return true;
+}
+
+// 进程退出统一走这里，而不是从 wWinMain 返回。
+//
+// 为什么：退出期（DLL_PROCESS_DETACH / CRT 析构 / libvlc 线程回收）是**我们控制不了**的一段，
+// 一旦里面有任何异常，进程会被 WER 接走 —— 在 Winlogon 安全桌面上就是一个"程序已停止工作"
+// 的弹窗，比没有锁屏更糟，而且退出码会变成不可预测的 0xC0000005（现场排查时极难定位）。
+// TerminateProcess 不跑 DLL 卸载与 CRT 析构，退出码完全由我们给，也不会弹 WER。
+// 该做的收尾（RestoreLogonUI / 摘钩子 / 停播）在调用它之前都已经显式做完。
+static void ExitOverlayNow(int code)
+{
+    Log("exit: 立即结束进程 code=%d（跳过退出期 DLL 卸载与 CRT 析构）", code);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    ExitProcess((UINT)code);   // TerminateProcess 正常不返回，留个兜底
 }
 
 // ---- 时钟节拍 ------------------------------------------------------------
@@ -2496,6 +2732,1157 @@ static const LayoutComponent* FindBackgroundComponent(const LockLayout& layout)
     return nullptr;
 }
 
+// ============================================================================
+// 视频壁纸：libvlc + vmem（overlay 自己解码本地视频，按 VideoPlacement 铺到窗口）
+// ============================================================================
+//
+// 与上面 wallpaperEngine 帧通道的区别只在「帧从哪来」：那条路是 Absentia 把帧送进共享内存，
+// 这条是 overlay 自己用 libvlc 解码 settings.json 的 backgroundWeVideoPath。
+//
+// 为什么是 vmem 而不是让 libvlc 自己建窗口 / 用 D3D：
+//   1. overlay 本来就是一块 GDI 双缓冲画布；vmem 的锁回调直接返回我们 DIB 的像素指针，
+//      libvlc 解码后写进去，**一次拷贝都不用**，绘制时直接 StretchBlt 这块 DIB；
+//   2. 不需要第二个窗口、不需要 D3D 设备，离屏 --render-frame / --probe-video 也能验证；
+//   3. 与 WPF 侧（src/Absentia.App/Services/VideoPlaybackService.cs）同一套思路与同样的日志口径。
+//
+// 线程模型（重要，改动前先读）：
+//   * libvlc 的视频输出线程调 lock / unlock / display。这三个回调里**只做三件事**：
+//     认领一块空闲缓冲、标记"这一帧完整了"、递增帧序号。不 PostMessage、不等主线程、
+//     不碰 GDI 之外的任何东西 —— 回调被拖住的代价是解码线程停转（画面卡死）。
+//   * 主线程（WM_PAINT）只读"最新且完整"的那块缓冲，StretchBlt 到双缓冲 DC；
+//     拿不到就跳过这一帧（丢帧好过卡住解码线程）。
+//   * 三块缓冲 + 一个临界区保证双方永远不碰同一块内存。状态机：
+//     FREE →（lock）→ WRITING →（display）→ READY →（主线程取走）→ READING →（画完）→ FREE
+//
+// 刷新策略：主循环每 tick 只比较一次帧序号，变了才判 pendingPaint；没有新帧绝不重画
+// （锁屏上整屏 StretchBlt 到 5K 屏是十几毫秒的事，不能拿它当 60Hz 的心跳）。
+
+// ---- libvlc 动态载入 -------------------------------------------------------
+// 仓库里不带 libvlc 头文件，也不链接 libvlc.lib（避免编译期依赖、版本绑定、
+// 以及"用户机器上没装 libvlc 就起不来"）：这里只声明真正用到的那几个原型，
+// 运行时 GetProcAddress 取地址。缺库 / 缺符号 = 优雅退回纯色 + 一条日志，绝不崩。
+
+typedef void* VlcInstance;   // libvlc_instance_t*
+typedef void* VlcMedia;      // libvlc_media_t*
+typedef void* VlcPlayer;     // libvlc_media_player_t*
+
+typedef void* (__cdecl* VlcVideoLockFn)(void* opaque, void** planes);
+typedef void (__cdecl* VlcVideoUnlockFn)(void* opaque, void* picture, void* const* planes);
+typedef void (__cdecl* VlcVideoDisplayFn)(void* opaque, void* picture);
+typedef unsigned (__cdecl* VlcVideoFormatFn)(void** opaque, char* chroma,
+    unsigned* width, unsigned* height, unsigned* pitches, unsigned* lines);
+typedef void (__cdecl* VlcVideoCleanupFn)(void* opaque);
+
+struct VideoApi
+{
+    HMODULE module = nullptr;
+    bool tried = false;
+    bool ok = false;
+    VlcInstance instance = nullptr;
+    std::wstring loadedFrom;
+
+
+    VlcInstance (__cdecl* newInstance)(int argc, const char* const* argv) = nullptr;
+    void (__cdecl* releaseInstance)(VlcInstance) = nullptr;
+    VlcMedia (__cdecl* mediaNewPath)(VlcInstance, const char* path) = nullptr;
+    void (__cdecl* mediaRelease)(VlcMedia) = nullptr;
+    void (__cdecl* mediaAddOption)(VlcMedia, const char* option) = nullptr;
+    VlcPlayer (__cdecl* playerNewFromMedia)(VlcMedia) = nullptr;
+    void (__cdecl* playerRelease)(VlcPlayer) = nullptr;
+    int (__cdecl* playerPlay)(VlcPlayer) = nullptr;
+    void (__cdecl* playerStop)(VlcPlayer) = nullptr;
+    int (__cdecl* playerSetPause)(VlcPlayer, int doPause) = nullptr;
+    void (__cdecl* videoSetCallbacks)(VlcPlayer, VlcVideoLockFn, VlcVideoUnlockFn,
+        VlcVideoDisplayFn, void* opaque) = nullptr;
+    void (__cdecl* videoSetFormat)(VlcPlayer, const char* chroma,
+        unsigned width, unsigned height, unsigned pitch) = nullptr;
+    int (__cdecl* videoSetFormatCallbacks)(VlcPlayer, VlcVideoFormatFn, VlcVideoCleanupFn) = nullptr;
+};
+
+static VideoApi g_video;
+
+// Overlay.exe 所在目录。安装布局里 Overlay.exe 在 <安装根>\cp\ 子目录，
+// libvlc 在 <安装根>\libvlc\win-x64\（安装器带进来的那份，不需要额外引入新库）。
+static std::wstring ExeDirectory()
+{
+    wchar_t buf[MAX_PATH * 2] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
+    if (n == 0 || n >= sizeof(buf) / sizeof(buf[0]))
+        return std::wstring();
+    const std::wstring path(buf, n);
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+
+// ---- 帧缓冲状态机 ----------------------------------------------------------
+
+static const int VID_BUFFER_COUNT = 3;
+enum
+{
+    VID_FREE = 0,     // 谁都不在用
+    VID_WRITING = 1,  // 已交给 libvlc，正在写
+    VID_READY = 2,    // 写完了，可以被主线程取走
+    VID_READING = 3,  // 主线程正在 StretchBlt，谁都不许动
+};
+
+struct VideoBuffer
+{
+    HBITMAP bmp = nullptr;
+    HDC dc = nullptr;
+    void* bits = nullptr;
+    int state = VID_FREE;
+};
+
+static VideoBuffer g_vidBuf[VID_BUFFER_COUNT];
+static CRITICAL_SECTION g_vidGate;
+static bool g_vidGateReady = false;
+
+// 解码输出尺寸是**固定**的 16:9 / 长边 1920（= WPF 侧 VideoOutputSize.OverlayMaxLongSide 那一档）。
+//
+// 为什么固定、不做"按视频比例申请"：
+//   1. libvlc 的 vmem 只能通过 libvlc_video_set_format 建立 chroma/pitch；而这个函数的尺寸
+//      与 format 回调返回的尺寸一旦不一致，实测画面会被按两套行距打散成乱码。
+//      所以要动尺寸就必须重启播放器，代价与复杂度都不值得。
+//   2. 固定比例**不会**让画面变形：vmem 会把画面拉伸填满缓冲，而贴图时我们又按视频真实比例
+//      装进正确的目标矩形（见 DrawVideoFrame），两次各向异性缩放正好抵消 ——
+//      最终几何等价于"把源画面等比/拉伸铺到目标矩形"。
+static const int VID_BUFFER_W = 1920;
+static const int VID_BUFFER_H = 1080;
+
+static int g_vidBufferW = 0;            // 当前缓冲尺寸（= vmem 输出尺寸）
+static int g_vidBufferH = 0;
+// 视频真实尺寸：只认 format 回调**第一次**报上来的值。libvlc 会在一次播放里多次调这个回调，
+// 后几次报的是它自己算出来的"显示尺寸"（实测 800x400 的视频会变成 800x418，高度多 18px），
+// 拿它当比例会让摆放和画面都纵向拉伸。
+static int g_vidSourceW = 0;
+static int g_vidSourceH = 0;
+static int g_vidCurrent = -1;           // 最新一块 READY（主线程要画的就是它）
+static int g_vidWriting = -1;           // lock 交出去、还没 display 的那块
+
+static volatile LONG g_vidStopping = 0;      // Stop 期间回调直接放行，不碰缓冲
+static volatile LONG g_vidFrameSeq = 0;      // 每 display 一帧 +1：主循环据此判断"有新帧"
+static volatile LONG g_vidFrames = 0;        // 累计帧数（日志 / 探针用）
+static volatile LONG g_vidPaintedSeq = 0;    // 已经因为哪一帧重绘过
+
+static VlcPlayer g_vidPlayer = nullptr;
+static std::wstring g_vidPath;               // 当前在播的视频（已解析成绝对路径）
+static ULONGLONG g_vidStartedAt = 0;
+static ULONGLONG g_vidLastFrameAt = 0;
+static bool g_vidFresh = false;              // 最近 1s 内有新帧（决定 16ms 还是秒节拍重绘）
+static ULONGLONG g_vidNextStartAt = 0;       // 起播失败后的退避
+static int g_vidStartFailures = 0;
+static ULONGLONG g_vidNextWatchdogAt = 0;
+static bool g_vidLibLoadLogged = false;
+static std::wstring g_vidDiagKey;            // 绘制诊断去重（同一状态只记一条）
+static const char* g_vidFallbackReason = nullptr;
+static ULONGLONG g_vidSolidSince = 0;
+static ULONGLONG g_vidRetryPaintAt = 0;      // 退回纯色后，到点强制再试一次
+static ULONGLONG g_vidRetryDelay = 250;
+static ULONGLONG g_vidDrawFailLoggedAt = 0;
+static ULONGLONG g_vidFailLoggedAt = 0;
+
+// 起播失败会被重试循环反复撞到（2s→12s 退避）：日志按 10 秒限流，
+// 否则一个坏文件能把 overlay.log 写成几万行（历史上 weframe 就吃过这个亏）。
+static bool VidShouldLogFailure()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_vidFailLoggedAt < 10000)
+        return false;
+    g_vidFailLoggedAt = now;
+    return true;
+}
+
+static bool VidGateEnsure()
+{
+    if (g_vidGateReady)
+        return true;
+    InitializeCriticalSection(&g_vidGate);
+    g_vidGateReady = true;
+    return true;
+}
+
+static void VidReleaseBuffersUnlocked()
+{
+    for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+    {
+        // 顺序必须是「先删 DC 再删位图」：位图还选在 DC 里时 DeleteObject 会静默失败
+        // （wallpaperEngine 那两块表面也是这个顺序）。
+        if (g_vidBuf[i].dc)
+        {
+            DeleteDC(g_vidBuf[i].dc);
+            g_vidBuf[i].dc = nullptr;
+        }
+        if (g_vidBuf[i].bmp)
+        {
+            DeleteObject(g_vidBuf[i].bmp);
+            g_vidBuf[i].bmp = nullptr;
+        }
+        g_vidBuf[i].bits = nullptr;
+        g_vidBuf[i].state = VID_FREE;
+    }
+    g_vidBufferW = 0;
+    g_vidBufferH = 0;
+    g_vidCurrent = -1;
+    g_vidWriting = -1;
+}
+
+// 建 / 重建解码输出缓冲。只在 format 回调（尺寸变了）和起播兜底时调用。
+// 主线程可能正在从旧缓冲 StretchBlt：等它放手（≤500ms）再删，绝不删一块正在被读的 DIB。
+static bool VidEnsureBuffers(int width, int height)
+{
+    if (!VidGateEnsure())
+        return false;
+    if (width < 2) width = 2;
+    if (height < 2) height = 2;
+
+    if (g_vidBufferW == width && g_vidBufferH == height && g_vidBuf[0].bmp != nullptr)
+        return true;
+
+    for (int tries = 0; tries < 50; ++tries)
+    {
+        bool busy = false;
+        EnterCriticalSection(&g_vidGate);
+        for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+        {
+            if (g_vidBuf[i].state == VID_READING || g_vidBuf[i].state == VID_WRITING)
+                busy = true;
+        }
+        LeaveCriticalSection(&g_vidGate);
+        if (!busy)
+            break;
+        Sleep(10);
+    }
+
+    VideoBuffer fresh[VID_BUFFER_COUNT];
+    bool ok = true;
+    HDC screen = GetDC(nullptr);
+    for (int i = 0; i < VID_BUFFER_COUNT && ok; ++i)
+    {
+        fresh[i].dc = CreateCompatibleDC(screen);
+        if (!fresh[i].dc)
+        {
+            ok = false;
+            break;
+        }
+        fresh[i].bmp = CreateTopDownDib(fresh[i].dc, width, height, &fresh[i].bits);
+        if (!fresh[i].bmp || !fresh[i].bits)
+        {
+            ok = false;
+            break;
+        }
+        SelectObject(fresh[i].dc, fresh[i].bmp);
+        fresh[i].state = VID_FREE;
+    }
+    ReleaseDC(nullptr, screen);
+
+    if (!ok)
+    {
+        for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+        {
+            if (fresh[i].dc) DeleteDC(fresh[i].dc);
+            if (fresh[i].bmp) DeleteObject(fresh[i].bmp);
+        }
+        Log("video: 建 %dx%d 解码缓冲失败 err=%lu → 背景退回纯色", width, height,
+            (unsigned long)GetLastError());
+        return false;
+    }
+
+    EnterCriticalSection(&g_vidGate);
+    VidReleaseBuffersUnlocked();
+    for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+        g_vidBuf[i] = fresh[i];
+    g_vidBufferW = width;
+    g_vidBufferH = height;
+    LeaveCriticalSection(&g_vidGate);
+    return true;
+}
+
+// 停播时**不销毁**解码缓冲：所有缓冲尺寸固定，留着下次起播直接复用（省掉重建 3 块 DIB 的
+// 抖动）；更重要的是，libvlc 偶尔会在 player_release 之后再写一次已交出去的指针，
+// 销毁 DIB 就等于把悬空指针递给它 —— 进程退出时由系统统一回收，比手工删安全。
+static void VidResetBufferStates()
+{
+    if (!g_vidGateReady)
+        return;
+    EnterCriticalSection(&g_vidGate);
+    for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+        g_vidBuf[i].state = VID_FREE;
+    g_vidCurrent = -1;
+    g_vidWriting = -1;
+    LeaveCriticalSection(&g_vidGate);
+}
+
+// 只在进程退出时调用（正常路径不需要）。留在这里是为了让 --probe-video 这类
+// 反复起停的自检也不留 GDI 句柄。
+static void VidReleaseBuffers()
+{
+    if (!g_vidGateReady)
+        return;
+    EnterCriticalSection(&g_vidGate);
+    VidReleaseBuffersUnlocked();
+    LeaveCriticalSection(&g_vidGate);
+}
+
+// ---- vmem 回调（libvlc 的视频输出线程）-------------------------------------
+
+static void* __cdecl VidLockCb(void* opaque, void** planes)
+{
+    (void)opaque;
+    const bool stopping = InterlockedCompareExchange(&g_vidStopping, 1, 1) != 0;
+
+    int pick = -1;
+    EnterCriticalSection(&g_vidGate);
+    if (!stopping)
+    {
+        for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+        {
+            if (g_vidBuf[i].bits != nullptr && g_vidBuf[i].state == VID_FREE)
+            {
+                pick = i;
+                break;
+            }
+        }
+
+        // 三块都在用（主线程正在贴 + 刚显示完 + 刚写完）：抢一块不是当前画面的，
+        // 宁可丢一帧，也不阻塞解码线程 —— 阻塞会连带把整条播放流水线卡死。
+        if (pick < 0)
+        {
+            for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+            {
+                if (g_vidBuf[i].bits != nullptr && g_vidBuf[i].state == VID_READY && i != g_vidCurrent)
+                {
+                    pick = i;
+                    break;
+                }
+            }
+        }
+        // 最后兜底：只剩"当前正在读"的那块也交出去（极罕见，画面可能有一帧撕裂，
+        // 但比让 libvlc 拿到空指针强）。
+        if (pick < 0 && g_vidCurrent >= 0 && g_vidBuf[g_vidCurrent].bits != nullptr)
+            pick = g_vidCurrent;
+
+        if (pick >= 0)
+        {
+            g_vidBuf[pick].state = VID_WRITING;
+            g_vidWriting = pick;
+        }
+    }
+    LeaveCriticalSection(&g_vidGate);
+
+    // planes 数组最多 3 项。我们只要 RV32 的一块平面，但**必须把 1/2 也填掉**：
+    // libvlc 探测显示模块时（实测依次给 DX11 → DXA9 → I420）会按 I420 的三平面写，
+    // 未初始化的 planes[1]/planes[2] 就是野指针，一写就把堆打坏，最后表现成"退出时崩"。
+    // 填成同一块内存：真有平面临时被写，也只是写脏我们自己的缓冲，不会越界。
+    if (pick < 0)
+    {
+        // 缓冲还没建出来（或正在停）：交一块**整帧大小**的垃圾桶。
+        // 这里绝对不能用小块静态内存：libvlc 拿到指针就会整帧写进去（1920×1080×4 = 8MB），
+        // 给 64 字节等于让它踩穿堆 —— 那正是"退出/换视频时随机 0xC0000005"的真正原因。
+        static void* discard = nullptr;
+        if (discard == nullptr)
+        {
+            discard = VirtualAlloc(nullptr, (SIZE_T)VID_BUFFER_W * 4 * VID_BUFFER_H,
+                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        }
+        planes[0] = discard;
+        planes[1] = nullptr;
+        planes[2] = nullptr;
+        return discard;
+    }
+
+    planes[0] = g_vidBuf[pick].bits;
+    // 我们只要 RV32 的单平面。1/2 明确置空（不是留野值，也不是指回同一块内存）：
+    // libvlc 在 vout 拆除时会沿平面表收尾，指回我们自己的内存等于把 DIB 指针递给它的
+    // 释放路径（实测：野值 → 随机崩；指回同一块 → 忙着崩）。
+    planes[1] = nullptr;
+    planes[2] = nullptr;
+    return g_vidBuf[pick].bits;
+}
+
+static void __cdecl VidUnlockCb(void* opaque, void* picture, void* const* planes)
+{
+    // 锁/放是成对的：真正「这一帧完整了」的信号是 display，这里什么都不做，
+    // 免得两个回调抢同一块缓冲的状态（WPF 侧也是这么处理的）。
+    (void)opaque;
+    (void)picture;
+    (void)planes;
+}
+
+static void __cdecl VidDisplayCb(void* opaque, void* picture)
+{
+    (void)opaque;
+
+    // 停播之后**一个字节都不要碰**共享状态：停播过程中 libvlc 可能再回调一次（vout 收尾），
+    // 这时候再去动缓冲状态机只是给 teardown 添乱。
+    if (InterlockedCompareExchange(&g_vidStopping, 1, 1) != 0)
+        return;
+
+    int idx = -1;
+    EnterCriticalSection(&g_vidGate);
+    for (int i = 0; i < VID_BUFFER_COUNT; ++i)
+    {
+        if (g_vidBuf[i].bits != nullptr && g_vidBuf[i].bits == picture)
+        {
+            idx = i;
+            break;
+        }
+    }
+    if (idx >= 0)
+    {
+        // 上一块 READY 退役：主线程要的是"最新"，旧的放开给别人写
+        if (g_vidCurrent >= 0 && g_vidCurrent != idx && g_vidBuf[g_vidCurrent].state == VID_READY)
+            g_vidBuf[g_vidCurrent].state = VID_FREE;
+
+        if (g_vidBuf[idx].state == VID_WRITING || g_vidBuf[idx].state == VID_FREE)
+            g_vidBuf[idx].state = VID_READY;
+        if (g_vidBuf[idx].state == VID_READY)
+            g_vidCurrent = idx;
+        if (g_vidWriting == idx)
+            g_vidWriting = -1;
+    }
+    LeaveCriticalSection(&g_vidGate);
+
+    if (idx >= 0)
+    {
+        g_vidLastFrameAt = GetTickCount64();
+        InterlockedIncrement(&g_vidFrames);
+        InterlockedIncrement(&g_vidFrameSeq);
+    }
+}
+
+// vmem 的 format 回调：libvlc 在这里告诉我们「解码器能给出的尺寸」，
+// 我们回答「要多大、每行多少字节、几块平面」。
+//
+// 输出尺寸按 VideoOutputSize.OverlayMaxLongSide 那一档限制长边 ≤ 1920、宽高取偶数
+// （锁屏背景不需要 4K 的 CPU 代价；奇数宽高在 YUV→BGRA 转换里容易出半像素黑边）。
+// 比例保持与源一致 → 「vmem 会拉伸填满」在这里等于无感。
+static unsigned __cdecl VidFormatCb(void** opaque, char* chroma,
+    unsigned* width, unsigned* height, unsigned* pitches, unsigned* lines)
+{
+    (void)opaque;
+
+    const int srcW = (int)(*width);
+    const int srcH = (int)(*height);
+    // 诊断：chroma 进来 / 出去分别是什么、size 多少（libvlc 对 chroma 的处理不透明，
+    // 现场一旦出现"画面只有 1/4 有内容"这类症状，先看这两行）。
+    Log("video: format 回调 chroma 入参=[%c%c%c%c] size=%ux%u",
+        chroma[0] ? chroma[0] : '?', chroma[1] ? chroma[1] : '?',
+        chroma[2] ? chroma[2] : '?', chroma[3] ? chroma[3] : '?',
+        (unsigned)srcW, (unsigned)srcH);
+
+    // 只记第一次报上来的真实尺寸（后面几次是 libvlc 自己的"显示尺寸"，会多出 18px 的边）
+    if (g_vidSourceW == 0 && srcW > 0 && srcH > 0)
+    {
+        g_vidSourceW = srcW;
+        g_vidSourceH = srcH;
+    }
+
+    // 答案必须与 libvlc_video_set_format 给出的完全一致（尺寸 / pitch）。
+    // 一旦不一致，vmem 就会按两套行距写，画面被打散成乱码（实测）。
+    const int outW = VID_BUFFER_W;
+    const int outH = VID_BUFFER_H;
+
+    // chroma 只接受 RV32（32 位 BGRA，小端），与 GDI 的 DIB 行序、WPF 的 Bgra32 都一致。
+    // libvlc 给的是 5 字节（4CC + NUL）缓冲；只在这 4 个字节确实不同时才覆盖。
+    if (chroma[0] != 'R' || chroma[1] != 'V' || chroma[2] != '3' || chroma[3] != '2')
+    {
+        // 只写这 4 个字节：libvlc 传进来的是 4CC 缓冲，越界写第 5 个字节没有依据。
+        chroma[0] = 'R';
+        chroma[1] = 'V';
+        chroma[2] = '3';
+        chroma[3] = '2';
+    }
+
+    *width = (unsigned)outW;
+    *height = (unsigned)outH;
+    pitches[0] = (unsigned)(outW * 4);
+    lines[0] = (unsigned)outH;
+
+    VidEnsureBuffers(outW, outH);
+    Log("video: vmem format 回调：解码器给 %ux%u → 固定输出 %dx%d pitch=%d（缓冲 %dx%d，"
+        "视频真实尺寸按首次报的 %dx%d 摆位）",
+        (unsigned)srcW, (unsigned)srcH, outW, outH, outW * 4, g_vidBufferW, g_vidBufferH,
+        g_vidSourceW, g_vidSourceH);
+    return 1;   // 1 块平面（RV32）
+}
+
+// ---- 载入 / 起播 / 停止 ----------------------------------------------------
+
+static const char* kVideoRequiredSymbols[] = {
+    "libvlc_new",
+    "libvlc_release",
+    "libvlc_media_new_path",
+    "libvlc_media_release",
+    "libvlc_media_add_option",
+    "libvlc_media_player_new_from_media",
+    "libvlc_media_player_release",
+    "libvlc_media_player_play",
+    "libvlc_media_player_stop",
+    "libvlc_media_player_set_pause",
+    "libvlc_video_set_callbacks",
+};
+
+static bool VideoLoadLibrary()
+{
+    if (g_video.tried)
+        return g_video.ok;
+    g_video.tried = true;
+    VidGateEnsure();
+
+    std::vector<std::wstring> candidates;
+    const std::wstring overrideDir = EnvValue(L"ABSENTIA_LIBVLC_DIR");
+    if (!overrideDir.empty())
+        candidates.push_back(overrideDir + L"\\libvlc.dll");
+
+    const std::wstring exeDir = ExeDirectory();
+    if (!exeDir.empty())
+    {
+        // 安装布局：<安装根>\cp\Overlay.exe → <安装根>\libvlc\win-x64\libvlc.dll
+        candidates.push_back(exeDir + L"\\..\\libvlc\\win-x64\\libvlc.dll");
+        // overlay 直接在安装根旁边（有些部署形态）
+        candidates.push_back(exeDir + L"\\libvlc\\win-x64\\libvlc.dll");
+        // 仓库开发形态：<repo>\artifacts\cp-test\Overlay.exe 时用安装目录那份
+        candidates.push_back(exeDir + L"\\..\\..\\libvlc\\win-x64\\libvlc.dll");
+    }
+
+    std::wstring lastError = L"没有候选路径（拿不到 Overlay.exe 所在目录）";
+    for (const auto& dll : candidates)
+    {
+        if (!FileExistsW(dll.c_str()))
+        {
+            lastError = L"文件不存在: " + dll;
+            continue;
+        }
+
+        // 关键：必须用 LOAD_WITH_ALTERED_SEARCH_PATH。libvlc.dll 的依赖 libvlccore.dll
+        // 与 plugins\ 都在它自己的目录里，而普通 LoadLibrary 的依赖搜索顺序里**没有**
+        // 「被载入 DLL 所在目录」（只有 exe 目录 / 系统目录 / PATH），会直接 126 失败。
+        HMODULE mod = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!mod)
+        {
+            lastError = L"LoadLibraryEx 失败 err=" + std::to_wstring((unsigned long)GetLastError()) +
+                L": " + dll;
+            continue;
+        }
+
+        int missing = 0;
+        std::string missingName;
+        auto resolve = [mod, &missing, &missingName](FARPROC* slot, const char* name)
+        {
+            const FARPROC fn = GetProcAddress(mod, name);
+            if (!fn)
+            {
+                missing++;
+                if (missingName.empty())
+                    missingName = name;
+            }
+            *slot = fn;
+        };
+
+        FARPROC slots[16] = {};
+        size_t slotCount = 0;
+        for (const char* name : kVideoRequiredSymbols)
+            resolve(&slots[slotCount++], name);
+
+        g_video.newInstance = (VlcInstance(__cdecl*)(int, const char* const*))slots[0];
+        g_video.releaseInstance = (void(__cdecl*)(VlcInstance))slots[1];
+        g_video.mediaNewPath = (VlcMedia(__cdecl*)(VlcInstance, const char*))slots[2];
+        g_video.mediaRelease = (void(__cdecl*)(VlcMedia))slots[3];
+        g_video.mediaAddOption = (void(__cdecl*)(VlcMedia, const char*))slots[4];
+        g_video.playerNewFromMedia = (VlcPlayer(__cdecl*)(VlcMedia))slots[5];
+        g_video.playerRelease = (void(__cdecl*)(VlcPlayer))slots[6];
+        g_video.playerPlay = (int(__cdecl*)(VlcPlayer))slots[7];
+        g_video.playerStop = (void(__cdecl*)(VlcPlayer))slots[8];
+        g_video.playerSetPause = (int(__cdecl*)(VlcPlayer, int))slots[9];
+        g_video.videoSetCallbacks = (void(__cdecl*)(VlcPlayer, VlcVideoLockFn, VlcVideoUnlockFn,
+            VlcVideoDisplayFn, void*))slots[10];
+
+        // 这两个不是必需：有 format 回调才能拿到视频真实尺寸（None/Uniform 的正确性靠它），
+        // 没有就退回 set_format 固定 16:9 —— 至少能播，只是非 16:9 的视频比例会不对。
+        g_video.videoSetFormat = (void(__cdecl*)(VlcPlayer, const char*, unsigned, unsigned, unsigned))
+            GetProcAddress(mod, "libvlc_video_set_format");
+        g_video.videoSetFormatCallbacks = (int(__cdecl*)(VlcPlayer, VlcVideoFormatFn, VlcVideoCleanupFn))
+            GetProcAddress(mod, "libvlc_video_set_format_callbacks");
+
+        if (missing > 0)
+        {
+            Log("video: %s 缺少 %d 个必需导出（第一个是 %s）→ 不使用视频壁纸",
+                Utf8Of(dll).c_str(), missing, missingName.c_str());
+            FreeLibrary(mod);
+            continue;
+        }
+        // vmem 的 chroma / pitch 只能由 set_format 建立，没有它就没法正确取帧；
+        // format 回调是可选的（没有就学不到视频真实尺寸，摆放退回"铺满窗口"）。
+        if (!g_video.videoSetFormat)
+        {
+            Log("video: %s 缺少 libvlc_video_set_format → 无法建立 RV32 输出，不使用视频壁纸",
+                Utf8Of(dll).c_str());
+            FreeLibrary(mod);
+            continue;
+        }
+
+        g_video.module = mod;
+        g_video.loadedFrom = dll;
+        g_video.ok = true;
+        Log("video: 已载入 libvlc %s（format 回调=%d，set_format=%d）",
+            Utf8Of(dll).c_str(), g_video.videoSetFormatCallbacks != nullptr,
+            g_video.videoSetFormat != nullptr);
+        return true;
+    }
+
+    if (!g_vidLibLoadLogged)
+    {
+        g_vidLibLoadLogged = true;
+        Log("video: 找不到可用的 libvlc（最后原因：%s）→ 视频壁纸退回纯色；"
+            "安装目录应包含 libvlc\\win-x64\\libvlc.dll + libvlccore.dll + plugins\\",
+            Utf8Of(lastError).c_str());
+    }
+    return false;
+}
+
+static bool VideoEnsureInstance()
+{
+    if (!VideoLoadLibrary())
+        return false;
+    if (g_video.instance)
+        return true;
+
+    // 不传任何参数：plugins 目录由 libvlc 按 libvlc.dll 自己的位置推导，
+    // 传 -vvv 之类反而会把 libvlc 的日志刷进我们的 stderr（Winlogon 下是黑洞）。
+    g_video.instance = g_video.newInstance(0, nullptr);
+    if (!g_video.instance)
+    {
+        Log("video: libvlc_new 失败（plugins 目录缺失 / libvlccore.dll 版本不匹配）→ 退回纯色");
+        return false;
+    }
+    Log("video: libvlc 实例已创建（pid=%lu session 桌面）", (unsigned long)GetCurrentProcessId());
+    return true;
+}
+
+// 视频路径归一化：去首尾空白 → 展开 %ENV% → 相对路径按 settings.json 所在目录解析。
+// 与图片路径走同一套规则（ResolveBackgroundImagePath），C# 侧用 Path.GetFullPath，
+// 在没有 CWD 保证的 SYSTEM 进程里相对路径必须按配置目录解释。
+static std::wstring ResolveVideoPath(const std::wstring& raw)
+{
+    return ResolveBackgroundImagePath(raw);
+}
+
+static void VideoStop(const char* why);
+
+// 起播一路视频：每次都新建播放器（停播时已经 release 干净）。
+//
+// 曾经踩过的坑（务必保住这条约束）：锁回调在"没有可用缓冲"时 **必须** 交出一块整帧大小的
+// 内存（8MB），不能给小块静态缓冲 —— libvlc 拿到指针就整帧写进去，给 64 字节会踩穿堆，
+// 症状是"换视频 / 退出时随机 0xC0000005"，而且现象漂移（崩在 libvlc 里、崩在 pause、
+// 崩在退出），极难定位。见 VidLockCb 的注释。
+static bool VideoStart(const std::wstring& path)
+{
+    if (!VideoEnsureInstance())
+        return false;
+
+    if (!FileExistsW(path.c_str()))
+    {
+        if (g_vidDiagKey != L"missing:" + path)
+        {
+            g_vidDiagKey = L"missing:" + path;
+            Log("video: 视频文件不存在 %s → 退回纯色（文件晚到会自动重试）", Utf8Of(path).c_str());
+        }
+        return false;
+    }
+
+    const std::string utf8 = Utf8Of(path);
+    VlcMedia media = g_video.mediaNewPath(g_video.instance, utf8.c_str());
+    if (!media)
+    {
+        if (VidShouldLogFailure())
+            Log("video: libvlc_media_new_path 失败 %s", utf8.c_str());
+        return false;
+    }
+    // 锁屏上不能出声；循环交给 libvlc 自己做（比自己监听"播完"再 seek 回去可靠，
+    // 而且循环时不重新解析文件头，画面不闪）—— 与 WPF 侧同一个参数。
+    g_video.mediaAddOption(media, ":no-audio");
+    g_video.mediaAddOption(media, ":input-repeat=65535");
+
+    {
+        VlcPlayer player = g_video.playerNewFromMedia(media);
+        if (!player)
+        {
+            g_video.mediaRelease(media);
+            if (VidShouldLogFailure())
+                Log("video: libvlc_media_player_new_from_media 失败 %s", utf8.c_str());
+            return false;
+        }
+
+        // 顺序很重要：
+        //   1. set_format 建立 vmem 的 chroma(RV32) / 尺寸 / pitch —— 这三个值决定 libvlc 到底
+        //      按什么布局往我们的缓冲里写，是唯一事实；
+        //   2. format 回调只用来**学习视频真实尺寸**（摆放要用它），回调里回报与 set_format
+        //      完全相同的尺寸/pitch（不一致 = 画面被两套行距打散，实测过）。
+        g_video.videoSetCallbacks(player, &VidLockCb, &VidUnlockCb, &VidDisplayCb, nullptr);
+        g_video.videoSetFormat(player, "RV32", (unsigned)VID_BUFFER_W, (unsigned)VID_BUFFER_H,
+            (unsigned)(VID_BUFFER_W * 4));
+        if (g_video.videoSetFormatCallbacks)
+            g_video.videoSetFormatCallbacks(player, &VidFormatCb, nullptr);
+        VidEnsureBuffers(VID_BUFFER_W, VID_BUFFER_H);
+        g_vidPlayer = player;
+    }
+    g_video.mediaRelease(media);   // 播放器已经持有引用
+
+    // 复位"这一路"的状态（放在 play 之前：format 回调会重新报一次真实尺寸）
+    InterlockedExchange(&g_vidStopping, 0);
+    InterlockedExchange(&g_vidFrameSeq, 0);
+    InterlockedExchange(&g_vidFrames, 0);
+    InterlockedExchange(&g_vidPaintedSeq, 0);
+    g_vidSourceW = 0;
+    g_vidSourceH = 0;
+    g_vidLastFrameAt = 0;
+    g_vidFresh = false;
+
+    const double begin = QpcNowMs();
+    const int rc = g_video.playerPlay(g_vidPlayer);
+    const double playMs = QpcNowMs() - begin;
+    if (rc != 0)
+    {
+        if (VidShouldLogFailure())
+            Log("video: libvlc_media_player_play 返回 %d（解码器缺失 / 文件损坏 / 不支持的容器）%s",
+                rc, utf8.c_str());
+        InterlockedExchange(&g_vidStopping, 1);
+        // 起播失败：把这个播放器放掉。留着它的话，下一次重试会用新对象覆盖 g_vidPlayer，
+        // 旧的播放器和它占的缓冲就永远收不回来了。
+        if (g_video.playerStop)
+            g_video.playerStop(g_vidPlayer);
+        g_video.playerRelease(g_vidPlayer);
+        g_vidPlayer = nullptr;
+        VidResetBufferStates();
+        return false;
+    }
+
+    g_vidPath = path;
+    g_vidStartedAt = GetTickCount64();
+    g_vidNextWatchdogAt = g_vidStartedAt + 1000;
+    g_vidDiagKey.clear();
+    Log("video: 开始播放 %s（Play() 同步耗时 %.1f ms，输出缓冲 %dx%d，源 %dx%d）",
+        utf8.c_str(), playMs, g_vidBufferW, g_vidBufferH, g_vidSourceW, g_vidSourceH);
+    return true;
+}
+
+static void VideoStop(const char* why)
+{
+    if (g_vidPlayer == nullptr)
+    {
+        g_vidPath.clear();
+        VidResetBufferStates();
+        return;
+    }
+
+    // 先置位：vout 线程的 lock/display 看到它就不再认领缓冲
+    InterlockedExchange(&g_vidStopping, 1);
+
+    const double begin = QpcNowMs();
+    // 先暂停再停：让解码线程在输入被拆掉之前先停下来（少一点"边解码边拆"的窗口）。
+    if (g_video.playerSetPause)
+        g_video.playerSetPause(g_vidPlayer, 1);
+    if (g_video.playerStop)
+        g_video.playerStop(g_vidPlayer);
+    g_video.playerRelease(g_vidPlayer);   // 同步释放：vout 线程在这里被回收
+    g_vidPlayer = nullptr;
+    const double stopMs = QpcNowMs() - begin;
+
+    // 只复位状态、不销毁 DIB 也不销毁播放器：尺寸固定，下次起播直接复用
+    VidResetBufferStates();
+
+    g_vidPath.clear();
+    g_vidLastFrameAt = 0;
+    g_vidStartedAt = 0;
+    g_vidFresh = false;
+    InterlockedExchange(&g_vidFrameSeq, 0);
+    InterlockedExchange(&g_vidFrames, 0);
+    InterlockedExchange(&g_vidPaintedSeq, 0);
+    g_vidSourceW = 0;
+    g_vidSourceH = 0;
+    Log("video: 已停播（%s，停+释放耗时 %.1f ms）", why, stopMs);
+}
+
+
+// ---- 与布局对齐：什么时候起播 / 停播 / 重启 --------------------------------
+//
+// 三种触发都要走这里：首次启动、配置热重载（模式 / 路径变了）、文件晚到（%ProgramData%
+// 的 we-video-cache 是 Absentia 边扫边写的，overlay 可能先起来）。
+// 失败按 2s→4s→…→12s 退避重试，画面停在纯色（绝不黑屏），日志不会刷屏。
+static void VideoSyncToLayout()
+{
+    const LockLayout& layout = GetLayout();
+    const LayoutComponent* background = FindBackgroundComponent(layout);
+    const bool want = background != nullptr && background->backgroundMode == BGK_WallpaperEngineVideo;
+
+    if (!want)
+    {
+        if (g_vidPlayer != nullptr || !g_vidPath.empty())
+        {
+            VideoStop("背景已不是 wallpaperEngineVideo");
+            g_vidStartFailures = 0;
+            g_vidNextStartAt = 0;
+        }
+        return;
+    }
+
+    const std::wstring desired = ResolveVideoPath(background->backgroundWeVideoPath);
+    if (desired.empty())
+    {
+        if (g_vidDiagKey != L"empty")
+        {
+            g_vidDiagKey = L"empty";
+            Log("video: 模式是 wallpaperEngineVideo 但 backgroundWeVideoPath 为空（settings.json 里是 null / \"\"）"
+                " → 退回纯色；请在编辑器里给背景组件选一个视频");
+        }
+        if (g_vidPlayer != nullptr || !g_vidPath.empty())
+            VideoStop("backgroundWeVideoPath 为空");
+        return;
+    }
+
+    // 已经在放这个文件：什么都不用做（每 tick 都会走到这里，必须便宜）
+    if (g_vidPlayer != nullptr && !g_vidPath.empty() && _wcsicmp(g_vidPath.c_str(), desired.c_str()) == 0)
+        return;
+
+    if (!g_vidPath.empty() && _wcsicmp(g_vidPath.c_str(), desired.c_str()) != 0)
+        VideoStop("backgroundWeVideoPath 变了（配置热重载）");
+
+    const ULONGLONG now = GetTickCount64();
+    if (now < g_vidNextStartAt)
+        return;
+
+    if (VideoStart(desired))
+    {
+        g_vidStartFailures = 0;
+        g_vidNextStartAt = 0;
+        return;
+    }
+
+    if (g_vidStartFailures < 6)
+        g_vidStartFailures++;
+    g_vidNextStartAt = now + (ULONGLONG)(2000 * g_vidStartFailures);
+}
+
+// 当前布局里可见的背景组件是不是 wallpaperEngineVideo（离屏自检据此决定要不要等首帧）
+static bool LayoutWantsVideoFrame()
+{
+    const LockLayout& layout = GetLayout();
+    const LayoutComponent* background = FindBackgroundComponent(layout);
+    return background != nullptr && background->backgroundMode == BGK_WallpaperEngineVideo;
+}
+
+// 主循环每 tick 调一次（与 WeFramePollOnce 同一位置）。返回 true = 有新帧，需要重绘。
+static bool VideoTick()
+{
+    VideoSyncToLayout();
+
+    const ULONGLONG now = GetTickCount64();
+
+    // 帧龄：主循环用它决定"16ms 最小间隔"还是"秒节拍"（没有新帧就不该整屏重画）
+    g_vidFresh = g_vidPlayer != nullptr && g_vidLastFrameAt != 0 &&
+                 now - g_vidLastFrameAt <= 1000;
+
+    // 看门狗：播放器还在，但长时间不出帧（解码器缺失 / 文件读到一半 / 输入卡住）
+    // → 重启一次自愈；一直失败就按退避慢速重试，画面停在最后一帧或纯色。
+    if (g_vidPlayer != nullptr && now >= g_vidNextWatchdogAt)
+    {
+        g_vidNextWatchdogAt = now + 1000;
+        bool stuck = false;
+        ULONGLONG idle = 0;
+        if (g_vidLastFrameAt != 0)
+        {
+            idle = now - g_vidLastFrameAt;
+            stuck = idle > 6000;
+        }
+        else if (g_vidStartedAt != 0)
+        {
+            idle = now - g_vidStartedAt;
+            stuck = idle > 8000;   // 起播到首帧给足 8 秒（4K HEVC 首帧慢）
+        }
+        if (stuck)
+        {
+            Log("video: 播放器在跑但 %llu ms 没有新帧 → 重启播放器（第 %d 次重试）",
+                (unsigned long long)idle, g_vidStartFailures + 1);
+            VideoStop("长时间没有新帧");
+            if (g_vidStartFailures < 6)
+                g_vidStartFailures++;
+            g_vidNextStartAt = now + (ULONGLONG)(2000 * g_vidStartFailures);
+        }
+    }
+
+    const LONG seq = InterlockedCompareExchange(&g_vidFrameSeq, 0, 0);
+    if (seq != InterlockedCompareExchange(&g_vidPaintedSeq, 0, 0))
+    {
+        InterlockedExchange(&g_vidPaintedSeq, seq);
+        return true;
+    }
+    return false;
+}
+
+// 等第一帧真正可读（离屏 --render-frame / --probe-video 用；生产路径不阻塞）。
+static bool VideoWaitForFirstFrame(int timeoutMs)
+{
+    const double begin = QpcNowMs();
+    while (QpcNowMs() - begin < (double)timeoutMs)
+    {
+        VideoSyncToLayout();
+
+        bool ready = false;
+        if (g_vidGateReady)
+        {
+            EnterCriticalSection(&g_vidGate);
+            if (g_vidCurrent >= 0 && g_vidBuf[g_vidCurrent].bits != nullptr &&
+                g_vidBuf[g_vidCurrent].state == VID_READY)
+                ready = true;
+            LeaveCriticalSection(&g_vidGate);
+        }
+        if (ready)
+            return true;
+        Sleep(10);
+    }
+    return false;
+}
+
+// 进程退出 / 探针收尾：停播 + 释放 libvlc 实例 + 卸 DLL。
+// 必须在 DestroyWindow 之前调用：libvlc 的 vout 线程还在跑时卸载它的代码段会直接崩。
+static void VideoShutdown()
+{
+    // 进程退出：只让解码停下来，**不**销毁播放器、不 libvlc_release、不 FreeLibrary。
+    // 本机实测这些 teardown 调用会在 libvlc 内部崩（0xC0000005），而进程马上要退出，
+    // 句柄/内存/线程都随进程回收 —— 少做一步就是少一个崩溃点。
+    VideoStop("进程退出");
+    VidReleaseBuffers();   // 进程即将结束：显式还掉 GDI 对象（播放器已经释放，不会再有写者）
+    // 故意不 FreeLibrary：libvlc 内部还有若干自己的线程（托盘更新、http、播放列表…），
+    // 它们不是 player_release 能 join 掉的；进程马上要退出，卸载它的代码段只会换来
+    // "退出瞬间 0xC0000005"。句柄随进程结束一起归还，比手工卸载安全得多。
+    g_video.ok = false;
+}
+
+// ---- 画面矩形：与 VideoPlacement.Compute 逐行等价 --------------------------
+//
+// 容器 = 整个窗口客户区（C# 侧是 BackgroundHost 的 ActualWidth/Height，同一个东西）。
+// 四种填充方式：None=原始像素 / Fill=拉伸铺满 / Uniform=完整显示居中 / UniformToFill=等比铺满。
+// 只有 UniformToFill 会溢出，溢出方向上的位置由 offset（0~1）决定：
+//   x = -offsetX * 溢出量（0 = 贴左边/露画面左侧，1 = 贴右边/露右侧，0.5 = 居中）
+// 其它三种不裁切，offset 不参与，一律居中 —— 与 src/Absentia.Core/VideoPlacement.cs 一致。
+struct VideoPlacementRect
+{
+    double x;
+    double y;
+    double width;
+    double height;
+};
+
+static double VidClampOffset(double value)
+{
+    if (!(value >= 0.0))   // NaN
+        return 0.5;
+    if (value > 1.0)
+        value = 1.0;
+    return value;
+}
+
+static VideoPlacementRect ComputeVideoRect(double containerW, double containerH,
+    int videoW, int videoH, int stretch, double offsetX, double offsetY)
+{
+    VideoPlacementRect rect = { 0.0, 0.0, 0.0, 0.0 };
+    if (!(containerW > 0.0) || !(containerH > 0.0))
+        return rect;
+
+    // 视频尺寸未知（老 libvlc 没有 format 回调 / 解析不出）：退回「铺满窗口居中」，
+    // 与 WPF 在 SourceWidth=0 时的兜底完全一致。
+    if (videoW <= 0 || videoH <= 0)
+    {
+        rect.width = containerW;
+        rect.height = containerH;
+        return rect;
+    }
+
+    const double vw = (double)videoW;
+    const double vh = (double)videoH;
+    switch (stretch)
+    {
+    case VID_STRETCH_FILL:
+        rect.width = containerW;
+        rect.height = containerH;
+        break;
+
+    case VID_STRETCH_NONE:
+        rect.width = vw;
+        rect.height = vh;
+        break;
+
+    case VID_STRETCH_UNIFORM:
+    {
+        const double factor = (std::min)(containerW / vw, containerH / vh);
+        rect.width = vw * factor;
+        rect.height = vh * factor;
+        break;
+    }
+
+    default:
+    {
+        const double factor = (std::max)(containerW / vw, containerH / vh);
+        rect.width = vw * factor;
+        rect.height = vh * factor;
+        break;
+    }
+    }
+
+    if (stretch != VID_STRETCH_UNIFORM_TO_FILL)
+    {
+        rect.x = (containerW - rect.width) * 0.5;
+        rect.y = (containerH - rect.height) * 0.5;
+        return rect;
+    }
+
+    const double overflowX = (std::max)(0.0, rect.width - containerW);
+    const double overflowY = (std::max)(0.0, rect.height - containerH);
+    rect.x = -VidClampOffset(offsetX) * overflowX;
+    rect.y = -VidClampOffset(offsetY) * overflowY;
+    return rect;
+}
+
+static bool SaveDibToBmp(const std::wstring& path, const void* bits, int width, int height);
+
+// 把当前帧画到 dc 的 rc 区域。没帧 / 缓冲不可读时返回 false（调用方退回纯色）。
+//
+// 与 DrawWeFrame 的相同点：都按"目标矩形 + 裁切"贴图，opacity<1 时走 AlphaBlend 中间层。
+// 不同点：这里的源缓冲是 libvlc 正在写的同一块内存，必须先按状态机把它摘下来（READING）。
+static bool DrawVideoFrame(HDC dc, const RECT& rc, const LayoutComponent& background, double opacity)
+{
+    static bool onceDumpFrame = true;
+    if (!g_vidGateReady)
+        return false;
+
+    int idx = -1;
+    EnterCriticalSection(&g_vidGate);
+    if (g_vidCurrent >= 0 && g_vidBuf[g_vidCurrent].bits != nullptr &&
+        g_vidBuf[g_vidCurrent].state == VID_READY)
+    {
+        idx = g_vidCurrent;
+        g_vidBuf[idx].state = VID_READING;   // 画完之前 libvlc 不会碰它
+    }
+    const int srcW = g_vidBufferW;
+    const int srcH = g_vidBufferH;
+    LeaveCriticalSection(&g_vidGate);
+
+    if (idx < 0 || srcW <= 0 || srcH <= 0)
+        return false;
+
+    // 诊断口子（现场排查"画面颜色/行距不对"时用）：把 libvlc 交过来的这一帧原样存成 BMP，
+    // 与最终窗口里的画面分开比，就能判断问题在"解码写入"还是"贴图摆放"。
+    //   set ABSENTIA_VIDEO_DUMP=D:	mprame.bmp
+    // 只在第一次真正画帧时写一次，不影响正常路径。
+    if (onceDumpFrame)
+    {
+        onceDumpFrame = false;
+        const std::wstring dumpPath = EnvValue(L"ABSENTIA_VIDEO_DUMP");
+        if (!dumpPath.empty())
+        {
+            const bool saved = SaveDibToBmp(dumpPath, g_vidBuf[idx].bits, srcW, srcH);
+            Log("video: 诊断帧已写出 %s（%dx%d ok=%d）", Utf8Of(dumpPath).c_str(), srcW, srcH, (int)saved);
+        }
+    }
+
+    const int winW = rc.right - rc.left;
+    const int winH = rc.bottom - rc.top;
+    bool ok = false;
+
+    if (winW > 0 && winH > 0)
+    {
+        const VideoPlacementRect place = ComputeVideoRect((double)winW, (double)winH,
+            g_vidSourceW, g_vidSourceH, background.backgroundVideoStretch,
+            background.backgroundVideoOffsetX, background.backgroundVideoOffsetY);
+
+        if (place.width > 0.5 && place.height > 0.5)
+        {
+            const int dx = rc.left + (int)lround(place.x);
+            const int dy = rc.top + (int)lround(place.y);
+            const int dw = (int)lround(place.width);
+            const int dh = (int)lround(place.height);
+
+            // 整数倍放大（1920×1080 → 3840×2160）用 COLORONCOLOR：GDI 的快速路径。
+            // 实测 HALFTONE 在 5K 屏上是 72ms/帧，超过 30fps 的预算；2× 最近邻在锁屏背景上
+            // 看不出差别（wallpaperEngine 那条路早就这么干了，见 StretchModeFor 的注释）。
+            const double scale = (double)dw / (double)srcW;
+            const int mode = g_weStretchOverride != 0 ? g_weStretchOverride : StretchModeFor(scale);
+
+            const int saved = SaveDC(dc);
+            IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
+
+            if (opacity >= 0.999)
+            {
+                SetStretchBltMode(dc, mode);
+                if (mode == HALFTONE)
+                    SetBrushOrgEx(dc, 0, 0, nullptr);
+                ok = StretchBlt(dc, dx, dy, dw, dh, g_vidBuf[idx].dc, 0, 0, srcW, srcH, SRCCOPY) != FALSE;
+                if (!ok)
+                {
+                    const ULONGLONG now = GetTickCount64();
+                    if (now - g_vidDrawFailLoggedAt > 5000)
+                    {
+                        g_vidDrawFailLoggedAt = now;
+                        Log("video: StretchBlt 失败 err=%lu（src %dx%d -> dst %dx%d @%d,%d mode=%d）",
+                            (unsigned long)GetLastError(), srcW, srcH, dw, dh, dx, dy, mode);
+                    }
+                }
+            }
+            else
+            {
+                // AlphaBlend 只能 1:1 混合：先缩放到窗口尺寸的中间层，再整块带 alpha 贴回。
+                // 中间层与 wallpaperEngine 共用（两种背景模式互斥，不会同时用）。
+                if (PrepareWeCoverSurface(winW, winH))
+                {
+                    RECT cover = { 0, 0, winW, winH };
+                    HBRUSH brush = CreateSolidBrush(OVERLAY_BG);
+                    FillRect(g_weSurface.coverDc, &cover, brush);   // Uniform/None 留的黑边不该带上一帧残影
+                    DeleteObject(brush);
+
+                    SetStretchBltMode(g_weSurface.coverDc, HALFTONE);
+                    SetBrushOrgEx(g_weSurface.coverDc, 0, 0, nullptr);
+                    StretchBlt(g_weSurface.coverDc, dx - rc.left, dy - rc.top, dw, dh,
+                        g_vidBuf[idx].dc, 0, 0, srcW, srcH, SRCCOPY);
+
+                    BLENDFUNCTION blend = {};
+                    blend.BlendOp = AC_SRC_OVER;
+                    blend.SourceConstantAlpha = (BYTE)ColorByte(opacity * 255.0);
+                    blend.AlphaFormat = 0;
+                    ok = AlphaBlend(dc, rc.left, rc.top, winW, winH,
+                        g_weSurface.coverDc, 0, 0, winW, winH, blend) != FALSE;
+                }
+            }
+
+            RestoreDC(dc, saved);
+
+            if (ok)
+            {
+                // 换路径 / 换尺寸 / 换填充方式 / 换位置时记一条：现场一眼能对上"画的是哪一段"
+                const std::wstring key = g_vidPath + L"|" + std::to_wstring(srcW) + L"x" +
+                    std::to_wstring(srcH) + L"|" + std::to_wstring(background.backgroundVideoStretch) +
+                    L"|" + std::to_wstring((int)lround(background.backgroundVideoOffsetX * 1000.0)) +
+                    L"|" + std::to_wstring((int)lround(background.backgroundVideoOffsetY * 1000.0)) +
+                    L"|" + std::to_wstring(winW) + L"x" + std::to_wstring(winH);
+                if (g_vidDiagKey != key)
+                {
+                    g_vidDiagKey = key;
+                    Log("video: 已画视频 %s 源 %dx%d 缓冲 %dx%d stretch=%d offset=%.3f,%.3f"
+                        " → dest=(%d,%d %dx%d) 窗口 %dx%d opacity=%.2f",
+                        Utf8Of(g_vidPath).c_str(), g_vidSourceW, g_vidSourceH, srcW, srcH,
+                        background.backgroundVideoStretch, background.backgroundVideoOffsetX,
+                        background.backgroundVideoOffsetY, dx, dy, dw, dh, winW, winH, opacity);
+                }
+            }
+        }
+    }
+
+    EnterCriticalSection(&g_vidGate);
+    if (g_vidBuf[idx].state == VID_READING)
+        g_vidBuf[idx].state = VID_FREE;
+    LeaveCriticalSection(&g_vidGate);
+    return ok;
+}
+
 // 背景是否要「透出下层」：只有显式的 transparent 模式才算。
 // none 仍然是「不画背景但窗口不透明」的老语义（= 遮罩底色），不能混为一谈。
 static bool LayoutWantsTransparent(const LockLayout& layout)
@@ -2504,7 +3891,8 @@ static bool LayoutWantsTransparent(const LockLayout& layout)
     return background != nullptr && background->backgroundMode == BGK_Transparent;
 }
 
-// 本次绘制实际把什么画上了：0=没画 1=纯色 2=图片 3=WE 帧 4=透明（一个像素都没画）。
+// 本次绘制实际把什么画上了：0=没画 1=纯色 2=图片 3=WE 帧 4=透明（一个像素都没画）
+// 5=视频帧（libvlc vmem）。
 // --render-frame 自检把它写进日志，测试就能断言"背景到底画了没有、画的是哪一路"。
 static int g_bgDrawnMode = 0;
 
@@ -2718,6 +4106,55 @@ static void PaintBackground(HDC dc, const LockLayout& layout, const RECT& rc)
         g_weRetryPaintAt = GetTickCount64() + g_weRetryDelay;
         g_weRetryDelay = (std::min)(g_weRetryDelay * 2, (ULONGLONG)1000);
         // 落到下面的纯色（与 WPF 遮罩的「无首帧时先铺纯色」一致）
+    }
+
+    if (background->backgroundMode == BGK_WallpaperEngineVideo)
+    {
+        // 首屏那次 WM_PAINT 早于主循环第一次 VideoTick：绘制路径也做一次懒启动，
+        // 否则第一帧就是纯色（wallpaperEngine 分支当初踩的就是这个坑）。
+        // VideoSyncToLayout 在"已经对齐"时只是一次字符串比较，很便宜。
+        VideoSyncToLayout();
+
+        if (DrawVideoFrame(dc, rc, *background, opacity))
+        {
+            g_bgDrawnMode = 5;
+            g_vidFallbackReason = nullptr;
+            g_vidRetryDelay = 250;
+            if (g_vidSolidSince != 0)
+            {
+                Log("background: 视频壁纸画面恢复（%s，纯色持续了 %llu ms）",
+                    Utf8Of(g_vidPath).c_str(),
+                    (unsigned long long)(GetTickCount64() - g_vidSolidSince));
+                g_vidSolidSince = 0;
+            }
+            return;
+        }
+
+        // 退回纯色：原因必须能落进日志，且同一原因只记一条（重画是每秒一次）
+        const char* why = nullptr;
+        if (!g_video.ok && g_video.tried)
+            why = "libvlc 没载入（见上面 video: 载入失败那条日志）";
+        else if (g_vidPlayer == nullptr)
+            why = g_vidPath.empty()
+                ? "还没有起播（路径为空 / 首次启动还没轮到它）"
+                : "播放器已停止，正在按退避重试";
+        else if (g_vidLastFrameAt == 0)
+            why = "播放器在跑但还没有任何一帧（起播中或解码失败）";
+        else
+            why = "有帧但缓冲当前不可读（正在重建 / 刚被停掉）";
+
+        if (g_vidFallbackReason != why)
+        {
+            g_vidFallbackReason = why;
+            Log("background: 视频壁纸暂不可用 → 先画纯色：%s", why);
+        }
+        if (g_vidSolidSince == 0)
+            g_vidSolidSince = GetTickCount64();
+        // 稍后强制重画一次（与 wallpaperEngine 同一个解药：首次退回纯色不能变成永久黑屏）。
+        // 间隔 250ms 起逐步退避到 1s，长期失败也不把整屏重画打成 4Hz。
+        g_vidRetryPaintAt = GetTickCount64() + g_vidRetryDelay;
+        g_vidRetryDelay = (std::min)(g_vidRetryDelay * 2, (ULONGLONG)1000);
+        // 落到下面的纯色
     }
 
     const HBRUSH brush = CreateSolidBrush(BlendOverlayColor(solid, opacity));
@@ -3117,7 +4554,18 @@ static int RenderFrameToBmp(const std::wstring& path, int width, int height)
     // （第一次 WM_PAINT 早于主循环第一次 WeFramePollOnce），专门验证 PaintBackground
     // 自己会不会懒加载打开共享内存。
     if (EnvValue(L"ABSENTIA_RENDER_NO_PREPOLL") != L"1")
+    {
         WeFramePollOnce();
+        // 视频壁纸：这条离屏路径同样要先把播放器拉起来并等到首帧，
+        // 否则验的就是"没有帧时会不会退回纯色"，而不是真实画面。
+        // 只在背景真的是视频时才等（其它模式不该为此多耗 6 秒）。
+        if (LayoutWantsVideoFrame())
+        {
+            VideoSyncToLayout();
+            if (!VideoWaitForFirstFrame(6000))
+                Log("render-frame: 6 秒内没等到视频首帧（背景会是纯色；看上面 video: 日志找原因）");
+        }
+    }
 
     // 透明模式下 PaintFrame 不再自铺底色：这里先刷黑，BMP 内容才是确定的
     // （等价于「把这一层叠在纯黑上」，组件形状 / 位置照样看得清）。
@@ -3138,15 +4586,76 @@ static int RenderFrameToBmp(const std::wstring& path, int width, int height)
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
 
-    // 背景分支自己报告一声：0=没画 1=纯色 2=图片 3=WE 帧。
+    // 背景分支自己报告一声：0=没画 1=纯色 2=图片 3=WE 帧 4=透明 5=视频帧。
     // 离屏验收就靠这一行断言"背景到底画上了没有"（bmp 像素再复核）。
-    static const char* const kBranches[] = { "none", "solid", "image", "weframe", "transparent" };
-    const char* branch = (g_bgDrawnMode >= 0 && g_bgDrawnMode <= 4) ? kBranches[g_bgDrawnMode] : "?";
+    static const char* const kBranches[] = { "none", "solid", "image", "weframe", "transparent", "video" };
+    const char* branch = (g_bgDrawnMode >= 0 && g_bgDrawnMode <= 5) ? kBranches[g_bgDrawnMode] : "?";
     Log("render-frame: %s %dx%d ok=%d background=%s",
         Utf8Of(path).c_str(), width, height, (int)ok, branch);
     return ok ? 0 : 1;
 }
 
+
+
+// 视频壁纸离屏探针（不建窗口、不切桌面、不碰 LogonUI）：
+//   Overlay.exe --probe-video <秒> [out.bmp] [宽] [高]
+// 直接按当前布局起播 backgroundWeVideoPath，统计「首帧耗时 / 累计帧数 / 实际 fps /
+// 源尺寸 / 输出缓冲尺寸」，再把当前帧渲染成 BMP。锁屏上肉眼没法看画面时，
+// 这一行日志 + 一张 BMP 就是唯一的证据链（与 --probe-weframe 同一个用途）。
+static int ProbeVideo(double seconds, const std::wstring& outPath, int bmpWidth, int bmpHeight)
+{
+    if (!(seconds > 0.0))
+        seconds = 5.0;
+    if (seconds > 120.0)
+        seconds = 120.0;
+
+    const LockLayout& layout = GetLayout();
+    const LayoutComponent* background = FindBackgroundComponent(layout);
+    Log("video probe: 布局背景 mode=%d path=%s stretch=%d offset=%.3f,%.3f（观察 %.1f 秒）",
+        background != nullptr ? background->backgroundMode : -1,
+        background != nullptr ? Utf8Of(background->backgroundWeVideoPath).c_str() : "",
+        background != nullptr ? background->backgroundVideoStretch : -1,
+        background != nullptr ? background->backgroundVideoOffsetX : 0.0,
+        background != nullptr ? background->backgroundVideoOffsetY : 0.0,
+        seconds);
+
+    const double begin = QpcNowMs();
+    const double deadline = begin + seconds * 1000.0;
+    double firstFrameAt = 0.0;
+    int peakFrames = 0;   // 累计帧数每路播放都会从 0 重新数，观察期取峰值
+    while (QpcNowMs() < deadline)
+    {
+        // 与真实主循环同一顺序（MaybeReloadLayout 内部限流 3s）：
+        // 探针跑着的时候改 settings.json 也能验证"路径变化 → 重启播放器"。
+        MaybeReloadLayout();
+        VideoSyncToLayout();
+        const int frames = (int)InterlockedCompareExchange(&g_vidFrames, 0, 0);
+        if (firstFrameAt == 0.0 && frames > 0)
+            firstFrameAt = QpcNowMs();
+        if (frames > peakFrames)
+            peakFrames = frames;
+        Sleep(20);
+    }
+
+    const double elapsedMs = QpcNowMs() - begin;
+    const int frames = peakFrames;
+    const double fps = elapsedMs > 1.0 ? (double)frames * 1000.0 / elapsedMs : 0.0;
+    Log("video probe: 结束 用时=%.0fms 首帧=%s%s 累计=%d 帧 实测=%.1f fps 源=%dx%d 缓冲=%dx%d "
+        "播放器=%s libvlc=%s",
+        elapsedMs,
+        firstFrameAt > 0.0 ? "已到" : "没到",
+        firstFrameAt > 0.0 ? ("（" + std::to_string((long long)lround(firstFrameAt - begin)) + " ms）").c_str() : "",
+        frames, fps, g_vidSourceW, g_vidSourceH, g_vidBufferW, g_vidBufferH,
+        g_vidPlayer != nullptr ? "在跑" : "已停",
+        g_video.loadedFrom.empty() ? "未载入" : Utf8Of(g_video.loadedFrom).c_str());
+
+    int rc = frames > 0 ? 0 : 1;
+    if (!outPath.empty())
+        rc = RenderFrameToBmp(outPath, bmpWidth, bmpHeight);
+    VideoShutdown();
+    Log("video probe: 收尾完成（rc=%d），即将返回", rc);
+    return rc;
+}
 
 // 离屏验证「透明分层」：Overlay.exe --render-layer <out.bmp> [宽] [高]
 //
@@ -3717,6 +5226,9 @@ static void EnableDpiAwareness()
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
 {
     EnableDpiAwareness();
+    SetUnhandledExceptionFilter(&OverlayUnhandledException);
+    AddVectoredExceptionHandler(1, &OverlayVectoredHandler);
+
     GdiplusLifetime gdiplus;   // 进程内第一个 GDI+ 对象之前必须完成 startup
     Log("overlay demo start");
 
@@ -3731,7 +5243,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
                 : std::wstring(L"C:\\ProgramData\\Absentia\\hint-card.bmp");
             const double scale = args.size() > 2 ? wcstod(args[2].c_str(), nullptr) : 1.0;
             const bool legacy = args.size() > 3 && args[3] == L"legacy";
-            return RenderHintCardToBmp(out, scale, legacy);
+            ExitOverlayNow(RenderHintCardToBmp(out, scale, legacy));
         }
 
         // 离屏整帧（含背景）：Overlay.exe --render-frame <out.bmp> [width] [height]
@@ -3742,7 +5254,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
                 : std::wstring(L"C:\\ProgramData\\Absentia\\frame.bmp");
             const int width = args.size() > 2 ? (int)wcstol(args[2].c_str(), nullptr, 10) : 1600;
             const int height = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 675;
-            return RenderFrameToBmp(out, width, height);
+            ExitOverlayNow(RenderFrameToBmp(out, width, height));
         }
 
         // 透明分层离屏验证：Overlay.exe --render-layer <out.bmp> [宽] [高]
@@ -3754,14 +5266,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
                 : std::wstring(L"C:\\ProgramData\\Absentia\\layer.bmp");
             const int width = args.size() > 2 ? (int)wcstol(args[2].c_str(), nullptr, 10) : 1600;
             const int height = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 675;
-            return RenderLayerToBmp(out, width, height);
+            ExitOverlayNow(RenderLayerToBmp(out, width, height));
         }
 
         // 安全桌面窗口树探针：Overlay.exe --probe-desktop [out.txt]
         if (!args.empty() && args[0] == L"--probe-desktop")
         {
             const std::wstring out = args.size() > 1 ? args[1] : std::wstring();
-            return ProbeDesktop(out);
+            ExitOverlayNow(ProbeDesktop(out));
+        }
+
+        // 视频壁纸探针：Overlay.exe --probe-video <秒> [out.bmp] [宽] [高]
+        if (!args.empty() && args[0] == L"--probe-video")
+        {
+            const double seconds = args.size() > 1 ? wcstod(args[1].c_str(), nullptr) : 5.0;
+            const std::wstring out = args.size() > 2 ? args[2] : std::wstring();
+            const int bmpWidth = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 1600;
+            const int bmpHeight = args.size() > 4 ? (int)wcstol(args[4].c_str(), nullptr, 10) : 675;
+            ExitOverlayNow(ProbeVideo(seconds, out, bmpWidth, bmpHeight));
         }
 
         // 帧通道探针（跨会话验证用）：Overlay.exe --probe-weframe <秒> [out.bmp] [宽] [高]
@@ -3772,7 +5294,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             const std::wstring out = args.size() > 2 ? args[2] : std::wstring();
             const int bmpWidth = args.size() > 3 ? (int)wcstol(args[3].c_str(), nullptr, 10) : 1600;
             const int bmpHeight = args.size() > 4 ? (int)wcstol(args[4].c_str(), nullptr, 10) : 675;
-            return ProbeWeFrame(seconds, out, bmpWidth, bmpHeight);
+            ExitOverlayNow(ProbeWeFrame(seconds, out, bmpWidth, bmpHeight));
         }
     }
     // 注意：Winlogon 是安全桌面，SwitchDesktop 会被系统拒绝（183），
@@ -3884,12 +5406,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         if (WeFramePollOnce())
             pendingPaint = true;
 
+        // 2b-2) 视频壁纸：与布局对齐（模式 / 路径变了就重启播放器）+ 有新帧才重绘。
+        //       没有新帧时这里只做一次帧序号比较，不会重画整屏。
+        if (VideoTick())
+            pendingPaint = true;
+
         // 上一次绘制退回了纯色：到点强制重画一次。这是"首次退回纯色 → 永久黑屏"的解药：
         // 即使 PollOnce 这一拍没报 changed（例如映射刚打开、帧还没到），绘制路径也会
         // 重新进入 PaintBackground 的 WE 分支再试一次。
         if (g_weRetryPaintAt != 0 && loopAt >= g_weRetryPaintAt)
         {
             g_weRetryPaintAt = 0;
+            pendingPaint = true;
+        }
+        // 视频壁纸同理：上一次绘制退回了纯色，到点强制重画一次让绘制路径重新进 video 分支
+        if (g_vidRetryPaintAt != 0 && loopAt >= g_vidRetryPaintAt)
+        {
+            g_vidRetryPaintAt = 0;
             pendingPaint = true;
         }
 
@@ -3900,8 +5433,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         const bool timeChanged = !haveTimeKey || key != timeKey;
         const bool stateChanged = strcmp(g_state, lastState.c_str()) != 0 || g_sim != lastSim;
 
-        // 亚秒格式 / 有动态壁纸帧时给一帧最小间隔 16ms（≈60Hz）；秒格式本来就是 1s 一次
-        const ULONGLONG minGap = (subSecond || g_weFresh) ? 16 : 0;
+        // 亚秒格式 / 有动态壁纸帧 / 正在播视频时给一帧最小间隔 16ms（≈60Hz）；
+        // 秒格式本来就是 1s 一次。视频的"有新帧"由 VideoTick 的帧序号决定，
+        // 这里的 16ms 只是防止同一帧被重复画成高频空转。
+        const ULONGLONG minGap = (subSecond || g_weFresh || g_vidFresh) ? 16 : 0;
         if ((timeChanged || stateChanged || pendingPaint) && loopAt - lastPaint >= minGap)
         {
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -3980,8 +5515,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
                 RestoreLogonUI();
                 if (onLockDesktop) LeaveLockDesktop();
                 if (hook) UnhookWindowsHookEx(hook);
+                // libvlc 的 vout 线程还在跑时卸载它的代码段会直接崩：必须在退出前收干净。
+                VideoShutdown();
                 DestroyWindow(hwnd);
-                return 0;
+                ExitOverlayNow(0);
+                return 0;   // 理论到不了（ExitOverlayNow 不返回），留着让编译器满意
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

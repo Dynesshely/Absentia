@@ -48,7 +48,13 @@ public sealed class CameraPreviewService : ICameraPreviewService
     public CameraPreviewService(Settings settings)
     {
         _settings = settings;
-        _dispatcher = Dispatcher.CurrentDispatcher;
+        // 必须用**应用 UI 线程**的 Dispatcher，不能用 Dispatcher.CurrentDispatcher：
+        // 后者取的是「调用方所在线程」的 Dispatcher，如果构造发生在后台线程（Task.Run 里），
+        // 拿到的是那个后台线程的 Dispatcher —— 它没有消息循环，DispatcherTimer 永远不会 Tick，
+        // 于是摄像头虽然打开了、LastError 也是 null，但 FrameReady 一次都不触发，
+        // 表现就是「录入人脸窗口打不开摄像头」（向导里就是这么构造的）。
+        _dispatcher = System.Windows.Application.Current?.Dispatcher
+                      ?? Dispatcher.CurrentDispatcher;
     }
 
     public bool IsRunning { get; private set; }
@@ -92,6 +98,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
                     if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
                     {
                         LastError = "摄像头打开失败（可能被其它程序占用）";
+                        Log.Warn("摄像头预览：DSHOW 与 MSMF 都打不开 index=" + _settings.Camera.Index);
                         CleanupCapture();
                         return false;
                     }
