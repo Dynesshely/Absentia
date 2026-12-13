@@ -53,16 +53,22 @@
                        FontSize="{StaticResource FontSizeSubtitle}"
                        FontWeight="SemiBold"/>
             <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
-                       Text="只列出 project.json 里 type = &quot;video&quot; 的壁纸：内容就是一个视频文件，锁屏时能直接播放。Scene 类型由 WE 自己的引擎渲染（shader + 3D 模型），外部无法复现，所以不会出现在这里。"/>
+                       Text="只列出 project.json 里 type = &quot;video&quot; 的壁纸：内容就是一个视频文件，锁屏时能直接播放。Scene 类型由 WE 自己的引擎渲染（shader + 3D 模型），外部无法复现，所以不会出现在这里。场景壁纸可以在 WE 移动端「预渲染为视频」后导出成 .mpkg，再用右上角的「从 .mpkg 导入…」导入。"/>
             <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
                        Text="{Binding StatusText}"
                        Visibility="{Binding StatusText, Converter={StaticResource NonEmptyToVis}}"/>
+            <!-- 导入失败的原因：红色单独一行，比只写进状态行更难被忽略 -->
+            <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" TextWrapping="Wrap"
+                       Foreground="{StaticResource Danger}"
+                       Text="{Binding ErrorText}"
+                       Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"/>
         </StackPanel>
 
-        <!-- 搜索 + 重新扫描 -->
+        <!-- 搜索 + 重新扫描 + 从 .mpkg 导入 -->
         <Grid Grid.Row="1" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
@@ -76,6 +82,17 @@
                     VerticalAlignment="Bottom" Margin="10,0,0,0" Padding="14,7"
                     Command="{Binding RefreshCommand}"
                     ToolTip="重新读一遍 workshop 目录（装了新壁纸之后点这里）"/>
+            <!--
+                场景壁纸（type = Scene，占库里 85%）WE 不能自动导出，只能用户在移动端
+                「预渲染为视频」后导出 .mpkg 再手动导入。解包（几十 MB 的 mp4）在后台线程做，
+                按钮在忙碌时禁用，进度 / 失败都显示在顶部状态行。
+            -->
+            <Button Grid.Column="2" Content="从 .mpkg 导入…"
+                    Style="{StaticResource SecondaryButton}"
+                    VerticalAlignment="Bottom" Margin="10,0,0,0" Padding="14,7"
+                    IsEnabled="{Binding IsImportEnabled}"
+                    Click="ImportMpkg_Click"
+                    ToolTip="选择 Wallpaper Engine 移动端导出的 .mpkg：解包出 wallpaper.mp4 缓存到 %ProgramData%\Absentia\we-video-cache，并加入列表"/>
         </Grid>
 
         <!-- 列表 / 空状态 / 扫描中，三者互斥 -->
@@ -117,6 +134,15 @@
                                                        Foreground="{StaticResource Muted}"
                                                        FontSize="{StaticResource FontSizeCaption}"
                                                        Visibility="{Binding HasThumbnail, Converter={StaticResource InverseBoolToVis}}"/>
+                                            <!-- 来源标签：扫描出来的「WE 视频」/ 手动导入的「预渲染（mpkg）」 -->
+                                            <Border x:Name="SourcePill"
+                                                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6"
+                                                    Padding="8,2" CornerRadius="{StaticResource RadiusPill}"
+                                                    Background="#CC10151C">
+                                                <TextBlock x:Name="SourceText" Text="{Binding SourceLabel}"
+                                                           Foreground="{StaticResource Muted}"
+                                                           FontSize="{StaticResource FontSizeCaption}"/>
+                                            </Border>
                                             <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6"
                                                     Padding="8,2" CornerRadius="{StaticResource RadiusPill}"
                                                     Background="#CC5AA0FF"
@@ -149,6 +175,11 @@
                                 </StackPanel>
                             </Border>
                             <DataTemplate.Triggers>
+                                <!-- mpkg 导入的条目用强调色胶囊标出来，和扫描得到的「WE 视频」区分 -->
+                                <DataTrigger Binding="{Binding IsPrerendered}" Value="True">
+                                    <Setter TargetName="SourcePill" Property="Background" Value="#CC1F3550"/>
+                                    <Setter TargetName="SourceText" Property="Foreground" Value="{StaticResource Accent}"/>
+                                </DataTrigger>
                                 <!-- 选中：2px 强调的是描边，Margin 同步减 1px 让外框不跳动 -->
                                 <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}"
                                              Value="True">
@@ -177,7 +208,7 @@
                     </ScrollViewer>
                 </Border>
 
-                <TextBlock Text="正在扫描 Wallpaper Engine 壁纸目录…"
+                <TextBlock Text="{Binding BusyText}"
                            Foreground="{StaticResource Muted}"
                            FontSize="{StaticResource FontSizeSmall}"
                            HorizontalAlignment="Center" VerticalAlignment="Center"

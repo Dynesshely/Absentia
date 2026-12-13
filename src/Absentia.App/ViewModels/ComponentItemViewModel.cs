@@ -28,6 +28,46 @@ public sealed record BackgroundModeOption(BackgroundMode Mode, string Label);
 public sealed record VideoStretchOption(string Value, string Label);
 
 /// <summary>
+/// 属性面板「画面位置」九宫格里的一枚按钮：一组对齐组合 + 选中态。
+/// 九宫格由 XAML 的 3 列 UniformGrid 铺开，所以这里只提供标签、命令参数与是否选中。
+/// </summary>
+public sealed class VideoAlignmentOptionViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public VideoAlignmentOptionViewModel(VideoAlignmentPreset preset, RelayCommand<string> command)
+    {
+        Preset = preset ?? throw new ArgumentNullException(nameof(preset));
+        Command = command ?? throw new ArgumentNullException(nameof(command));
+    }
+
+    /// <summary>Core 里的那一条（横向 / 纵向规范值 + 中文标签）。</summary>
+    public VideoAlignmentPreset Preset { get; }
+
+    /// <summary>点它要执行的命令（由 <see cref="ComponentItemViewModel"/> 提供）。</summary>
+    public RelayCommand<string> Command { get; }
+
+    public string X => Preset.X;
+
+    public string Y => Preset.Y;
+
+    public string Label => Preset.Label;
+
+    /// <summary>悬停说明（含英文规范值，方便对照 settings.json）。</summary>
+    public string ToolTip => $"{Preset.Label}（{Preset.X} / {Preset.Y}）";
+
+    /// <summary>命令参数，形如 <c>Left,Top</c>（Core 里两个规范值）。</summary>
+    public string Parameter => Preset.X + "," + Preset.Y;
+
+    /// <summary>这一格是不是当前选中的组合（九宫格高亮用它）。</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        internal set => SetProperty(ref _isSelected, value);
+    }
+}
+
+/// <summary>
 /// 画布上的一个组件：包装 Core 的 <see cref="LockScreenComponent"/>，负责三件事：
 /// <list type="number">
 /// <item>把编辑结果直接写回模型对象（模型仍是渲染层唯一的数据源）；</item>
@@ -131,6 +171,7 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     private readonly LockScreenComponent _component;
     private readonly List<FontOption> _fontOptions;
+    private readonly List<VideoAlignmentOptionViewModel> _videoAlignmentOptions;
 
     private double _scale;
     private double _canvasWidth;
@@ -184,6 +225,11 @@ public sealed class ComponentItemViewModel : ObservableObject
 
         BrowseBackgroundImageCommand = new RelayCommand(BrowseBackgroundImage);
         PickWallpaperEngineVideoCommand = new RelayCommand(PickWallpaperEngineVideo);
+        SetVideoAlignmentCommand = new RelayCommand<string>(ApplyVideoAlignment);
+        _videoAlignmentOptions = VideoAlignment.Presets
+            .Select(preset => new VideoAlignmentOptionViewModel(preset, SetVideoAlignmentCommand))
+            .ToList();
+        SyncVideoAlignmentSelection();
     }
 
     /// <summary>模型字段被改动（拖拽 / 属性面板 / 命令）时触发，编辑器用它标记「有未保存修改」。</summary>
@@ -201,6 +247,9 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     /// <summary>「选择壁纸…」：打开 Wallpaper Engine 视频壁纸选择器，把视频路径填进 BackgroundWeVideoPath。</summary>
     public RelayCommand PickWallpaperEngineVideoCommand { get; }
+
+    /// <summary>九宫格命令：参数形如 <c>Left,Top</c>，同时写横向与纵向两个字段。</summary>
+    public RelayCommand<string> SetVideoAlignmentCommand { get; }
 
     // ---------------- 只读 / 分类 ----------------
 
@@ -589,6 +638,76 @@ public sealed class ComponentItemViewModel : ObservableObject
         }
     }
 
+    // ---- 画面位置（九宫格）--------------------------------------------------
+    // 只在 UniformToFill 下有意义：画面被等比放大到铺满画布，多出来的那条边会被裁掉，
+    // 用户在这里选保留哪一块。其它填充方式的九宫格置灰（见 IsVideoAlignmentEnabled）。
+
+    /// <summary>九宫格的九枚按钮（顺序与 Core 的 <see cref="VideoAlignment.Presets"/> 一致）。</summary>
+    public IReadOnlyList<VideoAlignmentOptionViewModel> VideoAlignmentOptions => _videoAlignmentOptions;
+
+    /// <summary>
+    /// 横向「画面位置」：Left / Center / Right。读写都按 Core 的规则收敛（别名 / 大小写 / 数字都认），
+    /// 认不出退回 Center，所以九宫格永远能高亮到一个格子。
+    /// </summary>
+    public string BackgroundVideoAlignX
+    {
+        get => _component.BackgroundVideoAlignX;
+        set
+        {
+            var next = VideoAlignment.NormalizeX(value);
+            if (string.Equals(_component.BackgroundVideoAlignX, next, StringComparison.Ordinal))
+                return;
+
+            _component.BackgroundVideoAlignX = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(VideoAlignmentLabel));
+            SyncVideoAlignmentSelection();
+            MarkChanged();
+        }
+    }
+
+    /// <summary>纵向「画面位置」：Top / Center / Bottom。规则与 <see cref="BackgroundVideoAlignX"/> 相同。</summary>
+    public string BackgroundVideoAlignY
+    {
+        get => _component.BackgroundVideoAlignY;
+        set
+        {
+            var next = VideoAlignment.NormalizeY(value);
+            if (string.Equals(_component.BackgroundVideoAlignY, next, StringComparison.Ordinal))
+                return;
+
+            _component.BackgroundVideoAlignY = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(VideoAlignmentLabel));
+            SyncVideoAlignmentSelection();
+            MarkChanged();
+        }
+    }
+
+    /// <summary>
+    /// 九宫格是否可点：只有「铺满并裁切」（UniformToFill）会真的裁掉画面的一部分。
+    /// Uniform 完整显示、Fill 拉伸、None 原始尺寸，这三种下位置字段不参与渲染（见
+    /// <see cref="VideoAlignment.EffectiveX"/>），所以置灰并给出提示。
+    /// </summary>
+    public bool IsVideoAlignmentEnabled => VideoAlignment.IsCropOnly(_component.BackgroundVideoStretch);
+
+    /// <summary>当前选中组合的中文标签（「左上」/「居中」/…），属性面板做一句摘要。</summary>
+    public string VideoAlignmentLabel =>
+        VideoAlignment.LabelFor(_component.BackgroundVideoAlignX, _component.BackgroundVideoAlignY);
+
+    /// <summary>九宫格下面的提示：可用时说明语义，置灰时说明为什么。</summary>
+    public string VideoAlignmentHint => IsVideoAlignmentEnabled
+        ? "只有「铺满并裁切」会裁掉画面的一部分：九宫格选保留哪一块，其余被裁；视频比例与画布一致时选哪个都一样。"
+        : $"画面位置只在「铺满并裁切」下起作用。当前是「{VideoStretchLabel}」，画面不会被裁掉，所以九宫格已置灰。";
+
+    private string VideoStretchLabel => LockScreenBackground.NormalizeVideoStretch(_component.BackgroundVideoStretch) switch
+    {
+        "Uniform" => "完整显示，留黑边",
+        "Fill" => "拉伸铺满（不保持比例）",
+        "None" => "原始尺寸居中",
+        _ => "铺满并裁切",
+    };
+
     /// <summary>纯色（#RRGGBB / #AARRGGBB）。与文字颜色 <see cref="Color"/> 是两个字段。</summary>
     public string BackgroundColor
     {
@@ -703,6 +822,12 @@ public sealed class ComponentItemViewModel : ObservableObject
         OnPropertyChanged(nameof(IsBackgroundVideoMode));
         OnPropertyChanged(nameof(BackgroundVideoStretch));
         OnPropertyChanged(nameof(SelectedVideoStretch));
+        OnPropertyChanged(nameof(BackgroundVideoAlignX));
+        OnPropertyChanged(nameof(BackgroundVideoAlignY));
+        OnPropertyChanged(nameof(VideoAlignmentLabel));
+        OnPropertyChanged(nameof(IsVideoAlignmentEnabled));
+        OnPropertyChanged(nameof(VideoAlignmentHint));
+        SyncVideoAlignmentSelection();
         MarkChanged();
     }
 
@@ -740,6 +865,33 @@ public sealed class ComponentItemViewModel : ObservableObject
 
         if (SelectedMode != BackgroundMode.WallpaperEngineVideo)
             SelectedBackgroundMode = BackgroundModeChoiceList.First(o => o.Mode == BackgroundMode.WallpaperEngineVideo);
+    }
+
+    /// <summary>九宫格点击：参数形如 "Left,Top"，两个值都按 Core 的规则收敛后写回模型。</summary>
+    private void ApplyVideoAlignment(string? parameter)
+    {
+        if (string.IsNullOrWhiteSpace(parameter))
+            return;
+
+        var parts = parameter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length != 2)
+            return;
+
+        BackgroundVideoAlignX = parts[0];
+        BackgroundVideoAlignY = parts[1];
+    }
+
+    /// <summary>把九宫格高亮同步到模型里的两个字段（属性面板一改、填充方式一变都刷新）。</summary>
+    private void SyncVideoAlignmentSelection()
+    {
+        var x = VideoAlignment.NormalizeX(_component.BackgroundVideoAlignX);
+        var y = VideoAlignment.NormalizeY(_component.BackgroundVideoAlignY);
+
+        foreach (var option in _videoAlignmentOptions)
+        {
+            option.IsSelected = string.Equals(option.X, x, StringComparison.Ordinal)
+                && string.Equals(option.Y, y, StringComparison.Ordinal);
+        }
     }
 
     // ---------------- 属性面板的下拉代理 ----------------

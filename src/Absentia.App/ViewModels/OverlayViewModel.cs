@@ -30,6 +30,8 @@ public sealed class OverlayViewModel : ObservableObject
     private ImageSource? _backgroundFrame;
     private Uri? _backgroundVideoSource;
     private string _backgroundVideoStretch = LockScreenBackground.DefaultVideoStretch;
+    private string _backgroundVideoAlignX = VideoAlignment.DefaultX;
+    private string _backgroundVideoAlignY = VideoAlignment.DefaultY;
     private Brush? _backgroundPlaceholder;
     private double _backgroundOpacity = 1.0;
     private double _backgroundBlur;
@@ -137,6 +139,25 @@ public sealed class OverlayViewModel : ObservableObject
         private set => SetProperty(ref _backgroundVideoStretch, value);
     }
 
+    /// <summary>
+    /// 视频层的横向「画面位置」（WPF <c>HorizontalAlignment</c> 的名字，见
+    /// <see cref="LockScreenComponent.BackgroundVideoAlignX"/>）。由
+    /// <see cref="VideoAlignment.EffectiveX"/> 收敛：只有 UniformToFill 用用户选的位置，
+    /// 其它填充方式一律 Center（等于加这个选项之前的样子）。
+    /// </summary>
+    public string BackgroundVideoAlignX
+    {
+        get => _backgroundVideoAlignX;
+        private set => SetProperty(ref _backgroundVideoAlignX, value);
+    }
+
+    /// <inheritdoc cref="BackgroundVideoAlignX"/>
+    public string BackgroundVideoAlignY
+    {
+        get => _backgroundVideoAlignY;
+        private set => SetProperty(ref _backgroundVideoAlignY, value);
+    }
+
     /// <summary>视频层要不要显示；播放失败（<see cref="ReportVideoFailure"/>）后会切回 false。</summary>
     public bool ShowBackgroundVideo
     {
@@ -189,6 +210,8 @@ public sealed class OverlayViewModel : ObservableObject
         BackgroundOpacity = LockScreenBackground.ClampOpacity(background?.BackgroundOpacity ?? 1.0);
         BackgroundBlur = LockScreenBackground.ClampBlur(background?.BackgroundBlur ?? 0.0);
         BackgroundVideoStretch = LockScreenBackground.NormalizeVideoStretch(background?.BackgroundVideoStretch);
+        BackgroundVideoAlignX = VideoAlignment.EffectiveX(background?.BackgroundVideoAlignX, BackgroundVideoStretch);
+        BackgroundVideoAlignY = VideoAlignment.EffectiveY(background?.BackgroundVideoAlignY, BackgroundVideoStretch);
 
         var color = BackgroundVisuals.SolidBrush(background?.BackgroundColor);
         _backgroundPlaceholder = null;

@@ -4,6 +4,24 @@ using System.Text.Json;
 namespace Absentia.Core;
 
 /// <summary>
+/// 一款视频壁纸的来源：
+/// <list type="bullet">
+/// <item><see cref="Workshop"/>：扫描 <c>steamapps\workshop\content\431960\*\project.json</c> 得到，
+/// 内容就是 <c>type = "video"</c> 的壁纸自己的 mp4；</item>
+/// <item><see cref="PrerenderedMpkg"/>：用户手动导入的 <c>.mpkg</c>（WE 移动端把 Scene 场景壁纸
+/// 预渲染成视频后导出），视频从解包缓存里播放。WE 不支持自动导出，所以只能手动导入。</item>
+/// </list>
+/// </summary>
+public enum WallpaperEngineVideoSource
+{
+    /// <summary>workshop 里的 WE 视频壁纸（默认值，等于加导入功能之前的所有条目）。</summary>
+    Workshop = 0,
+
+    /// <summary>从 mpkg 解包出来的「预渲染」视频（场景壁纸的录像）。</summary>
+    PrerenderedMpkg = 1,
+}
+
+/// <summary>
 /// 一款可以直接播放的 Wallpaper Engine 视频壁纸（<c>project.json</c> 里 <c>type = "video"</c>）。
 /// <para>
 /// 为什么只收 video 类型：<c>type = "Scene"</c> 的壁纸是把 <c>scene.pkg</c> 交给 WE 自己的引擎渲染的
@@ -14,8 +32,19 @@ namespace Absentia.Core;
 /// </summary>
 public sealed class WallpaperEngineVideo
 {
-    /// <summary>workshop 目录名（壁纸 id，例如 <c>3790716675</c>）。</summary>
+    /// <summary>workshop 目录名（壁纸 id，例如 <c>3790716675</c>）；导入的条目用 mpkg 文件名去扩展名。</summary>
     public string WorkshopId { get; init; } = string.Empty;
+
+    /// <summary>这一条从哪来：扫描 workshop 得到的「WE 视频」，还是手动导入的 mpkg 预渲染视频。</summary>
+    public WallpaperEngineVideoSource Source { get; init; } = WallpaperEngineVideoSource.Workshop;
+
+    /// <summary>导入来源的 mpkg 绝对路径；扫描出来的条目为 null。用来提示用户「这条是从哪个包来的」。</summary>
+    public string? MpkgPath { get; init; }
+
+    /// <summary>列表卡片上区分来源的标签：「WE 视频」/「预渲染（mpkg）」。</summary>
+    public string SourceLabel => Source == WallpaperEngineVideoSource.PrerenderedMpkg
+        ? "预渲染（mpkg）"
+        : "WE 视频";
 
     /// <summary>显示标题：优先 <c>project.json</c> 的 <c>title</c>，为空时退到视频文件名。</summary>
     public string Title { get; init; } = string.Empty;

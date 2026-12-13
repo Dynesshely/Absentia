@@ -86,6 +86,8 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private ImageSource? _canvasBackgroundFrame;
     private ImageSource? _canvasBackgroundVideoPreview;
     private string _canvasVideoStretch = LockScreenBackground.DefaultVideoStretch;
+    private string _canvasVideoAlignX = VideoAlignment.DefaultX;
+    private string _canvasVideoAlignY = VideoAlignment.DefaultY;
     private double _canvasBackgroundOpacity = 1.0;
     private double _canvasBackgroundBlur;
     private bool _canvasShowColor;
@@ -718,6 +720,24 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 画布上视频画面的横向位置（WPF <c>HorizontalAlignment</c> 的名字）。
+    /// 与真实遮罩同源：<see cref="VideoAlignment.EffectiveX"/> 只在 UniformToFill 下用用户选的位置，
+    /// 其它填充方式居中，所以编辑器里看到的裁切方向与锁屏一致。
+    /// </summary>
+    public string CanvasVideoAlignX
+    {
+        get => _canvasVideoAlignX;
+        private set => SetProperty(ref _canvasVideoAlignX, value);
+    }
+
+    /// <summary>画布上视频画面的纵向位置，规则同 <see cref="CanvasVideoAlignX"/>。</summary>
+    public string CanvasVideoAlignY
+    {
+        get => _canvasVideoAlignY;
+        private set => SetProperty(ref _canvasVideoAlignY, value);
+    }
+
+    /// <summary>
     /// 画布上「视频画面」矩形的宽（预览像素）。按视频真实宽高比 × 填充方式算出来，
     /// 由 XAML 绑到包住 preview 图的那层 Grid 上；读不到视频尺寸时 = 画布宽（退回按画布比例铺满）。
     /// </summary>
@@ -788,6 +808,8 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         CanvasBackgroundOpacity = LockScreenBackground.ClampOpacity(active?.BackgroundOpacity ?? 1.0);
         CanvasBackgroundBlur = LockScreenBackground.ClampBlur(active?.BackgroundBlur ?? 0.0);
         CanvasVideoStretch = LockScreenBackground.NormalizeVideoStretch(active?.BackgroundVideoStretch);
+        CanvasVideoAlignX = VideoAlignment.EffectiveX(active?.BackgroundVideoAlignX, CanvasVideoStretch);
+        CanvasVideoAlignY = VideoAlignment.EffectiveY(active?.BackgroundVideoAlignY, CanvasVideoStretch);
 
         var color = BackgroundVisuals.SolidBrush(active?.BackgroundColor);
         CanvasBackgroundBrush = color;

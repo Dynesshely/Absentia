@@ -28,6 +28,8 @@
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
         <mvvm:VideoStretchConverter x:Key="VideoStretch"/>
+        <mvvm:VideoAlignXConverter x:Key="VideoAlignX"/>
+        <mvvm:VideoAlignYConverter x:Key="VideoAlignY"/>
 
         <!-- 所有组件共用的一套只读文本外观：颜色/字体/字号/对齐/字重全部来自组件属性 -->
         <Style x:Key="ComponentTextBlock" TargetType="TextBlock">
@@ -119,6 +121,9 @@
                      填充方式由背景组件的 backgroundVideoStretch 决定（默认 UniformToFill，
                      与其它背景层保持同一种铺法；可改成 Uniform / Fill / None），
                      见 VideoStretchConverter。
+                     「画面位置」由 backgroundVideoAlignX / Y 决定：UniformToFill 下内容比容器大，
+                     HorizontalAlignment / VerticalAlignment 决定露出画面的哪一部分（WPF 既有语义），
+                     其它填充方式由 VideoAlignment.EffectiveX / Y 收敛成居中。
             模糊由代码隐藏层套 BlurEffect（Radius 要按窗口缩放换算，XAML 里算不了）。
         -->
         <Grid x:Name="BackgroundHost" Opacity="{Binding BackgroundOpacity}">
@@ -130,6 +135,8 @@
                    Visibility="{Binding ShowWallpaper, Converter={StaticResource BoolToVis}}"/>
             <MediaElement x:Name="BackgroundVideo"
                           Stretch="{Binding BackgroundVideoStretch, Converter={StaticResource VideoStretch}}"
+                          HorizontalAlignment="{Binding BackgroundVideoAlignX, Converter={StaticResource VideoAlignX}}"
+                          VerticalAlignment="{Binding BackgroundVideoAlignY, Converter={StaticResource VideoAlignY}}"
                           IsMuted="True"
                           LoadedBehavior="Manual"
                           UnloadedBehavior="Manual"

@@ -179,6 +179,51 @@ public sealed class VideoStretchConverter : IValueConverter
     };
 }
 
+/// <summary>
+/// 视频壁纸横向「画面位置」（<see cref="LockScreenComponent.BackgroundVideoAlignX"/>）→ WPF
+/// <see cref="HorizontalAlignment"/>。只有 UniformToFill 下才有意义：内容比容器大时对齐方式决定
+/// 裁掉哪一边（WPF 既有语义）。
+/// </summary>
+public sealed class VideoAlignXConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        ToHorizontalAlignment(value as string);
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+
+    /// <summary>字符串 → HorizontalAlignment；识别不出时退回 Center（改动前写死的居中裁切）。</summary>
+    public static HorizontalAlignment ToHorizontalAlignment(string? text) =>
+        VideoAlignment.NormalizeX(text) switch
+        {
+            "Left" => HorizontalAlignment.Left,
+            "Right" => HorizontalAlignment.Right,
+            _ => HorizontalAlignment.Center,
+        };
+}
+
+/// <summary>
+/// 视频壁纸纵向「画面位置」（<see cref="LockScreenComponent.BackgroundVideoAlignY"/>）→ WPF
+/// <see cref="VerticalAlignment"/>，规则与 <see cref="VideoAlignXConverter"/> 对称。
+/// </summary>
+public sealed class VideoAlignYConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        ToVerticalAlignment(value as string);
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+
+    /// <summary>字符串 → VerticalAlignment；识别不出时退回 Center。</summary>
+    public static VerticalAlignment ToVerticalAlignment(string? text) =>
+        VideoAlignment.NormalizeY(text) switch
+        {
+            "Top" => VerticalAlignment.Top,
+            "Bottom" => VerticalAlignment.Bottom,
+            _ => VerticalAlignment.Center,
+        };
+}
+
 /// <summary>数值偏移（参数如 "+2.5"）：提示卡片里高亮行比正文大一档，但不额外加字段。</summary>
 public sealed class DoubleOffsetConverter : IValueConverter
 {

@@ -98,6 +98,8 @@ public static class LockScreenComponentFactory
             BackgroundImagePath = source.BackgroundImagePath,
             BackgroundWeVideoPath = source.BackgroundWeVideoPath,
             BackgroundVideoStretch = source.BackgroundVideoStretch,
+            BackgroundVideoAlignX = source.BackgroundVideoAlignX,
+            BackgroundVideoAlignY = source.BackgroundVideoAlignY,
             BackgroundColor = source.BackgroundColor,
             BackgroundOpacity = source.BackgroundOpacity,
             BackgroundBlur = source.BackgroundBlur,

@@ -69,6 +69,27 @@ public partial class WallpaperEngineVideoPickerWindow : ChromeWindow
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;
 
+    /// <summary>
+    /// 「从 .mpkg 导入…」：选文件 → 交给 ViewModel 在后台解包（进度 / 失败原因都显示在对话框顶部）。
+    /// 文件对话框放 code-behind，ViewModel 只负责「给一个路径 → 解包 → 加进列表并选中」，
+    /// 这样导入逻辑以后要单测 / 复用都不必拉起 WPF 对话框。
+    /// </summary>
+    private async void ImportMpkg_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择 Wallpaper Engine 导出的 .mpkg",
+            Filter = "Wallpaper Engine 壁纸包 (*.mpkg)|*.mpkg|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+
+        if (dialog.ShowDialog(this) != true)
+            return;
+
+        await _viewModel.ImportAsync(dialog.FileName);
+    }
+
     private void ItemsList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (!_viewModel.HasSelection)

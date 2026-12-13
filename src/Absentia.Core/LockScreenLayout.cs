@@ -156,6 +156,41 @@ public sealed class LockScreenComponent
         set => _backgroundVideoStretch = LockScreenBackground.NormalizeVideoStretch(value);
     }
 
+    private string _backgroundVideoAlignX = VideoAlignment.DefaultX;
+    private string _backgroundVideoAlignY = VideoAlignment.DefaultY;
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式的「画面位置」横向：<c>Left</c> / <c>Center</c>（默认）/ <c>Right</c>。
+    /// <para>
+    /// 只对 <c>UniformToFill</c> 有意义：等比放大后被裁掉的那条边上，保留画面的哪一侧。渲染层把它
+    /// 翻译成 WPF <c>MediaElement</c> 的 <c>HorizontalAlignment</c>（<c>UniformToFill</c> 下内容比容器大，
+    /// 对齐方式决定露出哪一块，这是 WPF 既有语义）。其它填充方式下渲染层按 Center 处理
+    /// （见 <see cref="VideoAlignment.EffectiveX"/>）。
+    /// </para>
+    /// <para>
+    /// 存字符串而不是 WPF 枚举：Core 不依赖 WPF；C++ overlay 与手写 settings.json 也能直接读写。
+    /// 反序列化走 <see cref="VideoAlignXJsonConverter"/> 的宽松解析（别名 / 大小写 / 数字 0~2 都认），
+    /// 认不出的值退回 <see cref="VideoAlignment.DefaultX"/>；属性 setter 也做同样的收敛。
+    /// </para>
+    /// </summary>
+    [JsonConverter(typeof(VideoAlignXJsonConverter))]
+    public string BackgroundVideoAlignX
+    {
+        get => _backgroundVideoAlignX;
+        set => _backgroundVideoAlignX = VideoAlignment.NormalizeX(value);
+    }
+
+    /// <summary>
+    /// wallpaperEngineVideo 模式的「画面位置」纵向：<c>Top</c> / <c>Center</c>（默认）/ <c>Bottom</c>。
+    /// 规则与 <see cref="BackgroundVideoAlignX"/> 相同，走 <see cref="VideoAlignYJsonConverter"/> 的宽松解析。
+    /// </summary>
+    [JsonConverter(typeof(VideoAlignYJsonConverter))]
+    public string BackgroundVideoAlignY
+    {
+        get => _backgroundVideoAlignY;
+        set => _backgroundVideoAlignY = VideoAlignment.NormalizeY(value);
+    }
+
     /// <summary>color 模式（以及 image 加载失败时的兜底）的纯色，#RRGGBB 或 #AARRGGBB。</summary>
     public string? BackgroundColor { get; set; } = LockScreenBackground.DefaultColor;
 
