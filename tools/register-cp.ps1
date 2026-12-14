@@ -1,6 +1,6 @@
 # 注册 Absentia Credential Provider（必须以管理员运行）
 # 用法：右键"以管理员身份运行" PowerShell，执行
-#   Set-Location <repo-root>
+#   Set-Location <仓库根目录>
 #   pwsh -File tools\register-cp.ps1
 param(
     [string]$DllPath = (Join-Path $PSScriptRoot '..\artifacts\cp\AbsentiaCredentialProvider.dll'),

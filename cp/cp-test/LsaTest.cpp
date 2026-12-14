@@ -36,7 +36,7 @@ int wmain(int argc, wchar_t** argv)
 {
     const wchar_t* domain = argc > 1 ? argv[1] : L".";
     const wchar_t* user = argc > 2 ? argv[2] : L"Laber 001";
-    const wchar_t* password = argc > 3 ? argv[3] : L"<redacted-password>";
+    const wchar_t* password = argc > 3 ? argv[3] : L"";   // 密码只能从命令行传入，不要把任何真实密码写进仓库
     const bool useMsv = argc > 4 && _wcsicmp(argv[4], L"msv") == 0;
 
     LSA_HANDLE lsa = nullptr;
