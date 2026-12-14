@@ -88,6 +88,19 @@ static const int g_escapeLen = 5;
 static const UINT WM_APP_ESCAPE_MATCHED = WM_APP + 1;
 static volatile LONG g_escapeMatched = 0;
 
+// ---- 「overlay 已经能接住点击」的到达信号 ----------------------------------
+// 点击会落到最前面那个窗口：LogonUI 在前面就落到它身上（它借此切到凭据界面），
+// overlay 在前面就落到 overlay 身上。所以 overlay 自己收到 WM_LBUTTONDOWN 就是
+// 「它已经在最前」的直接证据。真实点击与我们自己合成的点击一样算 —— 进入 overlay
+// 的点击循环正是靠 overlay 自己"吃到"一次点击来收敛的。
+// WndProc 里只置这个标志，不做任何耗时操作（钩子 / 重绘约定）。
+static volatile LONG g_overlayReceivedClick = 0;
+
+static bool OverlayReceivedClick()
+{
+    return InterlockedCompareExchange(&g_overlayReceivedClick, 0, 0) != 0;
+}
+
 // ---- 单实例保护 ------------------------------------------------------------
 // 一个会话只允许一个 overlay。历史上服务的 WatchThread 与 WTS_SESSION_LOCK 两条拉起
 // 路径没有互斥（supervisor.log 同一秒两条 "overlay launcher started"），两个进程各装
@@ -163,9 +176,34 @@ static bool PokeWithHidPoke(int timeoutMs)
     return wait == WAIT_OBJECT_0 && code == 0;
 }
 
+// 送出一次点击：优先走 HidPoke（虚拟 HID 鼠标，内核输入栈级别），不可用时回退 SendInput。
+// 首次点击与「进入 overlay 的点击循环」共用这一条路径，两者只差 HidPoke 的超时。
+// 返回值 = 至少有一条路径把点击交出去了（不一定保证它真的落在目标窗口上）。
+static bool SendPokeClickOnce(int hidPokeTimeoutMs)
+{
+    if (PokeWithHidPoke(hidPokeTimeoutMs))
+    {
+        Log("poke: virtual HID click sent via HidPoke");
+        return true;
+    }
+
+    // 驱动不可用时才回退（结果可能无效，但至少保留原行为）
+    Log("poke: HidPoke unavailable, fallback to SendInput");
+    SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
+    INPUT down = {};
+    down.type = INPUT_MOUSE;
+    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    SendInput(1, &down, sizeof(INPUT));
+    Sleep(60);
+    INPUT up = {};
+    up.type = INPUT_MOUSE;
+    up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    SendInput(1, &up, sizeof(INPUT));
+    return true;
+}
+
 // 用户明确授权：用一次点击让 LogonUI 从「锁屏第一屏」切到凭据界面。
 // 实测点一下之后 overlay 就能稳定显示，所以这里把它自动化。
-// 优先走 HidPoke（虚拟 HID 鼠标，内核输入栈级别），不可用时回退 SendInput。
 //
 // 返回值 = 这一次真的把点击送出去了（调用方据此决定要不要等 LogonUI 切换完）。
 static bool PokeLogonUI()
@@ -188,26 +226,7 @@ static bool PokeLogonUI()
     }
 
     Log("PokeLogonUI: LogonUI ready hwnd=%p, sending click", logonUi);
-
-    if (PokeWithHidPoke(15000))
-    {
-        Log("PokeLogonUI: virtual HID click sent via HidPoke");
-        return true;
-    }
-
-    // 驱动不可用时才回退（结果可能无效，但至少保留原行为）
-    Log("PokeLogonUI: HidPoke unavailable, fallback to SendInput");
-    SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
-    INPUT down = {};
-    down.type = INPUT_MOUSE;
-    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    SendInput(1, &down, sizeof(INPUT));
-    Sleep(60);
-    INPUT up = {};
-    up.type = INPUT_MOUSE;
-    up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    SendInput(1, &up, sizeof(INPUT));
-    return true;
+    return SendPokeClickOnce(15000);
 }
 
 // 独立桌面：overlay 跑在这里，LogonUI 在 Winlogon 桌面上完全不可见，
@@ -5354,9 +5373,134 @@ static void RestoreLogonUI()
     Log("restored LogonUI hwnd=%p（z-order 提到最前 + 整窗重绘 + DwmFlush）", g_logonUiHwnd);
 }
 
+// ---- 进入 overlay 的点击循环 ------------------------------------------------
+// 以前只 PokeLogonUI() 点一次：LogonUI 没及时切到凭据界面、或者 overlay 没真正抢到
+// 最前时，用户还得自己补一下。点击只会落到最前面的窗口，所以"再补一下"可以交给程序：
+// 按住固定间隔反复合成点击，直到 overlay 自己收到一次 WM_LBUTTONDOWN —— 那一击落在
+// 我们窗口上，就证明它已经在前台、能接住用户输入，循环结束。
+//
+// 状态机（attempt 从 1 开始，每轮 = 顶到最前 → 点一次 → 等 interval → 派发鼠标消息 → 读标志）：
+//
+//   START（清零 g_overlayReceivedClick）
+//     └─ attempt < max 且 elapsed < timeout ──> RAISE+POKE ──> 标志=1 ? ──是──> CONFIRMED（返回 true）
+//                                                  │              └─否──> 下一轮
+//                                                  ├─ attempt = max ───────────> GIVE_UP(attempts)
+//                                                  ├─ elapsed >= timeout ──────> GIVE_UP(timeout)
+//                                                  └─ 透明窗口 && 点击点穿透 ───> GIVE_UP(click-through)
+//
+// 终止条件必须都在：绝不能无上限地一直点（用户会看到光标一直跳、屏幕一直闪）。
+// 返回 false 也不阻塞 overlay 显示 —— 主循环每 500ms 还会把它顶回最前。
+//
+// 最后那条是透明模式专用的：分层窗口里 alpha=0 的像素本来就"点击穿透"，
+// 中心点若是透出来的空白，这一击注定落到 LogonUI 上，循环再点也等不到标志。
+// 判据见下面的 LayerClickPointTransparent()。
+
+// 点击点（屏幕中心）在最近一帧分层画面里是不是 alpha=0。
+// 分层窗口（UpdateLayeredWindow per-pixel alpha）里 alpha=0 的像素不接受点击，
+// 这一击会直接穿到下层 LogonUI 上，循环再点也等不到 WM_LBUTTONDOWN。
+static bool LayerClickPointTransparent()
+{
+    if (!g_layered || !g_layerA.bits || g_layerA.width <= 0 || g_layerA.height <= 0)
+        return false;
+
+    const size_t index = ((size_t)(g_layerA.height / 2) * (size_t)g_layerA.width +
+                          (size_t)(g_layerA.width / 2));
+    return ((const BYTE*)g_layerA.bits)[index * 4 + 3] == 0;
+}
+
+static bool PokeUntilOverlayGetsClick(HWND hwnd)
+{
+    const int kIntervalMs = 500;          // 两次点击的间隔（400~600ms 内，够 LogonUI 反应）
+    const int kMaxAttempts = 10;          // 最多点 10 次
+    const ULONGLONG kTimeoutMs = 8000;    // 总超时 8s（含每次 HidPoke 的耗时）
+    const int kHidPokeTimeoutMs = 4000;   // 循环里单次 HidPoke 的超时：比首次短，保证总时长可控
+
+    InterlockedExchange(&g_overlayReceivedClick, 0);
+    const ULONGLONG start = GetTickCount64();
+    int attempts = 0;
+    bool sentAny = false;
+
+    Log("poke-loop: start（interval=%dms max=%d timeout=%llums）",
+        kIntervalMs, kMaxAttempts, (unsigned long long)kTimeoutMs);
+
+    while (attempts < kMaxAttempts)
+    {
+        const ULONGLONG elapsed = GetTickCount64() - start;
+        if (elapsed >= kTimeoutMs)
+        {
+            Log("poke-loop: timeout 放弃 elapsed=%llums attempts=%d received=%d",
+                (unsigned long long)elapsed, attempts, (int)OverlayReceivedClick());
+            return false;
+        }
+
+        ++attempts;
+
+        // 每轮都重新顶到最前 + 抢前台：我们等待期间 LogonUI 可能又把 z-order / 前台抢回去。
+        // 顺序很重要：先让 overlay 在最前，这一击才有可能落在它身上。
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        ForceForeground(hwnd);
+        // 空窗口也能接住点击，但用户看到的是"没内容的窗口"；先让它把第一帧画出来。
+        UpdateWindow(hwnd);
+
+        const bool sent = SendPokeClickOnce(kHidPokeTimeoutMs);
+        sentAny = sentAny || sent;
+
+        // 鼠标消息是投递到线程消息队列的：不派发就永远进不了 WndProc，标志也就不会被置上。
+        // 这里只捞鼠标按键消息（WM_LBUTTONDOWN..WM_LBUTTONUP），WM_PAINT / WM_QUIT 等
+        // 全部留给主循环，行为与以前一致。
+        const ULONGLONG waitUntil = GetTickCount64() + (ULONGLONG)kIntervalMs;
+        while (!OverlayReceivedClick())
+        {
+            MSG msg;
+            while (PeekMessageW(&msg, hwnd, WM_LBUTTONDOWN, WM_LBUTTONUP, PM_REMOVE))
+                DispatchMessageW(&msg);
+
+            if (OverlayReceivedClick() || GetTickCount64() >= waitUntil)
+                break;
+
+            Sleep(15);
+        }
+
+        const ULONGLONG spent = GetTickCount64() - start;
+        if (OverlayReceivedClick())
+        {
+            Log("poke-loop: OK attempt=%d/%d sent=%d elapsed=%llums —— overlay 已收到点击，位于最前",
+                attempts, kMaxAttempts, (int)sent, (unsigned long long)spent);
+            return true;
+        }
+
+        // 透明模式提前收手：中心点在最近一帧里是 alpha=0，这一击注定穿透到 LogonUI，
+        // 再点多少次都不可能走到 overlay 的 WndProc —— 别让用户看着光标连点好几秒。
+        // （画面里中心若正好是时钟/卡片这类不透明组件，就照常继续循环。）
+        if (LayerClickPointTransparent())
+        {
+            Log("poke-loop: 放弃 attempt=%d/%d elapsed=%llums —— 点击点透明（分层窗口点击穿透），"
+                "这一击落在下层窗口上，继续点也等不到点击",
+                attempts, kMaxAttempts, (unsigned long long)spent);
+            return false;
+        }
+
+        Log("poke-loop: attempt=%d/%d sent=%d elapsed=%llums 尚未收到点击，继续",
+            attempts, kMaxAttempts, (int)sent, (unsigned long long)spent);
+    }
+
+    Log("poke-loop: 放弃 attempts=%d/%d sentAny=%d elapsed=%llums —— 未确认 overlay 收到点击",
+        attempts, kMaxAttempts, (int)sentAny, (unsigned long long)(GetTickCount64() - start));
+    return false;
+}
+
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+
+    // 点击到达 overlay 的唯一证据：这一击落在了我们窗口上（真实点击 / 我们自己的合成点击都算）。
+    // 只置标志，绝不在这里做钩子、重绘、文件 IO 之类的耗时操作。
+    if (m == WM_LBUTTONDOWN)
+    {
+        InterlockedExchange(&g_overlayReceivedClick, 1);
+        return 0;
+    }
     // 只剩 5 秒一次的兜底刷新；秒刷新由主循环按 GetLocalTime 驱动，不再走这里。
     // 注意 InvalidateRect(FALSE) 只是标记脏区，真正的绘制在 WM_PAINT 里走
     // PaintFrame → PaintBackground，所以这条路径**确实会重新尝试**图片 / WE 分支；
@@ -5564,6 +5708,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     ShowWindow(hwnd, SW_SHOW);
     ForceForeground(hwnd);
 
+    // 钩子必须在 overlay 一可见就装上：下面的点击循环最长要跑 5 秒，这段时间不吞键的话，
+    // 用户抢先按下的键会落到 LogonUI 的凭据输入框里。
+    HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
+    Log("keyboard hook installed=%d", hook != nullptr);
+
+    // 上面那一次 PokeLogonUI 只保证 LogonUI 开始切换；它可能还没切完，overlay 也可能
+    // 没真正抢到最前。这里继续按 500ms 间隔合成点击，直到 overlay 自己收到 WM_LBUTTONDOWN
+    // （= 那一击落在我们窗口上，它已经在最前）。最多 10 次 / 8s，超时只记日志、照常显示。
+    PokeUntilOverlayGetsClick(hwnd);
+
     // 兜底刷新定时器：5 秒一次，只在主循环万一被外部长时间拖住时保证画面还会更新。
     // 秒刷新不再依赖它——WM_TIMER 是低优先级消息，系统会把积压的同类消息合并，
     // 主循环只要阻塞一次（管道读超时、布局重载），消息泵就停，恢复后那几秒的定时器消息
@@ -5571,9 +5725,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     // 现在时钟由主循环按 GetLocalTime 自己判断节拍（见下面的 tick 逻辑）。
     SetTimer(hwnd, 1, 5000, nullptr);
     UpdateWindow(hwnd);
-
-    HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
-    Log("keyboard hook installed=%d", hook != nullptr);
 
     // 常驻：主循环 tick 15ms（亚秒格式 8ms），状态管道每 200ms 一次，1s/6s/11s 各截一张图
     const ULONGLONG start = GetTickCount64();

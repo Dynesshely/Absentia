@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
-using System.Windows.Media;
 using Absentia.Core;
 using Absentia.Interop;
 using Point = System.Windows.Point;
@@ -112,17 +111,19 @@ public sealed class TrayHost : IDisposable
     }
 
     /// <summary>
-    /// 分隔线直接用 Border 而不是 Separator：
-    /// Separator 在 ContextMenu 里没有套用应用级隐式样式（实测 Margin 仍是系统默认 0,2,0,2）。
+    /// 分隔线必须是 Separator，不能拿 Border 顶替：
+    /// MenuBase 只把 MenuItem / Separator 当成「自带容器」，其它 UIElement 会被包进
+    /// 自动生成的 MenuItem，套上菜单项模板（含 IsHighlighted 高亮）后，
+    /// 分隔线鼠标移上去就会像可点击项一样整行高亮。
+    /// 线条外观由 Controls.xaml 的 TrayMenuSeparator 决定（1px 细线、无 hover）。
     /// </summary>
-    private static Border CreateDivider() => new()
+    private static Separator CreateDivider()
     {
-        Height = 1,
-        Background = new SolidColorBrush(Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF)),
-        Margin = new Thickness(0, 4, 0, 4),
-        HorizontalAlignment = HorizontalAlignment.Stretch,
-        SnapsToDevicePixels = true,
-    };
+        var separator = new Separator();
+        if (Application.Current?.TryFindResource("TrayMenuSeparator") is Style style)
+            separator.Style = style;
+        return separator;
+    }
 
     private static MenuItem CreateItem(string header, Action action)
     {

@@ -833,18 +833,29 @@
         </Setter>
     </Style>
 
-    <Style TargetType="Separator">
+    <!-- 托盘菜单分隔线：一条 1px 细线，鼠标移上去没有任何变化。
+         必须是 Separator，不能拿 Border 顶替：MenuBase 只把 MenuItem / Separator 当成
+         「自带容器」，其它 UIElement 会被包进自动生成的 MenuItem 里，于是套上上面那条
+         MenuItem 模板（含 IsHighlighted 高亮），整行就变成"可点击项"的样子。
+         Separator 没有 IsHighlighted，模板里也只有一条线，天然没有 hover。 -->
+    <Style x:Key="TrayMenuSeparator" TargetType="Separator">
         <!-- 负 margin 抵消菜单项的水平内缩，超出部分由菜单边框 ClipToBounds 裁掉 -->
         <Setter Property="Margin" Value="-8,4"/>
         <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Separator">
-                    <Border Height="1" Background="{StaticResource Line}" HorizontalAlignment="Stretch"/>
+                    <Border Height="1" Background="{StaticResource Line}"
+                            HorizontalAlignment="Stretch" SnapsToDevicePixels="True"/>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
+
+    <!-- 以后新增的菜单也复用同一条线：隐式样式直接基于托盘那一条 -->
+    <Style TargetType="Separator" BasedOn="{StaticResource TrayMenuSeparator}"/>
 
     <!-- ==================================================================
          文本样式 token（用于分组标题 / 表单标签，避免各处硬编码字号）
