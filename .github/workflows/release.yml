@@ -155,7 +155,8 @@ jobs:
       - name: Build C# solution
         shell: pwsh
         run: |
-          dotnet build Absentia.slnx -c Release --no-restore -m:2 -p:Version='${{ steps.version.outputs.version }}' -bl:artifacts/csharp-build.binlog
+          Remove-Item Env:Platform -ErrorAction SilentlyContinue
+          dotnet build Absentia.slnx -c Release --no-restore -m:2 -p:Platform=AnyCPU -p:Version='${{ steps.version.outputs.version }}' -bl:artifacts/csharp-build.binlog
           if ($LASTEXITCODE -ne 0) { throw 'C# 解决方案构建失败' }
 
       - name: Build C++ components
