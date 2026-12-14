@@ -2,7 +2,7 @@
 
 > 拉丁语 "absentia"（缺席）。用摄像头判断你是否在电脑前，离开就锁屏，回来就解锁。
 
-**版本：v0.5.0**
+**版本：v0.6.0**
 
 ## 它解决什么
 
@@ -68,7 +68,7 @@ AbsentiaCredentialProvider.dll（LogonUI 内）
 ## 安装
 
 ```
-Absentia-0.5.0-Setup.exe
+Absentia-0.6.0-Setup.exe
 ```
 
 安装器会：
