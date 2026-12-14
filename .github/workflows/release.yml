@@ -142,7 +142,10 @@ jobs:
       - name: Restore NuGet
         shell: pwsh
         run: |
-          dotnet restore Absentia.slnx --disable-parallel
+          # msvc-dev-cmd 会设置 MSVC 规范的环境变量 Platform=x64，
+          # dotnet 会把它当成解决方案配置 Release|x64，而 Absentia.slnx 只有 AnyCPU，导致 MSB4126。
+          Remove-Item Env:Platform -ErrorAction SilentlyContinue
+          dotnet restore Absentia.slnx --disable-parallel -p:Platform=AnyCPU
           if ($LASTEXITCODE -ne 0) { throw '解决方案还原失败' }
           dotnet restore src/Absentia.App/Absentia.App.csproj -r win-x64 --disable-parallel
           if ($LASTEXITCODE -ne 0) { throw '主程序 win-x64 还原失败' }
