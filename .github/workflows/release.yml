@@ -1,47 +1,351 @@
-name: release
+name: Release
 
+# 只有推送 vX.Y.Z（可带 -pre-release）标签才构建发布包。
+# GitHub 的 tag 过滤器是 glob 而不是正则：这里先拦掉大多数非法标签，
+# 真正严格的 SemVer 校验在第一个 job step 里做（不合法直接 fail，不产生 Release）。
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
 
 permissions:
   contents: write
 
-jobs:
-  build:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
 
-      - uses: actions/setup-dotnet@v4
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+  MSBUILDDISABLENODEREUSE: '1'
+  CONFIGURATION: Release
+
+jobs:
+  release:
+    name: Build installer and publish release
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag (strict SemVer)
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $pattern = '^v(?<major>0|[1-9]\d*)\.(?<minor>0|[1-9]\d*)\.(?<patch>0|[1-9]\d*)(?:-(?<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$'
+          if ($tag -notmatch $pattern) {
+            throw "标签 '$tag' 不是合法的发布版本。要求 vMAJOR.MINOR.PATCH 或 vMAJOR.MINOR.PATCH-<pre-release>（不接受前导零、+build 元数据；示例：v1.2.3 / v1.2.3-rc.1）。"
+          }
+          $version = $tag.Substring(1)
+          Write-Host "发布版本：$version"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding utf8
+
+      - name: Inspect proxy environment
+        shell: pwsh
+        run: |
+          # 本机踩过的坑：HTTP_PROXY 与 http_proxy 同时存在会让 MSBuild CL 任务抛 MSB6001。
+          # GitHub 托管 runner 通常没有这个组合；这里只记录变量名（不打印值）并在重名时告警。
+          $raw = & cmd.exe /d /c set
+          $proxy = @($raw | Where-Object { $_ -match '^(?i)(http_proxy|https_proxy|all_proxy|no_proxy)=' })
+          if ($proxy.Count -eq 0) {
+            Write-Host '未设置代理变量。'
+            exit 0
+          }
+          $names = $proxy | ForEach-Object { ($_ -split '=', 2)[0] }
+          Write-Host "代理变量：$($names -join ', ')"
+          $dupes = $names | Group-Object { $_.ToUpperInvariant() } | Where-Object Count -gt 1
+          if ($dupes) {
+            Write-Warning '检测到大小写重名的代理变量；如果后续 MSBuild 报 MSB6001，请优先检查这里。'
+          } else {
+            Write-Host '代理变量没有大小写重名。'
+          }
+
+      - name: Prepare artifact directories
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/*.slnx', 'global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Cache ONNX models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: onnx-${{ runner.os }}-${{ hashFiles('tools/fetch-models.ps1') }}
+
+      # 项目 global.json 固定 11.0.100（rollForward latestFeature），而 TFM 仍是 net10.0-windows。
+      # 因此这里装 .NET 11 SDK：它负责编译 net10.0 目标；运行时由 self-contained publish 自带。
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '11.0.x'
 
-      - name: Publish (self-contained single file)
-        run: >
-          dotnet publish src/Absentia.App/Absentia.App.csproj
-          -c Release -r win-x64 --self-contained true
-          -p:PublishSingleFile=true
-          -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:EnableCompressionInSingleFile=true
-          -o artifacts/publish
-
-      - name: Download models
+      - name: Show .NET SDK
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path models | Out-Null
-          Invoke-WebRequest 'https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx' -OutFile models/face_detection_yunet_2023mar.onnx
-          Invoke-WebRequest 'https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx' -OutFile models/face_recognition_sface_2021dec.onnx
-          Copy-Item models/*.onnx artifacts/publish/models/ -Force
+          dotnet --version
+          dotnet --list-sdks
 
-      - name: Install NSIS
-        run: choco install nsis -y
+      - name: Setup MSVC (v143)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-      - name: Build installer
-        run: makensis installer/absentia.nsi
+      - name: Resolve MSBuild and Windows SDK
+        id: toolchain
+        shell: pwsh
+        run: |
+          $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $vswhere = Join-Path $pf86 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw "找不到 vswhere：$vswhere" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) { throw '没有找到带 v143 C++ 工具的 Visual Studio。' }
+          $vsPath = $vsPath.Trim()
+          $msbuild = Join-Path $vsPath 'MSBuild\Current\Bin\MSBuild.exe'
+          if (-not (Test-Path -LiteralPath $msbuild)) { throw "找不到 MSBuild.exe：$msbuild" }
 
-      - name: Upload release asset
+          $sdkRoot = Join-Path $pf86 'Windows Kits\10\Include'
+          if (-not (Test-Path -LiteralPath $sdkRoot)) { throw "找不到 Windows SDK：$sdkRoot" }
+          $sdk = Get-ChildItem -LiteralPath $sdkRoot -Directory |
+            Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
+          if (-not $sdk) { throw '没有找到可用的 Windows 10/11 SDK。' }
+
+          Write-Host "Visual Studio：$vsPath"
+          Write-Host "MSBuild：$msbuild"
+          Write-Host "Windows SDK：$($sdk.Name)"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MSBUILD_PATH=$msbuild" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WINSDK_VERSION=$($sdk.Name)" -Encoding utf8
+
+      - name: Sync version from tag
+        shell: pwsh
+        run: ./tools/set-version.ps1 -Version '${{ steps.version.outputs.version }}'
+
+      - name: Show version diff
+        shell: pwsh
+        run: git diff --stat
+
+      - name: Restore NuGet
+        shell: pwsh
+        run: |
+          dotnet restore Absentia.slnx --disable-parallel
+          if ($LASTEXITCODE -ne 0) { throw '解决方案还原失败' }
+          dotnet restore src/Absentia.App/Absentia.App.csproj -r win-x64 --disable-parallel
+          if ($LASTEXITCODE -ne 0) { throw '主程序 win-x64 还原失败' }
+          dotnet restore cp/cp-test/HidPoke/HidPoke.csproj -r win-x64 --disable-parallel
+          if ($LASTEXITCODE -ne 0) { throw 'HidPoke NativeAOT 还原失败' }
+
+      - name: Build C# solution
+        shell: pwsh
+        run: |
+          dotnet build Absentia.slnx -c Release --no-restore -m:2 -p:Version='${{ steps.version.outputs.version }}' -bl:artifacts/csharp-build.binlog
+          if ($LASTEXITCODE -ne 0) { throw 'C# 解决方案构建失败' }
+
+      - name: Build C++ components
+        shell: pwsh
+        run: |
+          $projects = @(
+            'cp/AbsentiaCredentialProvider/AbsentiaCredentialProvider.vcxproj',
+            'cp/cp-test/Overlay.vcxproj',
+            'cp/cp-test/Supervisor.vcxproj',
+            'cp/cp-test/SupervisorSvc.vcxproj',
+            'cp/cp-test/TpmSeal.vcxproj'
+          )
+          New-Item -ItemType Directory -Path artifacts/msbuild-logs -Force | Out-Null
+          foreach ($project in $projects) {
+            if (-not (Test-Path -LiteralPath $project)) { throw "缺少 C++ 工程：$project" }
+            $log = Join-Path 'artifacts/msbuild-logs' ((Split-Path $project -Leaf) + '.log')
+            Write-Host "==> $project"
+            $msbuildArgs = @(
+              $project, '/nologo', '/m:2', '/v:minimal',
+              '/p:Configuration=Release', '/p:Platform=x64',
+              "/p:WindowsTargetPlatformVersion=$env:WINSDK_VERSION",
+              '/p:PreferredToolArchitecture=x64',
+              "/flp:LogFile=$log;Verbosity=normal"
+            )
+            & $env:MSBUILD_PATH @msbuildArgs
+            if ($LASTEXITCODE -ne 0) {
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 120 }
+              throw "C++ 构建失败：$project（exit $LASTEXITCODE）"
+            }
+          }
+
+      # 模型不入库。优先从 OpenCV Zoo 拉取并用固定 SHA256 校验；如确实要跳过，
+      # 在仓库 Variables 里设置 ABSENTIA_SKIP_MODELS=true（安装器仍能打包，程序会提示模型缺失）。
+      - name: Prepare ONNX models
+        shell: pwsh
+        run: |
+          if ('${{ vars.ABSENTIA_SKIP_MODELS }}' -eq 'true') {
+            Write-Warning 'ABSENTIA_SKIP_MODELS=true：跳过模型下载；安装包不含 models/*.onnx。'
+            if (Test-Path -LiteralPath models) {
+              Get-ChildItem -LiteralPath models -Filter '*.onnx' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+            }
+          } else {
+            # 脚本内部用 throw 终止；不要检查 $LASTEXITCODE（纯 cmdlet 脚本不会设置它）。
+            ./tools/fetch-models.ps1
+          }
+
+      - name: Publish Absentia (folder, self-contained)
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath artifacts/publish-final4) { Remove-Item -LiteralPath artifacts/publish-final4 -Recurse -Force }
+          dotnet publish src/Absentia.App/Absentia.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:Version='${{ steps.version.outputs.version }}' --no-restore -m:2 -o artifacts/publish-final4 -bl:artifacts/publish.binlog
+          if ($LASTEXITCODE -ne 0) { throw '主程序发布失败' }
+
+      - name: Publish HidPoke (NativeAOT)
+        shell: pwsh
+        run: |
+          # HidPoke.csproj 的 CopyToArtifacts 目标在 NativeAOT publish 时会找不存在的 apphost exe（MSB3030），
+          # 所以发布阶段 SkipArtifactsCopy=true，随后显式补齐安装器需要的 5 个文件。
+          dotnet publish cp/cp-test/HidPoke/HidPoke.csproj -c Release -r win-x64 --self-contained true -p:PublishAot=true -p:SkipArtifactsCopy=true -p:Version='${{ steps.version.outputs.version }}' --no-restore -m:2 -bl:artifacts/hidpoke-publish.binlog
+          if ($LASTEXITCODE -ne 0) { throw 'HidPoke NativeAOT 发布失败' }
+
+          $native = Get-ChildItem -LiteralPath artifacts/cp-test/hidpoke -Recurse -File -Filter HidPoke.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Length -gt 5MB } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $native) { throw '没有找到 NativeAOT 的 HidPoke.exe' }
+          Copy-Item -LiteralPath $native.FullName -Destination artifacts/cp-test/HidPoke.exe -Force
+
+          $companionDir = Get-ChildItem -LiteralPath artifacts/cp-test/hidpoke -Recurse -File -Filter HidPoke.runtimeconfig.json -ErrorAction SilentlyContinue |
+            Where-Object {
+              $dir = $_.DirectoryName
+              (Test-Path -LiteralPath (Join-Path $dir 'HidPoke.dll')) -and
+              (Test-Path -LiteralPath (Join-Path $dir 'HidPoke.deps.json')) -and
+              (Test-Path -LiteralPath (Join-Path $dir 'HIDMaestro.Core.dll'))
+            } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $companionDir) { throw '没有找到包含伴随文件的 HidPoke 构建输出目录' }
+          foreach ($name in @('HidPoke.dll', 'HidPoke.deps.json', 'HidPoke.runtimeconfig.json', 'HIDMaestro.Core.dll')) {
+            Copy-Item -LiteralPath (Join-Path $companionDir.DirectoryName $name) -Destination "artifacts/cp-test/$name" -Force
+          }
+          Get-ChildItem -LiteralPath artifacts/cp-test -Filter 'HidPoke*' -File | Select-Object Name, Length
+
+      - name: Verify staged artifacts
+        shell: pwsh
+        run: |
+          $required = @(
+            'artifacts/publish-final4/Absentia.exe',
+            'artifacts/publish-final4/libvlc/win-x64/libvlc.dll',
+            'artifacts/cp/AbsentiaCredentialProvider.dll',
+            'artifacts/cp-test/Overlay.exe',
+            'artifacts/cp-test/Supervisor.exe',
+            'artifacts/cp-test/SupervisorSvc.exe',
+            'artifacts/cp-test/TpmSeal.exe',
+            'artifacts/cp-test/HidPoke.exe',
+            'artifacts/cp-test/HidPoke.dll',
+            'artifacts/cp-test/HidPoke.deps.json',
+            'artifacts/cp-test/HidPoke.runtimeconfig.json',
+            'artifacts/cp-test/HIDMaestro.Core.dll'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
+          if ($missing.Count -gt 0) { throw "打包前缺少文件：$($missing -join ', ')" }
+
+          $hid = Get-Item -LiteralPath artifacts/cp-test/HidPoke.exe
+          if ($hid.Length -lt 5MB) { throw "HidPoke.exe 只有 $($hid.Length) bytes，不是 NativeAOT 产物。" }
+
+          $version = '${{ steps.version.outputs.version }}'
+          $numeric = $version.Split('-')[0]
+          $fileVersion = (Get-Item -LiteralPath artifacts/publish-final4/Absentia.exe).VersionInfo.FileVersion
+          Write-Host "Absentia.exe FileVersion：$fileVersion"
+          if (-not $fileVersion.StartsWith($numeric)) { throw "Absentia.exe FileVersion（$fileVersion）与标签版本（$numeric）不一致。" }
+
+          if ('${{ vars.ABSENTIA_SKIP_MODELS }}' -ne 'true') {
+            foreach ($model in @('face_detection_yunet_2023mar.onnx', 'face_recognition_sface_2021dec.onnx')) {
+              if (-not (Test-Path -LiteralPath "artifacts/publish-final4/models/$model")) { throw "发布目录缺少模型：$model" }
+            }
+          }
+
+          Get-ChildItem -LiteralPath artifacts/cp, artifacts/cp-test -File | Select-Object Directory, Name, Length
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          # 3010 = 安装成功但建议重启；托管 runner 上不需要重启。
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { throw "Inno Setup 安装失败（exit $LASTEXITCODE）" }
+
+          $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $candidates = @(
+            (Join-Path $pf86 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+          )
+          $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) { throw '找不到 ISCC.exe。' }
+          Write-Host "ISCC：$iscc"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ISCC_PATH=$iscc" -Encoding utf8
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          & $env:ISCC_PATH installer/absentia.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
+          $setup = "artifacts/Absentia-${{ steps.version.outputs.version }}-Setup.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "安装包没有生成：$setup" }
+          Get-Item -LiteralPath $setup | Select-Object Name, Length, LastWriteTime
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Absentia-${{ steps.version.outputs.version }}-Setup
+          path: artifacts/Absentia-*-Setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_name }}
+          name: Absentia ${{ steps.version.outputs.version }}
           files: artifacts/Absentia-*-Setup.exe
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          fail_on_unmatched_files: true
+
+      # 失败时把关键上下文打到日志里，避免只能看到 “exit code 1”。
+      - name: Diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Write-Host '===== dotnet --info ====='
+          dotnet --info
+          Write-Host '===== 代理变量名 ====='
+          (& cmd.exe /d /c set) | Where-Object { $_ -match '^(?i)(http_proxy|https_proxy|all_proxy|no_proxy)=' } | ForEach-Object { ($_ -split '=', 2)[0] }
+          Write-Host '===== artifacts ====='
+          Get-ChildItem -LiteralPath artifacts -Recurse -Force -ErrorAction SilentlyContinue |
+            Select-Object FullName, Length |
+            Format-Table -AutoSize |
+            Out-String -Width 300 |
+            ForEach-Object { Write-Host $_ }
+          Write-Host '===== MSBuild 日志尾部 ====='
+          Get-ChildItem -LiteralPath artifacts/msbuild-logs -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "--- $($_.Name) ---"
+            Get-Content -LiteralPath $_.FullName -Tail 60 -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs
+          path: |
+            artifacts/**/*.log
+            artifacts/**/*.binlog
+          if-no-files-found: ignore
+          retention-days: 7
