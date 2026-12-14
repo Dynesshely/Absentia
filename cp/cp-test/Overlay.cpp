@@ -577,6 +577,135 @@ static std::string QuerySupervisor()
     return reply;
 }
 
+// ============================================================================
+//  「present 那一帧已经真的画到屏幕上」的确认（2026-12-14）
+//
+//  问题（用户反馈）：CP 只要 QUERY 读到 present 就立刻提交凭据，而「LSA 登录 +
+//  切桌面」比 overlay 把「检测到主人」画出来快得多 —— 用户看到的是屏幕还没变就解锁了。
+//
+//  修法：overlay 在**绘制完成、并且像素已经交给合成器之后**往状态管道发一条
+//  `SHOWN|present`；supervisor 记下时刻，在 QUERY 的第 4 段里带出来，CP 解锁前等它。
+//  overlay 没在跑（轻量遮罩 / 启动失败）时 CP 靠超时兜底，绝不会因此不解锁。
+//
+//  两个关键的「之后」：
+//    1) 发确认必须在 EndPaint 之后（DC 还挂着时像素没落到窗口表面）；
+//    2) 发确认之前先把 GDI 批处理 flush 掉、并等一次 DWM 合成（见 FlushFrameToScreen）。
+// ============================================================================
+static bool g_presentShownSent = false;      // 本轮 present 已经发过确认（只在 UI 线程动）
+static ULONGLONG g_presentShownSentAt = 0;   // 上一条确认的时刻（防止被反复重发）
+static bool g_shownFailLogged = false;       // 管道连不上只记一条，别把 overlay.log 刷满
+static long long g_shownAgeMs = -1;          // supervisor 报的「本轮 present 距确认多少毫秒」，-1 = 未确认
+static bool g_shownAgeKnown = false;         // supervisor 是不是带了这个字段（老版本没有）
+
+struct DwmFlushJob
+{
+    HANDLE evt;
+};
+
+static DWORD WINAPI DwmFlushThreadProc(LPVOID param)
+{
+    auto* job = static_cast<DwmFlushJob*>(param);
+    typedef HRESULT(WINAPI * DwmFlushFn)();
+    static DwmFlushFn flush = []() -> DwmFlushFn
+    {
+        HMODULE lib = LoadLibraryW(L"dwmapi.dll");
+        return lib != nullptr
+            ? reinterpret_cast<DwmFlushFn>(GetProcAddress(lib, "DwmFlush"))
+            : nullptr;
+    }();
+    if (flush != nullptr)
+        flush();
+    SetEvent(job->evt);
+    return 0;
+}
+
+// 把这一帧真正推到屏幕：GdiFlush 让 GDI 批处理落到窗口表面，DwmFlush 再等一次合成完成。
+// DwmFlush 会阻塞到合成器排帧，万一 DWM 卡住不能把 overlay 一起拖死 —— 它跑在
+// Winlogon 桌面上，是整个锁屏唯一的 UI。所以放进短命辅助线程、最多等 200ms；
+// 超时就当没等到（像素已经在窗口表面上，下一拍照常合成）。
+static void FlushFrameToScreen()
+{
+    GdiFlush();
+
+    // 事件与 job 都是静态的：超时后辅助线程可能还在 DwmFlush 里，
+    // 不能让它们指向已经消失的栈上对象。
+    static HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    static DwmFlushJob job = {};
+    static bool busy = false;
+    if (evt == nullptr || busy)
+        return;
+
+    job.evt = evt;
+    busy = true;
+    ResetEvent(evt);
+
+    HANDLE thread = CreateThread(nullptr, 0, DwmFlushThreadProc, &job, 0, nullptr);
+    if (thread == nullptr)
+    {
+        busy = false;
+        return;
+    }
+
+    if (WaitForSingleObject(evt, 200) == WAIT_OBJECT_0)
+        busy = false;
+    else
+        Log("DwmFlush 200ms 没返回，不等合成器了（像素已在窗口表面，下一拍照常上屏；"
+            "busy 保持置位，之后不再尝试，避免被同一个坑反复拖）");
+
+    CloseHandle(thread);
+}
+
+// 绘制完成之后调用（WM_PAINT 里 EndPaint 之后）。同一轮 present 只发一次。
+static void ReportPresentShown()
+{
+    if (g_presentShownSent)
+        return;
+    if (strcmp(g_state, "present") != 0)
+        return;
+
+    const ULONGLONG now = GetTickCount64();
+    // supervisor 还没来得及记上时 RefreshState 会重新武装，这里限个频，
+    // 免得被重发打成「每帧一次管道往返」。
+    if (g_presentShownSentAt != 0 && now - g_presentShownSentAt < 500)
+        return;
+
+    g_presentShownSent = true;
+    g_presentShownSentAt = now;
+
+    FlushFrameToScreen();
+
+    HANDLE pipe = OpenStatePipe();
+    if (pipe == INVALID_HANDLE_VALUE)
+    {
+        // supervisor 没起时状态是 offline，RefreshState 会重新武装 -> 这里每 500ms 就会
+        // 撞一次；失败日志只留一条，免得锁屏期间把 overlay.log 写满。
+        if (!g_shownFailLogged)
+        {
+            g_shownFailLogged = true;
+            Log("SHOWN|present 没发出去：状态管道连不上（CP 会用超时兜底，不会卡住解锁）");
+        }
+        return;
+    }
+
+    HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const char* req = "SHOWN|present\n";
+    const bool sent = evt != nullptr && PipeWrite(pipe, evt, req, (DWORD)strlen(req), PIPE_IO_TIMEOUT_MS);
+    if (evt != nullptr)
+    {
+        // 应答读掉就行：不读的话服务端那一侧可能在 WriteFile 上憋着
+        char buf[64] = {};
+        DWORD got = 0;
+        PipeRead(pipe, evt, buf, sizeof(buf) - 1, &got, PIPE_IO_TIMEOUT_MS);
+        CloseHandle(evt);
+    }
+    CancelIoEx(pipe, nullptr);
+    CloseHandle(pipe);
+
+    if (sent)
+        g_shownFailLogged = false;
+    Log("state=present 已渲染完成，SHOWN|present sent=%d（CP 收到后才解锁）", (int)sent);
+}
+
 static void RefreshState()
 {
     const std::string r = QuerySupervisor();
@@ -588,11 +717,26 @@ static void RefreshState()
         const size_t p2 = r.find('|', p + 1);
         if (p2 != std::string::npos)
             g_sim = atof(r.substr(p + 1, p2 - p - 1).c_str());
+
+        // 第 4 段（新协议）：本轮 present 里，距 overlay 上一次确认渲染过了多少毫秒。
+        // 老版 supervisor 不带这一段，g_shownAgeKnown 保持 false —— 那种情况下 overlay
+        // 每轮 present 只发一次确认，不会因为「看不到确认」反复重发。
+        const size_t p3 = p2 == std::string::npos ? std::string::npos : r.find('|', p2 + 1);
+        if (p3 != std::string::npos)
+        {
+            g_shownAgeMs = _atoi64(r.substr(p3 + 1).c_str());
+            g_shownAgeKnown = true;
+        }
     }
     else
     {
         strncpy_s(g_state, sizeof(g_state), r.c_str(), _TRUNCATE);
     }
+
+    // 确认按「一轮 present」算：状态离开 present、或 supervisor 明确说这一轮还没确认
+    // （它收到 absent -> present 的转折时会清零），就重新武装，让下一帧画完再发一条。
+    if (strcmp(g_state, "present") != 0 || (g_shownAgeKnown && g_shownAgeMs < 0))
+        g_presentShownSent = false;
 }
 
 // ============================================================================
@@ -5523,32 +5667,36 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (g_layered)
         {
             PaintLayered(h, rc);
-            EndPaint(h, &ps);
-            return 0;
-        }
-
-        // 双缓冲：先整帧画到内存位图，再一次性 BitBlt 到窗口。
-        // 直接往窗口 DC 逐元素画时，用户能看到中间状态（背景已刷、文字还没跟上），就是那层轻微闪烁。
-        HDC mem = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
-        if (mem && bmp)
-        {
-            const HGDIOBJ old = SelectObject(mem, bmp);
-            PaintFrame(mem, rc);
-            BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old);
-            DeleteObject(bmp);
-            DeleteDC(mem);
         }
         else
         {
-            // 内存 DC 创建失败时退回直绘，至少还能显示
-            if (bmp) DeleteObject(bmp);
-            if (mem) DeleteDC(mem);
-            PaintFrame(dc, rc);
+            // 双缓冲：先整帧画到内存位图，再一次性 BitBlt 到窗口。
+            // 直接往窗口 DC 逐元素画时，用户能看到中间状态（背景已刷、文字还没跟上），就是那层轻微闪烁。
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+            if (mem && bmp)
+            {
+                const HGDIOBJ old = SelectObject(mem, bmp);
+                PaintFrame(mem, rc);
+                BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+            }
+            else
+            {
+                // 内存 DC 创建失败时退回直绘，至少还能显示
+                if (bmp) DeleteObject(bmp);
+                if (mem) DeleteDC(mem);
+                PaintFrame(dc, rc);
+            }
         }
 
         EndPaint(h, &ps);
+
+        // 这一帧已经画完、DC 也已经释放：如果画的是 present，现在才向 supervisor 确认。
+        // 放在 EndPaint 之后是有意的（DC 还挂着时像素还没落到窗口表面）。
+        ReportPresentShown();
         return 0;
     }
 
@@ -5708,6 +5856,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     ShowWindow(hwnd, SW_SHOW);
     ForceForeground(hwnd);
 
+    // 一可见就把真实的在场状态画出来：上面 ShowWindow 那一帧 g_state 还是 "unknown"，
+    // 而接力的 poke 循环最长要跑 5 秒（每轮都 UpdateWindow，会把这帧重画出来）。
+    // 锁屏时若主人已经在场，这一帧就是 CP 解锁必须等的前置条件 —— 见下面「present 渲染确认」。
+    RefreshState();
+
     // 钩子必须在 overlay 一可见就装上：下面的点击循环最长要跑 5 秒，这段时间不吞键的话，
     // 用户抢先按下的键会落到 LogonUI 的凭据输入框里。
     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
@@ -5723,6 +5876,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     // 主循环只要阻塞一次（管道读超时、布局重载），消息泵就停，恢复后那几秒的定时器消息
     // 已经被合并掉，于是出现「某一秒停 2~3 秒、下一秒连跳 2~3 秒」。
     // 现在时钟由主循环按 GetLocalTime 自己判断节拍（见下面的 tick 逻辑）。
+    // poke 循环可能已经跑了好几秒，这里再取一次：让 UpdateWindow 出的这一帧
+    // （overlay 在等主循环接手之前的那一帧）尽量是最新的状态。
+    RefreshState();
     SetTimer(hwnd, 1, 5000, nullptr);
     UpdateWindow(hwnd);
 
@@ -5801,7 +5957,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         // 秒格式本来就是 1s 一次。视频的"有新帧"由 VideoTick 的帧序号决定，
         // 这里的 16ms 只是防止同一帧被重复画成高频空转。
         const ULONGLONG minGap = (subSecond || g_weFresh || g_vidFresh) ? 16 : 0;
-        if ((timeChanged || stateChanged || pendingPaint) && loopAt - lastPaint >= minGap)
+        if (stateChanged && strcmp(g_state, "present") == 0)
+        {
+            // present 这一帧不许等下一拍：它是 CP 解锁的前置条件，不能被 16ms 节流、
+            // 也不能被消息泵里其它活往后拖。RDW_UPDATENOW 同步走完一次 WM_PAINT
+            //（里面 EndPaint 之后会发 SHOWN|present）。
+            RedrawWindow(hwnd, nullptr, nullptr,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+            lastPaint = GetTickCount64();
+            pendingPaint = false;
+        }
+        else if ((timeChanged || stateChanged || pendingPaint) && loopAt - lastPaint >= minGap)
         {
             InvalidateRect(hwnd, nullptr, FALSE);
             UpdateWindow(hwnd);   // 立刻画，不等消息循环空闲，否则又变成「延迟一拍」

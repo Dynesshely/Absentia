@@ -40,7 +40,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Files]
 ; 目录发布（PublishSingleFile=false）：libvlc 的原生库必须作为独立文件存在，
 ; 单文件模式会把 libvlc.dll 嵌进 exe，运行时 Core.Initialize 按磁盘路径找不到，视频放不出来。
-Source: "..\\artifacts\\publish-final2\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\\artifacts\\publish-final3\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; CP DLL 被 LogonUI 长期加载，用 comparetimestamp：内容没变就跳过替换，避免撞上文件锁（ignoreversion 会无条件强制替换）
 Source: "..\\artifacts\\cp\\AbsentiaCredentialProvider.dll"; DestDir: "{app}\\cp"; Flags: comparetimestamp uninsneveruninstall
 Source: "..\\artifacts\\cp-test\\Supervisor.exe"; DestDir: "{app}\\cp"; Flags: ignoreversion

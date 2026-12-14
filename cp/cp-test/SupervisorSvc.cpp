@@ -1,5 +1,5 @@
 // SupervisorSvc.exe —— SYSTEM 常驻：
-//   1) 命名管道汇总在场状态（ABS / QUERY）
+//   1) 命名管道汇总在场状态（ABS / QUERY）与 overlay 的渲染确认（SHOWN）
 //   2) 监听 WTS 会话锁屏事件，锁屏时把 Overlay 拉进 Winlogon 桌面，解锁时清理
 //   3) Wallpaper Engine 帧通道：建 Global\AbsentiaWeFrame（普通用户建不出 Global 对象，
 //      只有服务能建），由 Absentia 直写像素（首选）；管道只传 CTL 控制信号与状态查询，
@@ -36,6 +36,13 @@ struct Shared
     std::string state = "unknown";
     double sim = 0.0;
     ULONGLONG updated = 0;
+
+    // 「overlay 已经把 present 那一帧真的画到屏幕上」的时刻；0 = 本轮 present 还没有确认。
+    // CP 解锁前会等它（QUERY 第 4 段），所以这里必须严格按「一轮 present 一个确认」来维护：
+    //   * 状态从别的值变成 present  -> 清零（上一轮的确认不能替新一轮背书）；
+    //   * overlay 发来 SHOWN|present -> 记时刻；
+    //   * 解锁（StopOverlay）-> 清零。
+    ULONGLONG overlayShown = 0;
 };
 
 static Shared g;
@@ -145,6 +152,19 @@ static bool OverlayAlreadyRunning(DWORD* foundPid, DWORD* foundSession)
     return found;
 }
 
+// 清掉「overlay 已渲染 present」的确认。新一轮锁屏 / 新一轮 present / 解锁时都要清，
+// 否则上一轮留下的确认会让 CP 直接放行 —— 那正是「UI 还没更新就解锁」的成因之一。
+static void ResetOverlayShown(const char* why)
+{
+    EnterCriticalSection(&g.cs);
+    const bool had = g.overlayShown != 0;
+    g.overlayShown = 0;
+    LeaveCriticalSection(&g.cs);
+
+    if (had)
+        Log("overlay shown 确认已清零（%s）", why);
+}
+
 // 调用方必须已持有 g_overlayCs
 static void StartOverlayLocked()
 {
@@ -166,6 +186,8 @@ static void StartOverlayLocked()
     {
         g_overlayPid = pi.dwProcessId;
         Log("overlay launcher started pid=%lu", pi.dwProcessId);
+        // 新拉起的 overlay 还一帧都没画过：锁屏这一轮的渲染确认从零开始
+        ResetOverlayShown("新锁屏，overlay 刚拉起");
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
@@ -217,6 +239,9 @@ static void TerminateOverlaysLocked()
 
 static void StopOverlayLocked()
 {
+    // 锁屏这一轮结束：上一轮的渲染确认作废，下次锁屏必须重新等 overlay 画出来
+    ResetOverlayShown("解锁，锁屏会话结束");
+
     // 先收 g_overlayPid 记着的那个进程：正常是 launcher（Supervisor.exe，可能还卡在
     // CreateProcessAsUser 里），也可能是"启动时发现已经在跑"的那个 overlay
     if (g_overlayPid != 0)
@@ -895,19 +920,58 @@ static DWORD WINAPI ClientThread(LPVOID param)
         if (parts[0] == "ABS" && parts.size() >= 2)
         {
             EnterCriticalSection(&g.cs);
+            const std::string prev = g.state;
             g.state = parts[1];
             g.sim = parts.size() >= 3 ? atof(parts[2].c_str()) : 0.0;
             g.updated = GetTickCount64();
+            // 「已渲染」的确认只在 present 期间有意义：
+            //   * 从别的状态进入 present：上一轮的确认作废，必须等 overlay 重新画出来；
+            //   * 离开 present：确认直接失效（别让晚到的读取方把它当成新一轮的证据）。
+            if (g.state != "present" || prev != "present")
+                g.overlayShown = 0;
+            const std::string cur = g.state;
+            const double sim = g.sim;
             LeaveCriticalSection(&g.cs);
             reply = "OK";
-            Log("state=%s sim=%.3f", g.state.c_str(), g.sim);
+            Log("state=%s sim=%.3f", cur.c_str(), sim);
+        }
+        else if (parts[0] == "SHOWN" && parts.size() >= 2)
+        {
+            // Overlay 在 present 那一帧真的画到屏幕之后发来的确认（cp-test/Overlay.cpp
+            // 的 ReportPresentShown）。只在「当前状态就是 present」时接受：晚到的确认
+            // 不能替新一轮 present 背书。
+            EnterCriticalSection(&g.cs);
+            const bool accepted = parts[1] == "present" && g.state == "present";
+            if (accepted)
+                g.overlayShown = GetTickCount64();
+            const std::string cur = g.state;
+            LeaveCriticalSection(&g.cs);
+
+            if (accepted)
+            {
+                reply = "OK";
+                Log("overlay SHOWN|%s：已记下渲染时刻（state=%s，CP 解锁前置条件满足）",
+                    parts[1].c_str(), cur.c_str());
+            }
+            else
+            {
+                reply = "OK|ignored";
+                Log("overlay SHOWN|%s 被忽略（state=%s，不是 present）", parts[1].c_str(), cur.c_str());
+            }
         }
         else if (parts[0] == "QUERY")
         {
             EnterCriticalSection(&g.cs);
-            ULONGLONG age = g.updated == 0 ? 99999 : (GetTickCount64() - g.updated);
-            char tmp[256];
-            sprintf_s(tmp, "%s|%.3f|%llu", g.state.c_str(), g.sim, (unsigned long long)age);
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG age = g.updated == 0 ? 99999 : (now - g.updated);
+            // 第 4 段：本轮 present 里 overlay 确认渲染距今多少毫秒；-1 = 还没有确认。
+            // 老版 CP 只读第 1 段，多出来的字段对它们没有任何影响。
+            long long shownAge = -1;
+            if (g.overlayShown != 0)
+                shownAge = now >= g.overlayShown ? (long long)(now - g.overlayShown) : 0;
+            char tmp[320];
+            sprintf_s(tmp, "%s|%.3f|%llu|%lld", g.state.c_str(), g.sim,
+                (unsigned long long)age, shownAge);
             LeaveCriticalSection(&g.cs);
             reply = tmp;
         }

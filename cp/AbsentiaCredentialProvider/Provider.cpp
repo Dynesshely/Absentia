@@ -1,7 +1,8 @@
 // Absentia Credential Provider
 // 在 Winlogon 桌面注册一个 Credential Provider：
 //   1. 后台轮询 \\.\pipe\AbsentiaState，状态变为 present 时通知 LogonUI 刷新凭据
-//   2. GetSerialization 里读出 TPM 封装的账户密码，构造 KERB_INTERACTIVE_LOGON 自动提交
+//   2. GetSerialization 里**先等 overlay 把「检测到主人」真的画到屏幕上**（有超时兜底），
+//      再读出 TPM 封装的账户密码，构造 KERB_INTERACTIVE_LOGON 自动提交
 //   3. 任何一步失败都回退，密码磁贴始终可用
 #include <windows.h>
 #include <credentialprovider.h>
@@ -16,6 +17,7 @@
 #include <wincodec.h>
 #include <new>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdarg>
 #include <cstring>
 #include <string>
@@ -79,11 +81,24 @@ static bool HasSealedPassword()
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static std::string QuerySupervisorState()
+// QUERY 的应答（SupervisorSvc 的 Protocol 扩展）：<state>|<sim>|<age>|<shownAge>
+//   shownAge = 「overlay 已经把 present 那一帧真的画到屏幕上」这件事距今多少毫秒；
+//              -1 = 本轮 present 还没有确认（overlay 没在跑 / 还没画完）。
+//   老版 SupervisorSvc 不带第 4 段，那时 hasShownField=false —— 调用方要退化成旧行为。
+struct SupervisorReply
 {
+    std::string state = "offline";
+    long long shownAgeMs = -1;
+    bool hasShownField = false;
+};
+
+static SupervisorReply QuerySupervisor()
+{
+    SupervisorReply out;
+
     HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE)
-        return "offline";
+        return out;   // 服务没起：state 保持 "offline"
 
     const char* req = "QUERY\n";
     DWORD written = 0;
@@ -97,8 +112,99 @@ static std::string QuerySupervisorState()
         reply.assign(buf, got);
     CloseHandle(pipe);
 
-    const size_t p = reply.find('|');
-    return p == std::string::npos ? reply : reply.substr(0, p);
+    while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n'))
+        reply.pop_back();
+    if (reply.empty())
+        return out;
+
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (;;)
+    {
+        const size_t pos = reply.find('|', start);
+        if (pos == std::string::npos)
+        {
+            parts.push_back(reply.substr(start));
+            break;
+        }
+        parts.push_back(reply.substr(start, pos - start));
+        start = pos + 1;
+    }
+
+    out.state = parts[0];
+    if (parts.size() >= 4)
+    {
+        out.shownAgeMs = _atoi64(parts[3].c_str());
+        out.hasShownField = true;
+    }
+    return out;
+}
+
+// 只关心状态的调用点（磁贴默认项 / 自动提交标志 / 状态变化通知）用它。
+static std::string QuerySupervisorState()
+{
+    return QuerySupervisor().state;
+}
+
+// ------------------------------------------------------- 解锁前的「渲染确认」等待
+//
+// 用户反馈：overlay 还没把「检测到主人」显示出来，锁屏就已经解锁了。
+// 原因是 CP 只要读到 present 就立刻提交凭据，而「LSA 登录 + 切换桌面」比 overlay
+// 画出那一帧快得多。
+//
+// 现在的规则：present 之外还要等 overlay 自己报告「present 已经画到屏幕上了」
+// （QUERY 第 4 段 >= 0）。但**绝不能变成硬依赖**：overlay 可能根本没在跑
+// （轻量遮罩 / 启动失败 / 崩了），那时永远等不到确认；用户已经通过人脸了，
+// 锁着不动是比早解锁更大的故障。所以等不到就最多等 kOverlayShownWaitMs 后照常解锁。
+static const DWORD kOverlayShownWaitMs = 2500;   // 等渲染确认的上限（兜底解冻时间）
+static const DWORD kOverlayShownPollMs = 50;     // 轮询间隔
+static const DWORD kPresenceGraceMs = 800;       // 状态短暂抖动（30s 心跳会周期性报 absent）的宽限
+
+// 返回 true = 可以提交凭据；false = 人已经不在（present 断了），不要提交。
+static bool WaitForOverlayShown()
+{
+    const ULONGLONG start = GetTickCount64();
+    ULONGLONG lastPresent = start;
+
+    for (;;)
+    {
+        const SupervisorReply r = QuerySupervisor();
+        const ULONGLONG now = GetTickCount64();
+        const bool present = r.state == "present";
+        if (present)
+            lastPresent = now;
+
+        if (present && !r.hasShownField)
+        {
+            // 老版 supervisor 不会报渲染确认，等下去只是白等 2.5 秒、把锁屏 UI 冻住
+            LogLine("supervisor 不带 overlay 渲染确认字段（老版本？），按旧逻辑直接提交");
+            return true;
+        }
+
+        if (present && r.shownAgeMs >= 0)
+        {
+            LogLine("overlay 已确认渲染 present（%lldms 前），共等 %llums，提交凭据",
+                r.shownAgeMs, (unsigned long long)(now - start));
+            return true;
+        }
+
+        if (!present && now - lastPresent >= kPresenceGraceMs)
+        {
+            LogLine("等待 overlay 确认期间状态离开 present 已 %llums（state=%s），放弃提交",
+                (unsigned long long)(now - lastPresent), r.state.c_str());
+            return false;
+        }
+
+        if (now - start >= kOverlayShownWaitMs)
+        {
+            // 超时兜底：人还在场（present）但没人来报渲染完成 —— 不能因此把人锁在外面
+            LogLine("等 overlay 渲染确认 %llums 仍未到（overlay 没在跑？），超时兜底：照常解锁",
+                (unsigned long long)(now - start));
+            return present;
+        }
+
+        Sleep(kOverlayShownPollMs);
+    }
 }
 
 // --------------------------------------------------------------------- TPM
@@ -1226,8 +1332,9 @@ public:
         *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
         if (pcpsiOptionalStatusIcon) *pcpsiOptionalStatusIcon = CPSI_NONE;
 
-        const std::string state = QuerySupervisorState();
-        LogLine("GetSerialization state=%s", state.c_str());
+        const SupervisorReply reply = QuerySupervisor();
+        LogLine("GetSerialization state=%s shownAge=%lld shownField=%d",
+            reply.state.c_str(), reply.shownAgeMs, (int)reply.hasShownField);
 
         std::wstring domain, user;
         if (!SplitAccount(_userSid.c_str(), domain, user))
@@ -1237,7 +1344,15 @@ public:
             return S_OK;
         }
 
-        if (state != "present")
+        if (reply.state != "present")
+        {
+            if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
+            return S_OK;
+        }
+
+        // 主人在场还不够：等 overlay 真的把「检测到主人」画到屏幕上（超时兜底）。
+        // 这一步是「UI 没更新就解锁」的修复点；失败（人走了）就什么都不提交。
+        if (!WaitForOverlayShown())
         {
             if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
             return S_OK;
@@ -1376,6 +1491,10 @@ public:
         // 只在「已封装密码 + 主人在场」时把自己设为默认并自动提交。
         // 其他情况（没配密码 / 人不在）必须把默认磁贴让给系统密码/PIN，
         // 否则锁屏界面会被我们独占到无法用密码登录。
+        //
+        // 这里**只看 present**，不在这里等 overlay 的渲染确认：渲染确认的等待放在
+        // GetSerialization（真正提交那一刻），否则「谁当默认磁贴」这件事会卡在等确认上，
+        // 而等不到确认时磁贴就不自动提交了 —— 那是比早解锁更糟的故障。
         const bool autoLogon = HasSealedPassword() && QuerySupervisorState() == "present";
         *pbAutoLogonWithDefault = autoLogon ? TRUE : FALSE;
         LogLine("GetCredentialCount autoLogonWithDefault=%d", (int)autoLogon);
