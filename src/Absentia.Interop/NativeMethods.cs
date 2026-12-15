@@ -214,6 +214,13 @@ public static class NativeMethods
 
     public const int WM_TRAYICON = 0x0400 + 100; // WM_USER + 100
 
+    /// <summary>
+    /// 注册窗口消息 ID。Explorer 重启后会向所有顶层窗口广播
+    /// <c>RegisterWindowMessage("TaskbarCreated")</c>，用来得知通知区已被重建。
+    /// </summary>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint RegisterWindowMessage(string lpString);
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using Absentia.Core;
 using Absentia.Interop;
 using Point = System.Windows.Point;
@@ -14,6 +15,16 @@ public sealed class TrayHost : IDisposable
     private HwndSource? _source;
     private readonly TrayIcon _icon = new();
     private POINT _lastClickPos;
+
+    /// <summary>RegisterWindowMessage("TaskbarCreated") 的 ID；0 表示注册失败。</summary>
+    private uint _taskbarCreatedMessage;
+
+    private const int TrayReAddMaxAttempts = 4;
+    private static readonly TimeSpan TrayReAddRetryInterval = TimeSpan.FromMilliseconds(800);
+
+    /// <summary>只在「Explorer 重启后恢复图标」或「首次注册失败」期间才存在的重试计时器。</summary>
+    private DispatcherTimer? _reAddTimer;
+    private int _reAddAttempts;
 
     public event Action? OpenSettingsRequested;
     public event Action? PauseRequested;
@@ -36,13 +47,43 @@ public sealed class TrayHost : IDisposable
         _icon.Add(_source.Handle, "Absentia · 主人不在时自动锁屏");
         _icon.LeftDoubleClick += () => OpenSettingsRequested?.Invoke();
         _icon.RightClick += ShowMenu;
+
+        // Explorer 重启后会向所有顶层窗口广播这条消息。把它记下来，在窗口过程里比对。
+        _taskbarCreatedMessage = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+        if (_taskbarCreatedMessage == 0)
+            Log.Warn("注册 TaskbarCreated 消息失败，Explorer 重启后托盘图标可能不会自动恢复");
+
+        if (!_icon.IsAdded)
+        {
+            Log.Warn("托盘图标首次注册失败，稍后重试");
+            StartReAddRetries();
+        }
+
         Log.Info("托盘已创建");
     }
 
-    public void SetState(string tip) => _icon.UpdateTooltip(tip);
+    public void SetState(string tip)
+    {
+        _icon.UpdateTooltip(tip);
+        // UpdateTooltip 的 NIM_MODIFY 失败时会 ReAdd；若仍没回托盘就再走一次有上限的重试。
+        // SetState 只在状态切换时调用（不是轮询），平时 IsAdded 为 true 直接跳过。
+        if (!_icon.IsAdded && _source is not null)
+            StartReAddRetries();
+    }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_taskbarCreatedMessage != 0 && (uint)msg == _taskbarCreatedMessage)
+        {
+            // Explorer 崩溃重启 → 它的通知区是新的，之前 NIM_ADD 的图标全都没了；
+            // 而我们的窗口还在、TrayIcon._added 仍是 true，所以必须显式 ReAdd。
+            // 事件驱动：Explorer 不重启就永远不会走到这里，没有轮询、没有常驻计时器。
+            Log.Info("收到 TaskbarCreated：Explorer 已重启，重新注册托盘图标");
+            handled = true;
+            StartReAddRetries();
+            return IntPtr.Zero;
+        }
+
         if (msg == NativeMethods.WM_TRAYICON)
         {
             // 记下点击那一刻的光标位置：菜单随后异步打开，若那时再取光标，
@@ -53,6 +94,49 @@ public sealed class TrayHost : IDisposable
         }
 
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 立刻尝试重新注册托盘图标；若 Shell_NotifyIcon 仍失败（Explorer 的通知区还没就绪），
+    /// 以 800ms 间隔最多再试 3 次。成功或达到上限即停，平时没有任何计时器在跑。
+    /// </summary>
+    private void StartReAddRetries()
+    {
+        _reAddAttempts = 0;
+        _reAddTimer?.Stop();
+        TryReAdd();
+    }
+
+    private void TryReAdd()
+    {
+        _icon.ReAdd();
+        if (_icon.IsAdded)
+        {
+            Log.Info("托盘图标已重新注册");
+            return;
+        }
+
+        _reAddAttempts++;
+        if (_reAddAttempts >= TrayReAddMaxAttempts)
+        {
+            Log.Warn($"托盘图标重新注册失败：已尝试 {_reAddAttempts} 次，放弃");
+            return;
+        }
+
+        if (_reAddTimer is null)
+        {
+            _reAddTimer = new DispatcherTimer(DispatcherPriority.Normal)
+            {
+                Interval = TrayReAddRetryInterval,
+            };
+            _reAddTimer.Tick += (_, _) =>
+            {
+                _reAddTimer!.Stop();
+                TryReAdd();
+            };
+        }
+
+        _reAddTimer.Start();
     }
 
     private Point ToDip(POINT physical)
@@ -139,6 +223,8 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose()
     {
+        _reAddTimer?.Stop();
+        _reAddTimer = null;
         _icon.Dispose();
         _source?.RemoveHook(WndProc);
         _source?.Dispose();
