@@ -3,11 +3,11 @@
   Absentia README banner —— 1600x400，纯手写矢量：无外链图片、无 <image>、无 <foreignObject>、
   无嵌入字体、无脚本（GitHub 的 <img> 渲染路径不会掉东西）。
 
-  配色取自应用主题（src/Absentia.App/Styles/Controls.xaml）：
-    背景 #0B0D10 / #121519 (OverlayBg / Bg)；前景 #E7E9EC (Fg)；
-    次要 #8B949E (Muted)；强调 #5AA0FF (Accent)
-  图标语汇沿用锁屏磁贴「圆脸 + 四角扫描框」（assets/absentia-tile-v5.svg），
-  圆弧上的高亮段 = 正在扫描；右侧同心环是「在场扫描」的抽象装饰。
+  配色取自 Glimpse / 一瞥 品牌色（round2 concept B）：
+    墨 #0C1520（底）/ 骨白 #F2EEE3（前景）/ 雾蓝 #8FB9EC（唯一强调色）。
+    渐变与透明度均由这三色派生。
+  左侧图标 = 锁屏磁贴 v6（assets/absentia-tile-v6.svg）的同一几何，缩放到 144x144：
+    墨底圆角方砖 + 骨白方印 + 45° 斜缝与雾蓝光带；右侧同心环是「一瞥之光」的抽象装饰。
 
   改色/改字只需改这里的字面量；改布局见各 <g> 下的小注释。
   重新导出 PNG（兜底图）：用 Inkscape 按 1600x400 矢量直出（同 assets/render-icons.py
@@ -16,28 +16,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="400" viewBox="0 0 1600 400"
      role="img" aria-labelledby="bannerTitle bannerDesc">
   <title id="bannerTitle">Absentia — Face-presence auto-lock for Windows</title>
-  <desc id="bannerDesc">深色横幅：左侧为四角扫描框与圆脸图标及项目名 Absentia，右侧为同心扫描环。</desc>
+  <desc id="bannerDesc">墨底横幅：左侧为 Glimpse 标记（墨底圆角方砖、骨白方印与雾蓝斜缝）及项目名 Absentia，右侧为雾蓝同心环。</desc>
 
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#101419"/>
-      <stop offset="0.55" stop-color="#0B0D10"/>
-      <stop offset="1" stop-color="#0A0C0F"/>
+      <stop offset="0" stop-color="#0E1A29"/>
+      <stop offset="0.55" stop-color="#0C1520"/>
+      <stop offset="1" stop-color="#091119"/>
     </linearGradient>
 
     <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#5AA0FF" stop-opacity="0.18"/>
-      <stop offset="0.55" stop-color="#5AA0FF" stop-opacity="0.06"/>
-      <stop offset="1" stop-color="#5AA0FF" stop-opacity="0"/>
+      <stop offset="0" stop-color="#8FB9EC" stop-opacity="0.20"/>
+      <stop offset="0.55" stop-color="#8FB9EC" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#8FB9EC" stop-opacity="0"/>
     </radialGradient>
 
     <radialGradient id="ringGlow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#5AA0FF" stop-opacity="0.10"/>
-      <stop offset="1" stop-color="#5AA0FF" stop-opacity="0"/>
+      <stop offset="0" stop-color="#8FB9EC" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#8FB9EC" stop-opacity="0"/>
     </radialGradient>
 
     <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
-      <path d="M64 0H0V64" stroke="#FFFFFF" stroke-opacity="0.030" stroke-width="1" fill="none"/>
+      <path d="M64 0H0V64" stroke="#F2EEE3" stroke-opacity="0.030" stroke-width="1" fill="none"/>
     </pattern>
   </defs>
 
@@ -45,69 +45,63 @@
   <rect width="1600" height="400" fill="url(#bgGrad)"/>
   <rect width="1600" height="400" fill="url(#grid)"/>
 
-  <!-- 整幅的四角取景框：呼应锁屏磁贴的扫描语汇 -->
-  <g stroke="#5AA0FF" stroke-opacity="0.38" stroke-width="3" stroke-linecap="round" fill="none">
+  <!-- 整幅的四角取景框：呼应锁屏磁贴的取景语汇 -->
+  <g stroke="#8FB9EC" stroke-opacity="0.38" stroke-width="3" stroke-linecap="round" fill="none">
     <path d="M28 84V28H84"/>
     <path d="M1516 28H1572V84"/>
     <path d="M28 316V372H84"/>
     <path d="M1516 372H1572V316"/>
   </g>
 
-  <!-- 左侧图标：四角扫描框 + 圆脸（圆弧上的一段强调色 = 正在扫描）
-       扫描框 128x128（x 126..254 / y 142..270），脸 r=40，居中在 (190,206) -->
-  <circle cx="190" cy="206" r="152" fill="url(#glow)"/>
-  <g transform="translate(0 6)">
-    <g stroke="#E7E9EC" stroke-opacity="0.92" stroke-width="5" stroke-linecap="round"
-       stroke-linejoin="round" fill="none">
-      <path d="M160 136H126V170"/>
-      <path d="M220 136H254V170"/>
-      <path d="M126 230V264H160"/>
-      <path d="M254 230V264H220"/>
+  <!-- 左侧图标：Glimpse 标记（assets/absentia-tile-v6.svg 的同一几何，缩放到 128x128）
+       原脸型图标占位 x 126..254 / y 142..270；标记沿用同一中心 (190,200)，放大到 144x144 以补足品牌方印的视觉份量。
+       方砖墨底与页面底色同色，所以再描一圈极淡的雾蓝边来交代圆角方砖的轮廓。 -->
+  <circle cx="190" cy="200" r="156" fill="url(#glow)"/>
+  <g transform="translate(118 128) scale(0.140625)">
+    <rect width="1024" height="1024" rx="232" fill="#0C1520"/>
+    <defs><clipPath id="bannerGlimpseClip"><rect x="232" y="232" width="560" height="560" rx="140"/></clipPath></defs>
+    <rect x="232" y="232" width="560" height="560" rx="140" fill="#F2EEE3"/>
+    <g clip-path="url(#bannerGlimpseClip)">
+      <path fill="#0C1520" d="M432 232H632L1532 1132H1332Z"/>
+      <path fill="#8FB9EC" d="M476 232H588L1488 1132H1376Z"/>
     </g>
-    <circle cx="190" cy="200" r="40" stroke="#E7E9EC" stroke-opacity="0.92" stroke-width="4.5" fill="none"/>
-    <path d="M196.9 160.6A40 40 0 0 1 229.4 193.1" stroke="#5AA0FF" stroke-width="4.5"
-          stroke-linecap="round" fill="none"/>
-    <g fill="#E7E9EC">
-      <circle cx="176" cy="192" r="4"/>
-      <circle cx="204" cy="192" r="4"/>
-    </g>
-    <path d="M172 210Q190 226 208 210" stroke="#E7E9EC" stroke-width="4.5"
-          stroke-linecap="round" fill="none"/>
   </g>
+  <rect x="118" y="128" width="144" height="144" rx="32.625" fill="none"
+        stroke="#8FB9EC" stroke-opacity="0.22" stroke-width="1.5"/>
 
   <!-- 文字块（左基线 x=320；标题 600 字重，其余常规） -->
   <g font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
-    <text x="320" y="190" fill="#F5F7FA" font-size="108" font-weight="600" letter-spacing="-2">Absentia</text>
-    <text x="322" y="246" fill="#8B949E" font-size="29" letter-spacing="0.3">Face-presence auto-lock for Windows</text>
+    <text x="320" y="190" fill="#F2EEE3" font-size="108" font-weight="600" letter-spacing="-2">Absentia</text>
+    <text x="322" y="246" fill="#F2EEE3" fill-opacity="0.62" font-size="29" letter-spacing="0.3">Face-presence auto-lock for Windows</text>
   </g>
 
   <!-- 能力标签：描边胶囊，transparent 填充（别继承 group 的 fill） -->
   <g font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
-     font-size="16" letter-spacing="1.1" fill="#C2CCD9">
+     font-size="16" letter-spacing="1.1" fill="#F2EEE3" fill-opacity="0.78">
     <rect x="322" y="282" width="250" height="34" rx="17" fill="none"
-          stroke="#FFFFFF" stroke-opacity="0.16"/>
+          stroke="#F2EEE3" stroke-opacity="0.16"/>
     <text x="340" y="305">CAMERA · YUNET + SFACE</text>
 
     <rect x="586" y="282" width="128" height="34" rx="17" fill="none"
-          stroke="#FFFFFF" stroke-opacity="0.16"/>
+          stroke="#F2EEE3" stroke-opacity="0.16"/>
     <text x="604" y="305">AUTO-LOCK</text>
 
     <rect x="728" y="282" width="200" height="34" rx="17" fill="none"
-          stroke="#FFFFFF" stroke-opacity="0.16"/>
+          stroke="#F2EEE3" stroke-opacity="0.16"/>
     <text x="746" y="305">TPM-SEALED UNLOCK</text>
   </g>
 
-  <!-- 右侧：在场扫描的同心环（中心 1332,200） -->
+  <!-- 右侧：一瞥之光的同心环（中心 1332,200） -->
   <g>
     <circle cx="1332" cy="200" r="176" fill="url(#ringGlow)"/>
-    <circle cx="1332" cy="200" r="126" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5" fill="none"/>
-    <circle cx="1332" cy="200" r="96" stroke="#5AA0FF" stroke-opacity="0.18" stroke-width="1.5" fill="none"/>
-    <circle cx="1332" cy="200" r="126" stroke="#5AA0FF" stroke-opacity="0.42" stroke-width="2"
+    <circle cx="1332" cy="200" r="126" stroke="#F2EEE3" stroke-opacity="0.06" stroke-width="1.5" fill="none"/>
+    <circle cx="1332" cy="200" r="96" stroke="#8FB9EC" stroke-opacity="0.18" stroke-width="1.5" fill="none"/>
+    <circle cx="1332" cy="200" r="126" stroke="#8FB9EC" stroke-opacity="0.42" stroke-width="2"
             stroke-dasharray="3 14" stroke-linecap="round" fill="none"/>
-    <circle cx="1332" cy="200" r="60" stroke="#5AA0FF" stroke-opacity="0.12" stroke-width="1.5" fill="none"/>
-    <circle cx="1332" cy="200" r="26" fill="#5AA0FF" fill-opacity="0.10"/>
-    <circle cx="1332" cy="200" r="7" fill="#5AA0FF"/>
-    <g stroke="#5AA0FF" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" fill="none">
+    <circle cx="1332" cy="200" r="60" stroke="#8FB9EC" stroke-opacity="0.12" stroke-width="1.5" fill="none"/>
+    <circle cx="1332" cy="200" r="26" fill="#8FB9EC" fill-opacity="0.10"/>
+    <circle cx="1332" cy="200" r="7" fill="#8FB9EC"/>
+    <g stroke="#8FB9EC" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" fill="none">
       <path d="M1332 62V50"/>
       <path d="M1194 200H1182"/>
       <path d="M1470 200H1482"/>
@@ -117,5 +111,5 @@
   <!-- 右下角小字 -->
   <text x="1524" y="352" text-anchor="end"
         font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
-        font-size="13" letter-spacing="2.6" fill="#4E5764">WINDOWS 10 / 11 · x64</text>
+        font-size="13" letter-spacing="2.6" fill="#8FB9EC" fill-opacity="0.50">WINDOWS 10 / 11 · x64</text>
 </svg>

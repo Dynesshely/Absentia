@@ -3,16 +3,20 @@
 """Absentia 锁屏磁贴图标 —— 资产生成脚本（可重跑，输出确定）
 
 源文件（纯手工矢量，无外部素材）：
-  absentia-tile-v4.svg       v4  圆角卡片 + 扫描框 + 五官（当前 CP 内嵌版本）
+  absentia-tile-v6.svg       v6  Glimpse / 一瞥（当前 CP 内嵌版本）：墨底圆角方砖 + 骨白方印 + 雾蓝斜缝
+  absentia-tile-v6-mono.svg  v6  单色版（深底用墨色，无底块；仅源文件，不参与渲染）
+  absentia-tile-v6-mono-light.svg  v6  单色版（深底用骨白，无底块；仅源文件，不参与渲染）
+  absentia-tile-v5.svg       v5  白色笑脸 + 四角扫描线（纯透明，无卡片）
+  absentia-tile-v4.svg       v4  圆角卡片 + 扫描框 + 五官
   absentia-tile-v3.svg       v3  扫描框 + 五官（纯线稿，无卡片）
   absentia-tile.svg          v1  脸轮廓 + 锁
   absentia-tile-v2-a.svg     v2A 脸轮廓 + 锁（细线精修）
   absentia-tile-v2-b.svg     v2B 取景框 + 锁
-  absentia-tile-accent.svg   强调色 #5AA0FF
+  absentia-tile-accent.svg   旧强调色 #5AA0FF（v5 时代，历史）
 
 渲染：Inkscape 命令行（--export-width/height 矢量直出，不经过位图缩放）
 ICO：各尺寸独立渲染后手工打包，避免小尺寸重采样发糊
-C 数组：把内嵌版本的 48/96/144 三档 PNG 写进 TileImageData.h
+C 数组：把内嵌版本的 48/60/72/84/96/120/144 七档 PNG 写进 TileImageData.h
 
 为什么是 48/60/72/84/96/120/144（7 档，而不是 48/96/144 三档）：
   LogonUI 的 V2 磁贴图标是 48 DIP（100% DPI = 48x48，见 Credential Provider
@@ -38,9 +42,9 @@ ICO_SIZES = (16, 24, 32, 48, 64)
 CP_SIZES = (48, 60, 72, 84, 96, 120, 144)
 ALL_SIZES = tuple(sorted(set(ICO_SIZES) | set(CP_SIZES)))
 
-# 当前 CP 内嵌版本：v5（纯透明：白色圆脸 + 四角扫描线，无卡片/底色/渐变）
-# 想换回旧版就把这里改成 absentia-tile-v4 / absentia-tile-v3
-CP_VARIANT = "absentia-tile-v5"
+# 当前 CP 内嵌版本：v6（Glimpse / 一瞥：墨底圆角方砖 + 骨白方印 + 雾蓝斜缝）
+# 想换回旧版就把这里改成 absentia-tile-v5 / absentia-tile-v4 / absentia-tile-v3
+CP_VARIANT = "absentia-tile-v6"
 
 CP_HEADER = os.path.join(
     os.path.dirname(ASSETS), "cp", "AbsentiaCredentialProvider", "TileImageData.h")
@@ -70,6 +74,15 @@ def render(svg_path, out_path, size):
 #     会略微提亮背景（这是预乘语义的固有限制，无法同时完美兼容两条路径）
 # ---------------------------------------------------------------------------
 TRANSPARENT_RGB = (26, 30, 36)
+
+# v6（Glimpse）的方砖本体就是墨色 #0C1520：外角 alpha=0 的 RGB 也要刷成同一墨色，
+# 否则 SRCCOPY 丢弃 alpha 时会在圆角外侧露出一圈旧底色 #1A1E24。
+TRANSPARENT_RGB_V6 = (12, 21, 32)
+
+# 各变体透明区 RGB 的覆盖值（未列出的沿用旧底色 #1A1E24；v5 单独清零）。
+TRANSPARENT_RGB_BY_VARIANT = {
+    "absentia-tile-v6": TRANSPARENT_RGB_V6,
+}
 
 
 def flatten_transparent(path, bg=TRANSPARENT_RGB):
@@ -111,7 +124,8 @@ def clear_transparent_rgb(path):
     return changed
 
 
-def render_set(svg_name, prefix, sizes, flat=False, flatten=True, clear_transparent=False):
+def render_set(svg_name, prefix, sizes, flat=False, flatten=True, clear_transparent=False,
+               transparent_rgb=TRANSPARENT_RGB):
     svg_path = os.path.join(ASSETS, svg_name)
     result = {}
     for s in sizes:
@@ -121,7 +135,7 @@ def render_set(svg_name, prefix, sizes, flat=False, flatten=True, clear_transpar
         if clear_transparent:
             clear_transparent_rgb(out)
         elif flatten:
-            flatten_transparent(out)
+            flatten_transparent(out, transparent_rgb)
         result[s] = out
     return result
 
@@ -216,7 +230,8 @@ def transparent_fill_bgr(png_path):
     return (sr // n, sg // n, sb // n), n
 
 
-def write_cpp_header(png_by_size):
+def write_cpp_header(png_by_size, fill, samples):
+    """fill/samples 来自 main() 对 CP_VARIANT 的透明区底色判定（samples=None 表示固定品牌色）。"""
     parts = [HEADER_PROLOG]
     for size in CP_SIZES:
         with open(png_by_size[size], "rb") as f:
@@ -228,12 +243,13 @@ def write_cpp_header(png_by_size):
             parts.append("    " + "".join("0x%02X," % b for b in data[i:i + 20]) + "\n")
         parts.append("};\n\n")
 
-    fill, samples = transparent_fill_bgr(png_by_size[CP_SIZES[-1]])
-    if fill is None:
-        fill = TRANSPARENT_RGB
-    parts.append("// 老 HBITMAP 路径的透明区填充色（BGRA），= 图形本体的预乘平均色。\n")
-    parts.append("// 生成时取样 %d 个「半透明且非高亮」像素得到 RGB(%d,%d,%d)。\n"
-                 % (samples, fill[0], fill[1], fill[2]))
+    parts.append("// 老 HBITMAP 路径的透明区填充色（BGRA）。\n")
+    if samples is None:
+        parts.append("// v6（Glimpse）：由变体固定为方砖墨色 RGB(%d,%d,%d)，与透明区 RGB 一致。\n"
+                     % (fill[0], fill[1], fill[2]))
+    else:
+        parts.append("// 生成时取样 %d 个「半透明且非高亮」像素得到 RGB(%d,%d,%d)。\n"
+                     % (samples, fill[0], fill[1], fill[2]))
     parts.append("static const unsigned char kTileTransparentFillBgr[3] = { %d, %d, %d };\n\n"
                  % (fill[2], fill[1], fill[0]))
 
@@ -249,8 +265,8 @@ def write_cpp_header(png_by_size):
         f.write("".join(parts))
     print("  OK %s %dB" % (os.path.relpath(CP_HEADER, os.path.dirname(ASSETS)),
                            os.path.getsize(CP_HEADER)))
-    print("     透明区填充色（老路径兜底）RGB(%d,%d,%d)  取样=%d"
-          % (fill[0], fill[1], fill[2], samples))
+    print("     透明区填充色（老路径兜底）RGB(%d,%d,%d)  取样=%s"
+          % (fill[0], fill[1], fill[2], "固定" if samples is None else samples))
 
 
 def verify(path, size=None):
@@ -359,6 +375,8 @@ def build_preview(mono, prefix, fill=None):
 
 def main():
     variants = [
+        # v6：Glimpse / 一瞥。墨底圆角方砖：外角透明区的 RGB 填墨色 #0C1520（alpha 仍为 0）
+        ("absentia-tile-v6.svg", "absentia-tile-v6", True),
         # v5：纯透明背景，透明像素 RGB 必须是 0 —— 不跑 flatten_transparent
         ("absentia-tile-v5.svg", "absentia-tile-v5", True),
         ("absentia-tile-v4.svg", "absentia-tile-v4", False),
@@ -370,10 +388,13 @@ def main():
     maps = {}
     for svg_name, prefix, _primary in variants:
         print("== 渲染 %s ==" % svg_name)
-        # v5 要求透明区 RGB=0：既不能刷成卡片底色，还要把 Inkscape 的 (80,80,80) 清零
+        # v5 要求透明区 RGB=0：既不能刷成卡片底色，还要把 Inkscape 的 (80,80,80) 清零；
+        # v6 的透明外角则刷成方砖墨色 #0C1520（TRANSPARENT_RGB_BY_VARIANT）。
+        clear = prefix == "absentia-tile-v5"
         m = render_set(svg_name, prefix, ALL_SIZES,
-                       flatten=(prefix != "absentia-tile-v5"),
-                       clear_transparent=(prefix == "absentia-tile-v5"))
+                       flatten=not clear,
+                       clear_transparent=clear,
+                       transparent_rgb=TRANSPARENT_RGB_BY_VARIANT.get(prefix, TRANSPARENT_RGB))
         for s, p in m.items():
             verify(p, s)
         maps[prefix] = m
@@ -391,11 +412,16 @@ def main():
         verify(p, s)
 
     print("== 预览图 ==")
-    preview_fill, _ = transparent_fill_bgr(maps[CP_VARIANT][CP_SIZES[-1]])
+    if CP_VARIANT in TRANSPARENT_RGB_BY_VARIANT:
+        preview_fill, preview_samples = TRANSPARENT_RGB_BY_VARIANT[CP_VARIANT], None
+    else:
+        preview_fill, preview_samples = transparent_fill_bgr(maps[CP_VARIANT][CP_SIZES[-1]])
+        if preview_fill is None:
+            preview_fill = TRANSPARENT_RGB
     build_preview(maps[CP_VARIANT], CP_VARIANT, preview_fill)
 
     print("== 生成 C++ 字节数组（嵌入版本：%s） ==" % CP_VARIANT)
-    write_cpp_header(maps[CP_VARIANT])
+    write_cpp_header(maps[CP_VARIANT], preview_fill, preview_samples)
     return 0
 
 
