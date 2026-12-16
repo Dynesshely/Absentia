@@ -35,7 +35,7 @@
         <Style x:Key="QuickActionStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Padding" Value="8,11"/>
             <Setter Property="Template">
@@ -49,9 +49,6 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource RowHover}"/>
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentLine}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45"/>
@@ -365,6 +362,8 @@
                             <Border Style="{StaticResource HairlineStyle}" Margin="0,26,0,0"/>
                             <TextBlock Text="快捷操作" Style="{StaticResource SectionTitle}" Margin="0,20,0,4" HorizontalAlignment="Left"/>
                             <TextBlock Text="日常真正会点的三个入口。" Style="{StaticResource HintText}" Margin="0,0,0,2" HorizontalAlignment="Left"/>
+                            <!-- 标题行与第一张 tile 之间要留出明确间距（之前 hint 与第一行只差 2px，几乎贴在一起） -->
+                            <StackPanel Margin="0,12,0,0">
                             <Button Style="{StaticResource QuickActionStyle}" Command="{Binding OpenLockScreenEditorCommand}">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -440,6 +439,7 @@
                                                Foreground="{StaticResource Fg3}" VerticalAlignment="Center"/>
                                 </Grid>
                             </Button>
+                            </StackPanel>
 
                             <!-- 一句提示 -->
                             <Border Style="{StaticResource InsetBorderStyle}" Margin="0,18,0,0" Padding="12,10">
@@ -458,6 +458,45 @@
 
                         <!-- ==================== ② 在场判定 ==================== -->
                         <StackPanel Visibility="{Binding IsDetection, Converter={StaticResource BoolToVis}}">
+                            <!-- 实时预览：复用主程序常驻抓帧（AppHost.Current.Capture）的共享帧，不再打开第二路摄像头 -->
+                            <Border Background="{StaticResource BgPanel}" BorderBrush="{StaticResource Line1}"
+                                    BorderThickness="1" CornerRadius="{StaticResource RadiusLg}"
+                                    Padding="14" Margin="0,0,0,20">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="400" Height="225"
+                                            Background="{StaticResource BgCanvas}" BorderBrush="{StaticResource Line2}"
+                                            BorderThickness="1" CornerRadius="{StaticResource RadiusMd}"
+                                            ClipToBounds="True">
+                                        <Grid>
+                                            <TextBlock Text="{Binding PreviewStatusText}"
+                                                       Style="{StaticResource HintText}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       TextAlignment="Center" Margin="18"
+                                                       Visibility="{Binding PreviewPlaceholderVisible, Converter={StaticResource BoolToVis}}"/>
+                                            <Image Source="{Binding PreviewImage}" Stretch="Uniform"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   Visibility="{Binding PreviewFrameVisible, Converter={StaticResource BoolToVis}}"/>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="18,0,0,0" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="6" Height="6" CornerRadius="3" Background="{StaticResource Accent}"
+                                                    VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                            <TextBlock Text="实时预览" Style="{StaticResource EyebrowTextStyle}"/>
+                                        </StackPanel>
+                                        <TextBlock Text="共享主程序的常驻抓帧，不额外占用摄像头。" Style="{StaticResource HintText}"
+                                                   Margin="0,8,0,0" HorizontalAlignment="Left"/>
+                                        <TextBlock Text="{Binding PreviewStatusText}" Style="{StaticResource HintText}"
+                                                   Margin="0,10,0,0" HorizontalAlignment="Left"
+                                                   Visibility="{Binding PreviewFrameVisible, Converter={StaticResource BoolToVis}}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
                             <TextBlock Text="摄像头" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
                             <TextBlock Text="选择设备，或改用网络流。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
@@ -476,7 +515,7 @@
                                                   ItemsSource="{Binding CameraDevices}"
                                                   SelectedItem="{Binding SelectedCameraDevice, Mode=TwoWay}"
                                                   ItemTemplate="{StaticResource DisplayNameItemTemplate}"/>
-                                        <TextBox Width="140" HorizontalAlignment="Left"
+                                        <TextBox MinWidth="96" HorizontalAlignment="Left"
                                                  Tag="设备序号"
                                                  Visibility="{Binding CameraFallbackVisible, Converter={StaticResource BoolToVis}}"
                                                  Text="{Binding CameraIndexText, UpdateSourceTrigger=PropertyChanged}"/>
@@ -516,7 +555,7 @@
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <TextBox Width="76" Tag="20" Text="{Binding LeaveTimeoutText, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <TextBox MinWidth="64" Tag="20" Text="{Binding LeaveTimeoutText, UpdateSourceTrigger=PropertyChanged}"/>
                                             <TextBlock Text="秒" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                         </StackPanel>
                                         <Slider Margin="0,6,0,0" Minimum="3" Maximum="{Binding LeaveTimeoutSliderMaximum}" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding LeaveTimeoutValue, Mode=TwoWay}"/>
@@ -560,7 +599,8 @@
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <TextBox Width="76" Tag="0.363" Text="{Binding ThresholdText, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <!-- 阈值范围 0.10~0.95 最多 5 个字符（如 0.363）；不写死 Width，MinWidth 托底 + TextBox 随内容自动伸缩 -->
+                                            <TextBox MinWidth="64" Tag="0.363" Text="{Binding ThresholdText, UpdateSourceTrigger=PropertyChanged}"/>
                                         </StackPanel>
                                         <Slider Margin="0,6,0,0" Minimum="0.10" Maximum="0.95" TickFrequency="0.001" IsSnapToTickEnabled="True" Value="{Binding ThresholdValue, Mode=TwoWay}"/>
                                         <Grid Margin="0,2,0,0">
@@ -581,22 +621,23 @@
                         <StackPanel Visibility="{Binding IsLock, Converter={StaticResource BoolToVis}}">
                             <TextBlock Text="锁屏形态" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
                             <TextBlock Text="缺席时锁到什么程度。三种模式互斥。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <!-- 三张卡片同处一行：只允许水平 gap（右 8），上下 Margin 必须一致且为 0；否则拉伸后的高度会差一截 -->
                             <UniformGrid Rows="1" Margin="0,6,0,10">
-                                        <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,8,0"
+                                        <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,8,0" VerticalAlignment="Stretch"
                                                      IsChecked="{Binding SelectedLockMode, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static core:LockScreenMode.Topmost}}">
                                             <StackPanel>
                                                 <TextBlock Text="轻量遮罩" Style="{StaticResource RadioCardTitleStyle}"/>
                                                 <TextBlock Text="在桌面上盖一层全屏界面，拦截键盘鼠标；系统不会真的锁屏。" Style="{StaticResource RadioCardDescStyle}"/>
                                             </StackPanel>
                                         </RadioButton>
-                                        <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,8,8"
+                                        <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,8,0" VerticalAlignment="Stretch"
                                                      IsChecked="{Binding SelectedLockMode, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static core:LockScreenMode.WinlogonOverlay}}">
                                             <StackPanel>
                                                 <TextBlock Text="系统锁屏" Style="{StaticResource RadioCardTitleStyle}"/>
                                                 <TextBlock Text="立刻锁定电脑，用 Absentia 的界面替换系统锁屏画面。" Style="{StaticResource RadioCardDescStyle}"/>
                                             </StackPanel>
                                         </RadioButton>
-                                        <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,0,8"
+                                        <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,0,0" VerticalAlignment="Stretch"
                                                      IsChecked="{Binding SelectedLockMode, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static core:LockScreenMode.TopmostThenOverlay}}">
                                             <StackPanel>
                                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
@@ -623,7 +664,7 @@
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel IsEnabled="{Binding SwitchSecondsEnabled}">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <TextBox Width="76" Tag="8" Text="{Binding OverlaySwitchText, UpdateSourceTrigger=PropertyChanged}"/>
+                                            <TextBox MinWidth="64" Tag="8" Text="{Binding OverlaySwitchText, UpdateSourceTrigger=PropertyChanged}"/>
                                             <TextBlock Text="秒" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                         </StackPanel>
                                         <Slider Margin="0,6,0,0" Minimum="1" Maximum="{Binding OverlaySwitchSliderMaximum}" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding OverlaySwitchValue, Mode=TwoWay}"/>
@@ -686,7 +727,7 @@
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Width="110" Tag="0 = 关闭" Text="{Binding FailTimesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBox MinWidth="86" Tag="0 = 关闭" Text="{Binding FailTimesText, UpdateSourceTrigger=PropertyChanged}"/>
                                         <TextBlock Text="次" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
@@ -704,7 +745,7 @@
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Width="110" Tag="10" Text="{Binding UpgradeMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBox MinWidth="72" Tag="10" Text="{Binding UpgradeMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
                                         <TextBlock Text="分钟" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
@@ -859,7 +900,7 @@
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Width="140" Tag="30" Text="{Binding PauseMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBox MinWidth="72" Tag="30" Text="{Binding PauseMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
                                         <TextBlock Text="分钟" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
@@ -933,7 +974,7 @@
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox Width="140" Tag="7" Text="{Binding LogKeepDaysText, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBox MinWidth="72" Tag="7" Text="{Binding LogKeepDaysText, UpdateSourceTrigger=PropertyChanged}"/>
                                         <TextBlock Text="天" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>

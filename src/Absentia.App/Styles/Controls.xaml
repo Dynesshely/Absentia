@@ -95,6 +95,27 @@
     </ControlTemplate>
 
     <!-- ==================================================================
+         键盘焦点环（FocusVisualStyle）
+         WPF 只在键盘导航（Tab / 方向键）移动焦点时才绘制 FocusVisualStyle；
+         鼠标点击得到的焦点不会画。模板里不再用 IsKeyboardFocused 触发器，
+         避免点击后焦点停在按钮/单选卡/开关上时焦点框常亮。
+         输入框（TextBox / PasswordBox）的聚焦边框是输入态反馈，仍保留。
+         ================================================================== -->
+    <Style x:Key="KeyboardFocusVisualStyle">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="-3"
+                            CornerRadius="{StaticResource RadiusMd}"
+                            BorderThickness="2"
+                            BorderBrush="{StaticResource Accent}"
+                            SnapsToDevicePixels="True"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================================================================
          Button：一个模板四个变体（Primary / Secondary / Ghost / Danger）
 
          模板结构：外侧 2px 焦点环 + 内侧 1px 描边/底色 + 悬停叠层 + 内容。
@@ -114,19 +135,13 @@
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid>
-                        <!-- 焦点环画在外侧：实心青瓷按钮上也看得见（内部控制器的 2px 环会被底色吃掉） -->
-                        <Border x:Name="FocusRing" Margin="-3"
-                                CornerRadius="{StaticResource RadiusMd}"
-                                BorderThickness="2" BorderBrush="{StaticResource Accent}"
-                                Visibility="Collapsed" IsHitTestVisible="False"
-                                SnapsToDevicePixels="True"/>
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
@@ -150,9 +165,6 @@
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Overlay" Property="Background" Value="{StaticResource PressOverlay}"/>
-                        </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
@@ -376,17 +388,14 @@
     <Style TargetType="PasswordBox" BasedOn="{StaticResource FieldPasswordBox}"/>
 
     <!-- ==================================================================
-         开关（设计稿 .switch）：36x20 胶囊 + 14px 圆点
+         开关（设计稿 .switch）：36x20 圆角矩形轨道（7px 圆角，不是胶囊）+ 14px 圆点
          同一份模板同时给 ToggleButton 和 CheckBox 用（ControlTemplate.TargetType
          允许写基类，CheckBox 继承自 ToggleButton）
          ================================================================== -->
     <ControlTemplate x:Key="SwitchTemplate" TargetType="ToggleButton">
         <Grid>
-            <Border x:Name="FocusRing" Margin="-3" CornerRadius="13"
-                    BorderThickness="2" BorderBrush="{StaticResource Accent}"
-                    Visibility="Collapsed" IsHitTestVisible="False"/>
             <Border x:Name="Track" Width="36" Height="20"
-                    CornerRadius="{StaticResource RadiusPill}"
+                    CornerRadius="7"
                     Background="{StaticResource BgHover}"
                     BorderBrush="{StaticResource Line2}" BorderThickness="1"
                     SnapsToDevicePixels="True">
@@ -406,10 +415,8 @@
                 <Setter TargetName="Track" Property="Background" Value="{StaticResource Accent}"/>
                 <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource AccentLine}"/>
                 <Setter TargetName="Thumb" Property="Fill" Value="{StaticResource AccentInk}"/>
-                <Setter TargetName="Thumb" Property="Margin" Value="19,0,0,0"/>
-            </Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                <!-- 轨道内宽 34 = 3 + 14 + 17，左右对称留 3px -->
+                <Setter TargetName="Thumb" Property="Margin" Value="17,0,0,0"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Track" Property="Opacity" Value="0.35"/>
@@ -419,14 +426,14 @@
 
     <Style x:Key="ToggleSwitchStyle" TargetType="ToggleButton">
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Template" Value="{StaticResource SwitchTemplate}"/>
     </Style>
 
     <Style x:Key="SwitchCheckBoxStyle" TargetType="CheckBox">
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Template" Value="{StaticResource SwitchTemplate}"/>
     </Style>
@@ -440,7 +447,7 @@
         <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
@@ -503,7 +510,7 @@
         <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
@@ -569,7 +576,7 @@
         <Setter Property="Height" Value="32"/>
         <Setter Property="Margin" Value="0,1"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="HorizontalContentAlignment" Value="Left"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -592,10 +599,6 @@
                                                   RecognizesAccessKey="True"/>
                             </Grid>
                         </Border>
-                        <Border x:Name="FocusRing" Margin="-2"
-                                CornerRadius="10" BorderThickness="2"
-                                BorderBrush="{StaticResource Accent}"
-                                Visibility="Collapsed" IsHitTestVisible="False"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -612,9 +615,6 @@
                             <Setter Property="Foreground" Value="{StaticResource Fg}"/>
                             <Setter Property="FontWeight" Value="Medium"/>
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
-                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -630,7 +630,7 @@
         <Setter Property="Height" Value="32"/>
         <Setter Property="Margin" Value="0,1"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -653,10 +653,6 @@
                                                   RecognizesAccessKey="True"/>
                             </Grid>
                         </Border>
-                        <Border x:Name="FocusRing" Margin="-2"
-                                CornerRadius="10" BorderThickness="2"
-                                BorderBrush="{StaticResource Accent}"
-                                Visibility="Collapsed" IsHitTestVisible="False"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -669,9 +665,6 @@
                             <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
                             <Setter Property="Foreground" Value="{StaticResource Fg}"/>
                             <Setter Property="FontWeight" Value="Medium"/>
-                        </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -708,7 +701,7 @@
         <Setter Property="MinHeight" Value="26"/>
         <Setter Property="Margin" Value="1,0"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Template">
@@ -724,10 +717,6 @@
                                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                               RecognizesAccessKey="True"/>
                         </Border>
-                        <Border x:Name="FocusRing" Margin="-2"
-                                CornerRadius="8" BorderThickness="2"
-                                BorderBrush="{StaticResource Accent}"
-                                Visibility="Collapsed" IsHitTestVisible="False"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -739,9 +728,6 @@
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Line1}"/>
                             <Setter Property="Foreground" Value="{StaticResource Fg}"/>
                             <Setter Property="FontWeight" Value="Medium"/>
-                        </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45"/>
@@ -770,46 +756,44 @@
         <Setter Property="Background" Value="{StaticResource BgPanel}"/>
         <Setter Property="BorderBrush" Value="{StaticResource Line1}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="13,12"/>
+        <!-- Padding 必须真的套在模板根 Border 上：之前只设了 RadioButton.Padding，模板没 TemplateBinding，所以内容会贴着边 -->
+        <Setter Property="Padding" Value="14,13"/>
         <Setter Property="Margin" Value="0,0,0,8"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="VerticalContentAlignment" Value="Top"/>
+        <!-- 同一行 UniformGrid 里的卡片要等高：让整格拉伸，别在单个卡片上设不同的上下 Margin -->
+        <Setter Property="VerticalAlignment" Value="Stretch"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Grid>
-                        <Border x:Name="Bd"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="{StaticResource RadiusLg}"
-                                SnapsToDevicePixels="True">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <Border x:Name="DotRing" Grid.Column="0" Width="15" Height="15"
-                                        CornerRadius="{StaticResource RadiusPill}"
-                                        BorderBrush="{StaticResource Line3}" BorderThickness="1"
-                                        Background="Transparent"
-                                        VerticalAlignment="Top" Margin="0,3,0,0">
-                                    <Ellipse x:Name="Dot" Width="7" Height="7"
-                                             Fill="{StaticResource Accent}" Visibility="Collapsed"/>
-                                </Border>
-                                <ContentPresenter Grid.Column="1" Margin="11,0,0,0"
-                                                  VerticalAlignment="Top"
-                                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                                  RecognizesAccessKey="True"/>
-                            </Grid>
-                        </Border>
-                        <Border x:Name="FocusRing" Margin="-2"
-                                CornerRadius="12" BorderThickness="2"
-                                BorderBrush="{StaticResource Accent}"
-                                Visibility="Collapsed" IsHitTestVisible="False"/>
-                    </Grid>
+                    <Border x:Name="Bd"
+                            Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{StaticResource RadiusLg}"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="DotRing" Grid.Column="0" Width="15" Height="15"
+                                    CornerRadius="{StaticResource RadiusPill}"
+                                    BorderBrush="{StaticResource Line3}" BorderThickness="1"
+                                    Background="Transparent"
+                                    VerticalAlignment="Top" Margin="0,2,0,0">
+                                <Ellipse x:Name="Dot" Width="7" Height="7"
+                                         Fill="{StaticResource Accent}" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Grid.Column="1" Margin="11,0,0,0"
+                                              VerticalAlignment="Top"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              RecognizesAccessKey="True"/>
+                        </Grid>
+                    </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgRaised}"/>
@@ -820,9 +804,6 @@
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentLine}"/>
                             <Setter TargetName="DotRing" Property="BorderBrush" Value="{StaticResource Accent}"/>
                             <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
-                        </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.5"/>
@@ -838,7 +819,7 @@
         <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
         <Setter Property="FontWeight" Value="Medium"/>
         <Setter Property="Foreground" Value="{StaticResource Fg}"/>
-        <Setter Property="Margin" Value="0,0,0,4"/>
+        <Setter Property="Margin" Value="0,0,0,5"/>
     </Style>
 
     <Style x:Key="RadioCardDescStyle" TargetType="TextBlock">
@@ -848,6 +829,7 @@
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="LineHeight" Value="{StaticResource LineHeightCaption}"/>
         <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        <Setter Property="Margin" Value="0,0,0,1"/>
     </Style>
 
     <!-- ==================================================================
@@ -862,7 +844,7 @@
         <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
         <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <!-- 1px 间隙：相邻胶囊之间留 2px，两端各 1px（外层容器还有 3px 内边距） -->
@@ -879,10 +861,6 @@
                                               HorizontalAlignment="Center"
                                               VerticalAlignment="Center"/>
                         </Border>
-                        <Border x:Name="FocusRing" Margin="-2"
-                                CornerRadius="8" BorderThickness="2"
-                                BorderBrush="{StaticResource Accent}"
-                                Visibility="Collapsed" IsHitTestVisible="False"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -894,9 +872,6 @@
                             <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Line1}"/>
                             <Setter Property="Foreground" Value="{StaticResource Fg}"/>
                             <Setter Property="FontWeight" Value="Medium"/>
-                        </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45"/>
@@ -994,6 +969,7 @@
         <Setter Property="MaxDropDownHeight" Value="260"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
@@ -1060,6 +1036,7 @@
         <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
         <Setter Property="Padding" Value="9,6"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
@@ -1113,7 +1090,7 @@
         <Setter Property="Height" Value="20"/>
         <Setter Property="MinWidth" Value="80"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Slider">
@@ -1148,11 +1125,12 @@
     </Style>
 
     <!-- ==================================================================
-         ScrollBar：10px 热区 / 6px 可见滑块，圆角胶囊，无箭头
+         ScrollBar：细长圆头 —— 8px 热区 / 4px 可见滑块（圆角 3，视觉上就是圆头）+ 2px 淡轨道线，无箭头
+         hover 时滑块变为 6px 并提亮；横竖的「变粗」方向不同，所以分开两份模板。
          ================================================================== -->
     <ControlTemplate x:Key="ScrollThumbTemplate" TargetType="Thumb">
         <Border x:Name="Bd" Background="{StaticResource ScrollThumb}"
-                CornerRadius="{StaticResource RadiusPill}"/>
+                CornerRadius="3"/>
         <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource ScrollThumbHover}"/>
@@ -1163,51 +1141,78 @@
         </ControlTemplate.Triggers>
     </ControlTemplate>
 
+    <ControlTemplate x:Key="ScrollBarVerticalTemplate" TargetType="ScrollBar">
+        <Grid Background="Transparent">
+            <Border Width="2" Margin="0,3" Background="{StaticResource Line1}" CornerRadius="1"
+                    HorizontalAlignment="Center" IsHitTestVisible="False"/>
+            <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True" Margin="0,2">
+                <Track.DecreaseRepeatButton>
+                    <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False" Opacity="0"
+                                  Template="{StaticResource InvisibleRepeatTemplate}"/>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                    <Thumb x:Name="ThumbCtrl" Width="4" HorizontalAlignment="Center"
+                           Template="{StaticResource ScrollThumbTemplate}"/>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                    <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False" Opacity="0"
+                                  Template="{StaticResource InvisibleRepeatTemplate}"/>
+                </Track.IncreaseRepeatButton>
+            </Track>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ThumbCtrl" Property="Width" Value="6"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="ScrollBarHorizontalTemplate" TargetType="ScrollBar">
+        <Grid Background="Transparent">
+            <Border Height="2" Margin="3,0" Background="{StaticResource Line1}" CornerRadius="1"
+                    VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <Track x:Name="PART_Track" Orientation="Horizontal" IsDirectionReversed="False" Margin="2,0">
+                <Track.DecreaseRepeatButton>
+                    <RepeatButton Command="ScrollBar.PageLeftCommand" Focusable="False" Opacity="0"
+                                  Template="{StaticResource InvisibleRepeatTemplate}"/>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                    <Thumb x:Name="ThumbCtrl" Height="4" VerticalAlignment="Center"
+                           Template="{StaticResource ScrollThumbTemplate}"/>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                    <RepeatButton Command="ScrollBar.PageRightCommand" Focusable="False" Opacity="0"
+                                  Template="{StaticResource InvisibleRepeatTemplate}"/>
+                </Track.IncreaseRepeatButton>
+            </Track>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ThumbCtrl" Property="Height" Value="6"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
     <Style TargetType="ScrollBar">
         <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Width" Value="10"/>
-        <Setter Property="MinWidth" Value="10"/>
+        <Setter Property="Width" Value="8"/>
+        <Setter Property="MinWidth" Value="8"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ScrollBar">
-                    <Grid Background="{TemplateBinding Background}">
-                        <Border Width="6" Background="Transparent" HorizontalAlignment="Center"/>
-                        <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True" Margin="2">
-                            <Track.DecreaseRepeatButton>
-                                <RepeatButton x:Name="DecBtn" Command="ScrollBar.PageUpCommand"
-                                              Focusable="False" Opacity="0"
-                                              Template="{StaticResource InvisibleRepeatTemplate}"/>
-                            </Track.DecreaseRepeatButton>
-                            <Track.Thumb>
-                                <Thumb x:Name="ThumbCtrl" Width="6"
-                                       Template="{StaticResource ScrollThumbTemplate}"/>
-                            </Track.Thumb>
-                            <Track.IncreaseRepeatButton>
-                                <RepeatButton x:Name="IncBtn" Command="ScrollBar.PageDownCommand"
-                                              Focusable="False" Opacity="0"
-                                              Template="{StaticResource InvisibleRepeatTemplate}"/>
-                            </Track.IncreaseRepeatButton>
-                        </Track>
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="Orientation" Value="Horizontal">
-                            <Setter Property="Width" Value="Auto"/>
-                            <Setter Property="Height" Value="10"/>
-                            <Setter TargetName="PART_Track" Property="Orientation" Value="Horizontal"/>
-                            <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
-                            <Setter TargetName="ThumbCtrl" Property="Width" Value="Auto"/>
-                            <Setter TargetName="ThumbCtrl" Property="Height" Value="6"/>
-                            <Setter TargetName="DecBtn" Property="Command" Value="ScrollBar.PageLeftCommand"/>
-                            <Setter TargetName="IncBtn" Property="Command" Value="ScrollBar.PageRightCommand"/>
-                        </Trigger>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
+        <Setter Property="Template" Value="{StaticResource ScrollBarVerticalTemplate}"/>
+        <Style.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+                <Setter Property="Width" Value="Auto"/>
+                <Setter Property="Height" Value="8"/>
+                <Setter Property="MinHeight" Value="8"/>
+                <Setter Property="Template" Value="{StaticResource ScrollBarHorizontalTemplate}"/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!--
@@ -1476,7 +1481,7 @@
         <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
         <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -1787,4 +1792,3 @@
     </Style>
 
 </ResourceDictionary>
-

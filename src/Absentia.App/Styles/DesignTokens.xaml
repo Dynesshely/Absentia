@@ -161,10 +161,14 @@
                       Opacity="0.6" Color="#000000" options:Freeze="True"/>
 
     <!-- ==================================================================
-         字体族：全部本机字体（无外链）。拉丁用 Segoe UI Variable，中文回落 YaHei UI
+         字体族：全部本机字体（无外链）。中文优先 Microsoft YaHei UI，拉丁/数字跟在后面。
+
+         不要再把 Segoe UI Variable Text 放第一位：本机 150% DPI + TextFormattingMode=Display 下，
+         它在 12.5 DIP 的拉丁/数字比旧版 Segoe UI 更细、更暗（离屏 144dpi A/B：墨迹像素 -6.2%，
+         平均亮度 69.75 → 67.10），小字号观感发虚；中文本身则始终回落 YaHei UI 不受影响。
          ================================================================== -->
-    <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
-    <FontFamily x:Key="DisplayFont">Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="UiFont">Microsoft YaHei UI, Segoe UI</FontFamily>
+    <FontFamily x:Key="DisplayFont">Microsoft YaHei UI, Segoe UI</FontFamily>
     <FontFamily x:Key="MonoFont">Cascadia Mono, Cascadia Code, Consolas, Courier New</FontFamily>
     <!-- 图标字形：Segoe MDL2 Assets / Fluent 图标（窗口里现用 MDL2 码位） -->
     <FontFamily x:Key="GlyphFont">Segoe MDL2 Assets</FontFamily>

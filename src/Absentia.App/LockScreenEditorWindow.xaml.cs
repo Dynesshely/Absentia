@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using Absentia.App.Chrome;
 using Absentia.App.ViewModels;
 using Absentia.Core;
 
@@ -22,6 +23,7 @@ public partial class LockScreenEditorWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        InputFocusDismissBehavior.Attach(this);
 
         // 窗口真正画出第一帧（此时用户已经看得见界面，视频可能还在后台起播）
         ContentRendered += (_, _) => Log.Info(

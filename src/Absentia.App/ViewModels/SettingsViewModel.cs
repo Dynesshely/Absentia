@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Absentia.App.Mvvm;
 using Absentia.App.Services;
@@ -71,6 +73,13 @@ public sealed class SettingsViewModel : ObservableObject
     private SettingsSection _selectedSection = SettingsSection.Overview;
     private PresenceState? _liveState;
     private DispatcherTimer? _liveTimer;
+    private bool _viewIsActive;
+
+    // ---------------- 在场判定：摄像头实时预览（共享主程序抓帧） ----------------
+    private readonly Dispatcher _uiDispatcher;
+    private CameraPreviewService? _previewCamera;
+    private ImageSource? _previewImage;
+    private string _previewStatusText = "正在等待共享画面…";
 
     /// <summary>左侧导航当前分组（默认「概览」）。</summary>
     public SettingsSection SelectedSection
@@ -89,6 +98,7 @@ public sealed class SettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(IsAbout));
             OnPropertyChanged(nameof(SectionTitle));
             OnPropertyChanged(nameof(SectionSubtitle));
+            SyncPreviewLifecycle();
         }
     }
 
@@ -179,6 +189,7 @@ public sealed class SettingsViewModel : ObservableObject
     /// </summary>
     public void StartLiveStatus()
     {
+        _viewIsActive = true;
         RefreshLiveStatus();
 
         _liveTimer ??= new DispatcherTimer(DispatcherPriority.Background)
@@ -188,11 +199,15 @@ public sealed class SettingsViewModel : ObservableObject
         _liveTimer.Tick -= OnLiveStatusTick;
         _liveTimer.Tick += OnLiveStatusTick;
         _liveTimer.Start();
+        SyncPreviewLifecycle();
     }
 
     /// <summary>关窗时必须调用：停掉轮询，避免窗口关掉后定时器还举着这个 ViewModel。</summary>
     public void StopLiveStatus()
     {
+        _viewIsActive = false;
+        StopPreview();
+
         if (_liveTimer is null)
             return;
 
@@ -203,6 +218,137 @@ public sealed class SettingsViewModel : ObservableObject
     private void OnLiveStatusTick(object? sender, EventArgs e) => RefreshLiveStatus();
 
     private void RefreshLiveStatus() => LiveState = AppHost.Current?.State;
+
+    // ---------------- 在场判定：摄像头实时预览（共享主程序抓帧） ----------------
+
+    /// <summary>预览帧。CameraPreviewService.FrameReady 在 UI 线程触发且 ImageSource 已 Freeze，这里只做绑定。</summary>
+    public ImageSource? PreviewImage
+    {
+        get => _previewImage;
+        private set
+        {
+            if (!SetProperty(ref _previewImage, value))
+                return;
+
+            OnPropertyChanged(nameof(PreviewFrameVisible));
+            OnPropertyChanged(nameof(PreviewPlaceholderVisible));
+        }
+    }
+
+    public bool PreviewFrameVisible => _previewImage is not null;
+    public bool PreviewPlaceholderVisible => _previewImage is null;
+
+    /// <summary>预览状态 / 无画面时的占位提示（同一个文案两处绑定）。</summary>
+    public string PreviewStatusText
+    {
+        get => _previewStatusText;
+        private set => SetProperty(ref _previewStatusText, value);
+    }
+
+    /// <summary>当前分组切到「在场判定」且窗口可见时启动预览；其它分组停掉并释放。</summary>
+    private void SyncPreviewLifecycle()
+    {
+        if (!_viewIsActive)
+            return;
+
+        if (_selectedSection == SettingsSection.Detection)
+            StartPreview();
+        else
+            StopPreview();
+    }
+
+    /// <summary>
+    /// 启动共享画面预览：显式把 AppHost.Current 正在用的 CaptureInference 传进
+    /// CameraPreviewService（第二参 hostCapture），只附着到常驻抓帧，不另开摄像头。
+    /// 主程序没在抓帧 / 没运行时直接显示不可用，不调用会回退「自开摄像头」的 Start。
+    /// </summary>
+    private void StartPreview()
+    {
+        StopPreview();
+
+        var hostCapture = AppHost.Current?.Capture;
+        if (hostCapture is not { IsRunning: true })
+        {
+            PreviewStatusText = "主程序未在抓取画面，实时预览暂不可用。";
+            return;
+        }
+
+        CameraPreviewService? preview = null;
+        try
+        {
+            preview = new CameraPreviewService(_settings, hostCapture);
+            _previewCamera = preview;
+            preview.FrameReady += OnPreviewFrameReady;
+
+            if (!preview.Start())
+            {
+                var error = preview.LastError ?? "摄像头不可用";
+                StopPreview();
+                PreviewStatusText = "预览不可用：" + error;
+                return;
+            }
+
+            if (!preview.IsAttachedToHost)
+            {
+                // 防御：Start 若没附着上而退回自开摄像头，立刻释放，绝不在设置页里独占设备。
+                StopPreview();
+                PreviewStatusText = "未能附着到主程序抓帧，已停止预览。";
+                return;
+            }
+
+            PreviewStatusText = "正在等待共享画面…";
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("设置页实时预览启动失败：" + ex.Message);
+            if (preview is not null && !ReferenceEquals(_previewCamera, preview))
+            {
+                preview.FrameReady -= OnPreviewFrameReady;
+                try { preview.Dispose(); } catch { }
+            }
+            StopPreview();
+            PreviewStatusText = "预览不可用：" + ex.Message;
+        }
+    }
+
+    /// <summary>停掉预览并取消订阅；切换分组 / 关闭设置窗口时必须调用，避免持有共享帧回调。</summary>
+    public void StopPreview()
+    {
+        var preview = _previewCamera;
+        _previewCamera = null;
+        if (preview is not null)
+        {
+            preview.FrameReady -= OnPreviewFrameReady;
+            try
+            {
+                preview.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("设置页实时预览释放失败：" + ex.Message);
+            }
+        }
+
+        PreviewImage = null;
+    }
+
+    private void OnPreviewFrameReady(ImageSource frame)
+    {
+        if (!_uiDispatcher.CheckAccess())
+        {
+            _uiDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => OnPreviewFrameReady(frame)));
+            return;
+        }
+
+        // 已经停掉（切走 / 关窗）之后排队过来的旧帧丢掉。
+        if (_previewCamera is null)
+            return;
+
+        var hadFrame = _previewImage is not null;
+        PreviewImage = frame;
+        if (!hadFrame)
+            PreviewStatusText = "实时 · 共享主程序抓帧";
+    }
 
     // ---------------- 概览卡上的关键数值（读当前编辑值，不读已保存值） ----------------
 
@@ -283,6 +429,7 @@ public sealed class SettingsViewModel : ObservableObject
         _applier = applier;
         _openSetup = openSetup;
         _cameraDevices = cameraDevices ?? new CameraDeviceProvider();
+        _uiDispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
 
         SaveCommand = new RelayCommand(Save);
         CancelCommand = new RelayCommand(() => CloseRequested?.Invoke(this, EventArgs.Empty));

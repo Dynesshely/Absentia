@@ -99,6 +99,7 @@ namespace Absentia.App.Chrome
             _hoverTimer.Tick += (s, e) => UpdateMaxHoverByCursor();
             Loaded += OnLoadedCore;
             Closed += (s, e) => _hoverTimer.Stop();
+            InputFocusDismissBehavior.Attach(this);
         }
 
         public override void OnApplyTemplate()
