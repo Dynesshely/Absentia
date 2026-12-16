@@ -9,21 +9,40 @@
         ShowActivated="False"
         SizeToContent="WidthAndHeight"
         ResizeMode="NoResize">
-    <Border Background="#F21A1E24" CornerRadius="10"
-            BorderBrush="{StaticResource Line}" BorderThickness="1"
-            Padding="18,14" Margin="10" MaxWidth="380">
-        <StackPanel>
-            <TextBlock Text="{Binding Title}"
-                       Foreground="{StaticResource Fg}"
-                       FontFamily="{StaticResource UiFont}"
-                       FontSize="{StaticResource FontSizeSubtitle}"
-                       FontWeight="SemiBold"/>
-            <TextBlock Text="{Binding Body}"
-                       Foreground="{StaticResource Muted}"
-                       FontFamily="{StaticResource UiFont}"
-                       FontSize="{StaticResource FontSizeSmall}"
-                       TextWrapping="Wrap"
-                       Margin="0,6,0,0"/>
-        </StackPanel>
+    <!--
+        新设计（静默守夜）：抬高一档的底色 BgRaised + 1px Line2 发丝线 + 10px 圆角 + ShadowSoft，
+        左侧一枚 6px 青瓷圆点当「Absentia 的通知」标记；标题 12.5 Medium / 正文 11.5 Fg2。
+        外边距留给阴影（窗口本身透明、SizeToContent），不放任何交互控件，行为与改动前一致。
+    -->
+    <Border Background="{StaticResource BgRaised}"
+            BorderBrush="{StaticResource Line2}" BorderThickness="1"
+            CornerRadius="{StaticResource RadiusLg}"
+            Padding="14,12" Margin="18,14,18,24" MaxWidth="380"
+            Effect="{StaticResource ShadowSoft}">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Ellipse Grid.Column="0" Width="6" Height="6"
+                     Fill="{StaticResource Accent}"
+                     VerticalAlignment="Top" Margin="0,6,10,0"/>
+            <StackPanel Grid.Column="1">
+                <TextBlock Text="{Binding Title}"
+                           Foreground="{StaticResource Fg}"
+                           FontFamily="{StaticResource UiFont}"
+                           FontSize="{StaticResource FontSizeSmall}"
+                           FontWeight="Medium"
+                           TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Body}"
+                           Foreground="{StaticResource Fg2}"
+                           FontFamily="{StaticResource UiFont}"
+                           FontSize="{StaticResource FontSizeCaption}"
+                           TextWrapping="Wrap"
+                           LineHeight="{StaticResource LineHeightCaption}"
+                           LineStackingStrategy="BlockLineHeight"
+                           Margin="0,3,0,0"/>
+            </StackPanel>
+        </Grid>
     </Border>
 </Window>

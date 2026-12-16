@@ -8,6 +8,42 @@ using Absentia.Core;
 namespace Absentia.App.ViewModels;
 
 /// <summary>
+/// 遮罩四态（静默守夜设计稿 ④）。状态点颜色与默认文案都由 <see cref="OverlayViewModel"/> 统一映射：
+/// Present 在场（青瓷）/ Suspect 疑似（暖琥珀）/ Absent 缺席（中性灰）/ Locked 已锁定（冷灰蓝）。
+/// 现有状态机只在「缺席」时显示遮罩，<see cref="OverlayViewModel.CreateAbsent"/> 之外的三态
+/// 只提供与设计稿一致的工厂，供以后接入真实状态（不伪造运行时数据）。
+/// </summary>
+public enum OverlayState
+{
+    Present,
+    Suspect,
+    Absent,
+    Locked,
+}
+
+/// <summary>
+/// 逃生提示行里的一段：按键显示为键帽（Kbd），其余（「按」与「进入系统锁屏」）为说明文字。
+/// 文案仍以 <see cref="OverlayViewModel.EscapeHint"/> 为唯一来源，这里只是运行期拆出来的显示模型。
+/// </summary>
+public sealed class OverlayEscapeToken
+{
+    public OverlayEscapeToken(string text, bool isKey = false, bool isAccent = false)
+    {
+        Text = text;
+        IsKey = isKey;
+        IsAccent = isAccent;
+    }
+
+    public string Text { get; }
+
+    /// <summary>true = 键帽；false = 普通说明文字。</summary>
+    public bool IsKey { get; }
+
+    /// <summary>说明文字是否用 OverlayAccent 高亮（「进入系统锁屏」高亮，「按」不高亮）。</summary>
+    public bool IsAccent { get; }
+}
+
+/// <summary>
 /// 全屏遮罩的文案状态。现有状态机只在「缺席」时显示遮罩，
 /// 这里仍保留「检测到主人」的一套文案，便于后续做短暂提示而不改状态机。
 /// </summary>
@@ -42,6 +78,20 @@ public sealed class OverlayViewModel : ObservableObject
     private bool _wallpaperAttached;
     private bool _showWindowScrim = true;
 
+    // ---- 四态与逃生提示（设计稿 ④）----
+    private OverlayState _state = OverlayState.Absent;
+    private IReadOnlyList<OverlayEscapeToken> _escapeTokens = Array.Empty<OverlayEscapeToken>();
+
+    // 四态色直接对齐 Styles/DesignTokens.xaml：Accent #7FC9BF / Warning #D7A463 / Fg2 #9AA1A9 / Slate #93A4B8。
+    // VM 不依赖资源字典（单测里没有 Application），这里冻结成静态画刷，改 token 时一起改这两行。
+    private static readonly Brush PresentStateBrush = FrozenBrush(0x7F, 0xC9, 0xBF);
+    private static readonly Brush SuspectStateBrush = FrozenBrush(0xD7, 0xA4, 0x63);
+    private static readonly Brush AbsentStateBrush = FrozenBrush(0x9A, 0xA1, 0xA9);
+    private static readonly Brush LockedStateBrush = FrozenBrush(0x93, 0xA4, 0xB8);
+
+    /// <summary>逃生提示卡第二行里可以跟在按键序列后面的说明后缀（<c>AppHost.FormatEscapeHint()</c> 的固定句式）。</summary>
+    private static readonly string[] EscapeNoteSuffixes = ["进入系统锁屏", "用系统密码登录"];
+
     /// <summary>时钟的节拍。Clock / Date 组件都从这里取时间，渲染层不再各自起计时器。</summary>
     private readonly DispatcherTimer _clock;
 
@@ -55,6 +105,45 @@ public sealed class OverlayViewModel : ObservableObject
 
     /// <summary>品牌字，渲染品牌组件时用。</summary>
     public string Brand { get; set; } = "ABSENTIA";
+
+    // ---------------- 四态 ----------------
+
+    /// <summary>
+    /// 当前遮罩状态。状态点颜色 / 提示卡片显隐 / 背景蒙版深浅都跟着它走；
+    /// 标题、副标题与模式标签仍走各自的属性，由 <c>Create*</c> 工厂按状态赋值。
+    /// </summary>
+    public OverlayState State
+    {
+        get => _state;
+        private set
+        {
+            if (!SetProperty(ref _state, value))
+                return;
+
+            OnPropertyChanged(nameof(StateBrush));
+            OnPropertyChanged(nameof(IsLocked));
+            OnPropertyChanged(nameof(ShowEscapeHint));
+            OnPropertyChanged(nameof(ScrimOpacity));
+        }
+    }
+
+    /// <summary>状态点色：在场=青瓷 / 疑似=暖琥珀 / 缺席=中性灰 / 已锁定=冷灰蓝。</summary>
+    public Brush StateBrush => State switch
+    {
+        OverlayState.Present => PresentStateBrush,
+        OverlayState.Suspect => SuspectStateBrush,
+        OverlayState.Locked => LockedStateBrush,
+        _ => AbsentStateBrush,
+    };
+
+    /// <summary>已锁定态：状态点换成锁形图标，背景蒙版压得更深。</summary>
+    public bool IsLocked => State == OverlayState.Locked;
+
+    /// <summary>只为「缺席 / 已锁定」显示逃生提示卡；在场 / 疑似态提示卡片淡出（设计稿 ④）。</summary>
+    public bool ShowEscapeHint => State is OverlayState.Absent or OverlayState.Locked;
+
+    /// <summary>背景压暗蒙版的整体不透明度：Locked 态再压暗一档。</summary>
+    public double ScrimOpacity => State == OverlayState.Locked ? 1.0 : 0.78;
 
     /// <summary>
     /// 当前时间，每秒刷新一次。Clock / Date 组件用它 + 组件自带的 .NET 格式字符串算出文案，
@@ -408,8 +497,21 @@ public sealed class OverlayViewModel : ObservableObject
     public string EscapeHint
     {
         get => _escapeHint;
-        set => SetProperty(ref _escapeHint, value);
+        set
+        {
+            if (!SetProperty(ref _escapeHint, value ?? string.Empty))
+                return;
+
+            RebuildEscapeTokens(_escapeHint);
+        }
     }
+
+    /// <summary>
+    /// 逃生提示的显示片段：把「按 右Shift 右Shift Esc Esc Esc 进入系统锁屏」拆成
+    /// 「按」+ 键帽 + 高亮说明，供 OverlayWindow 用 KbdStyle 画成一排键帽。
+    /// <see cref="EscapeHint"/> 原字符串保持不变（编辑器 / 文本组件仍在用）。
+    /// </summary>
+    public IReadOnlyList<OverlayEscapeToken> EscapeTokens => _escapeTokens;
 
     /// <summary>提示卡片第一行（标题）。默认文案见 <see cref="LockScreenHintTexts.HelpTitle"/>。</summary>
     public string HelpTitle
@@ -432,6 +534,7 @@ public sealed class OverlayViewModel : ObservableObject
     /// <param name="layout">锁屏布局；为空时用默认布局兜底。</param>
     public static OverlayViewModel CreateAbsent(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null) => new()
     {
+        State = OverlayState.Absent,
         Title = "主人不在",
         Subtitle = "检测到人脸后自动恢复",
         EscapeHint = escapeHint,
@@ -439,11 +542,100 @@ public sealed class OverlayViewModel : ObservableObject
         Layout = layout ?? LockScreenLayout.Default(),
     };
 
-    /// <summary>「检测到主人」的备用文案。</summary>
-    public static OverlayViewModel CreatePresent(string escapeHint) => new()
+    /// <summary>「检测到主人」的备用文案（设计稿 Present 态；提示卡片淡出）。</summary>
+    public static OverlayViewModel CreatePresent(string escapeHint, string modeLabel = "") => new()
     {
+        State = OverlayState.Present,
         Title = "检测到主人",
         Subtitle = "即将恢复正常桌面",
         EscapeHint = escapeHint,
+        ModeLabel = modeLabel,
     };
+
+    /// <summary>Suspect 疑似态（短暂丢脸，尚未遮罩；设计稿文案；提示卡片淡出）。</summary>
+    public static OverlayViewModel CreateSuspect(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null) => new()
+    {
+        State = OverlayState.Suspect,
+        Title = "可能离开了",
+        Subtitle = "正在确认 · 短暂丢脸不立刻遮罩",
+        EscapeHint = escapeHint,
+        ModeLabel = modeLabel,
+        Layout = layout ?? LockScreenLayout.Default(),
+    };
+
+    /// <summary>
+    /// Locked 已锁定态（设计稿：升级为系统锁屏，冷灰蓝状态点 + 更深的蒙版 + 系统级逃生文案）。
+    /// 目前 Winlogon 锁屏由系统绘制，这个工厂只把设计稿的文案与配色固化为可用的 VM 状态。
+    /// </summary>
+    public static OverlayViewModel CreateLocked(
+        string escapeHint = "按 Ctrl Alt Del 用系统密码登录",
+        string modeLabel = "系统锁屏 · Winlogon Overlay",
+        LockScreenLayout? layout = null) => new()
+    {
+        State = OverlayState.Locked,
+        Title = "已锁定",
+        Subtitle = "按任意键，或等待人脸识别自动解锁",
+        HelpTitle = "无法识别？",
+        EscapeHint = escapeHint,
+        Footnote = "或等待主人回到摄像头前",
+        ModeLabel = modeLabel,
+        Layout = layout ?? LockScreenLayout.Default(),
+    };
+
+    /// <summary>
+    /// 把 EscapeHint 原文拆成显示片段。只认 <c>AppHost.FormatEscapeHint()</c> 的固定句式
+    /// 「按 &lt;按键…&gt; 进入系统锁屏」（以及 Locked 态的「按 Ctrl Alt Del 用系统密码登录」）；
+    /// 任何其它文案原样作为一段高亮说明显示，绝不丢字。
+    /// </summary>
+    private void RebuildEscapeTokens(string hint)
+    {
+        var text = hint.Trim();
+        if (text.Length == 0)
+        {
+            _escapeTokens = Array.Empty<OverlayEscapeToken>();
+            OnPropertyChanged(nameof(EscapeTokens));
+            return;
+        }
+
+        if (text.StartsWith("按", StringComparison.Ordinal))
+        {
+            var rest = text[1..].TrimStart();
+            var note = string.Empty;
+            foreach (var suffix in EscapeNoteSuffixes)
+            {
+                if (!rest.EndsWith(suffix, StringComparison.Ordinal))
+                    continue;
+
+                note = suffix;
+                rest = rest[..^suffix.Length].TrimEnd();
+                break;
+            }
+
+            var keys = rest.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (keys.Length > 0)
+            {
+                var tokens = new List<OverlayEscapeToken>(keys.Length + 2)
+                {
+                    new("按"),
+                };
+                tokens.AddRange(keys.Select(key => new OverlayEscapeToken(key, isKey: true, isAccent: true)));
+                if (note.Length > 0)
+                    tokens.Add(new OverlayEscapeToken(note, isAccent: true));
+
+                _escapeTokens = tokens;
+                OnPropertyChanged(nameof(EscapeTokens));
+                return;
+            }
+        }
+
+        _escapeTokens = [new OverlayEscapeToken(text, isAccent: true)];
+        OnPropertyChanged(nameof(EscapeTokens));
+    }
+
+    private static Brush FrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
 }

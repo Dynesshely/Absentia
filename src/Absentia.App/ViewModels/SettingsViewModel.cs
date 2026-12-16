@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Threading;
 using Absentia.App.Mvvm;
 using Absentia.App.Services;
 using Absentia.Core;
@@ -12,6 +13,17 @@ namespace Absentia.App.ViewModels;
 
 /// <summary>设置页里的锁屏形态下拉项。</summary>
 public sealed record LockModeOption(LockScreenMode Value, string Label, string Description);
+
+/// <summary>设置窗口左侧导航的六个分组。默认停在「概览」（状态先于设置）。</summary>
+public enum SettingsSection
+{
+    Overview,
+    Detection,
+    Lock,
+    Layout,
+    General,
+    About,
+}
 
 /// <summary>宿主里能接收配置变更的接口（由 AppHost 实现）。</summary>
 public interface ISettingsApplier
@@ -54,6 +66,210 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _statusIsError;
     private HidProfileInfo? _selectedHidProfile;
     private string _hidProfilesNote = string.Empty;
+    // ---------------- 导航 / 概览状态 ----------------
+
+    private SettingsSection _selectedSection = SettingsSection.Overview;
+    private PresenceState? _liveState;
+    private DispatcherTimer? _liveTimer;
+
+    /// <summary>左侧导航当前分组（默认「概览」）。</summary>
+    public SettingsSection SelectedSection
+    {
+        get => _selectedSection;
+        set
+        {
+            if (!SetProperty(ref _selectedSection, value))
+                return;
+
+            OnPropertyChanged(nameof(IsOverview));
+            OnPropertyChanged(nameof(IsDetection));
+            OnPropertyChanged(nameof(IsLock));
+            OnPropertyChanged(nameof(IsLayout));
+            OnPropertyChanged(nameof(IsGeneral));
+            OnPropertyChanged(nameof(IsAbout));
+            OnPropertyChanged(nameof(SectionTitle));
+            OnPropertyChanged(nameof(SectionSubtitle));
+        }
+    }
+
+    // 六个分组的显隐：视图上六页各绑一个，只有当前分组可见。
+    public bool IsOverview => _selectedSection == SettingsSection.Overview;
+    public bool IsDetection => _selectedSection == SettingsSection.Detection;
+    public bool IsLock => _selectedSection == SettingsSection.Lock;
+    public bool IsLayout => _selectedSection == SettingsSection.Layout;
+    public bool IsGeneral => _selectedSection == SettingsSection.General;
+    public bool IsAbout => _selectedSection == SettingsSection.About;
+
+    /// <summary>页头标题（跟着左侧导航走）。</summary>
+    public string SectionTitle => _selectedSection switch
+    {
+        SettingsSection.Detection => "在场判定",
+        SettingsSection.Lock => "锁屏与遮罩",
+        SettingsSection.Layout => "锁屏布局",
+        SettingsSection.General => "通用",
+        SettingsSection.About => "关于",
+        _ => "概览",
+    };
+
+    /// <summary>页头标题下面那句人话。</summary>
+    public string SectionSubtitle => _selectedSection switch
+    {
+        SettingsSection.Detection => "决定「什么时候算离开」，以及「谁被认作主人」。",
+        SettingsSection.Lock => "缺席时锁到什么程度，以及给自己留的那道门。",
+        SettingsSection.Layout => "遮罩上放什么、放在哪，按 3413 × 1440 设计稿坐标排布。",
+        SettingsSection.General => "暂停、安全模式、启动项与日志。",
+        SettingsSection.About => "版本、数据目录与许可。",
+        _ => "现在在不在保护，以及离开时会锁到什么程度。",
+    };
+
+    /// <summary>
+    /// 宿主当前状态。只读 <see cref="AppHost.Current"/> 的公开成员，不碰任何检测逻辑。
+    /// null = 主程序没在运行（设置窗口拿不到宿主），界面会如实说明，而不是假装「保护中」。
+    /// </summary>
+    public PresenceState? LiveState
+    {
+        get => _liveState;
+        private set
+        {
+            if (!SetProperty(ref _liveState, value))
+                return;
+
+            OnPropertyChanged(nameof(LiveStateTitle));
+            OnPropertyChanged(nameof(LiveStateDetail));
+            OnPropertyChanged(nameof(CameraStateText));
+        }
+    }
+
+    public string LiveStateTitle => _liveState switch
+    {
+        PresenceState.Present => "保护中",
+        PresenceState.Suspect => "疑似离开",
+        PresenceState.Absent => "已离开 · 遮罩生效",
+        PresenceState.SafeLocked => "已交给系统锁屏",
+        PresenceState.Paused => "已暂停",
+        PresenceState.Degraded => "摄像头不可用",
+        _ => "未在运行",
+    };
+
+    public string LiveStateDetail => _liveState switch
+    {
+        PresenceState.Present => "检测到主人在场，离开判定不累加。",
+        PresenceState.Suspect => "刚刚看不到人脸，还没到离开判定的秒数。",
+        PresenceState.Absent => "连续无人在场已达阈值，遮罩已覆盖桌面。",
+        PresenceState.SafeLocked => "已进入系统锁屏，界面由 Winlogon overlay 接管。",
+        PresenceState.Paused => "暂停期间不会锁屏，到点自动恢复。",
+        PresenceState.Degraded => "抓帧失败，本次已暂停保护（不会自动锁屏）。",
+        _ => "Absentia 主程序不在运行，当前显示的是已保存的设置。",
+    };
+
+    /// <summary>摄像头小卡上的状态徽标。</summary>
+    public string CameraStateText => _liveState switch
+    {
+        PresenceState.Present or PresenceState.Suspect => "识别中",
+        PresenceState.Absent => "无人在场",
+        PresenceState.Degraded => "抓取失败",
+        PresenceState.SafeLocked => "已锁屏",
+        PresenceState.Paused => "已暂停",
+        _ => "未连接",
+    };
+
+    /// <summary>
+    /// 打开设置窗口时开始轮询宿主状态（概览页状态卡 / 摄像头徽标）。
+    /// 只读 <see cref="AppHost.Current"/>，每秒一次，不写任何状态。
+    /// </summary>
+    public void StartLiveStatus()
+    {
+        RefreshLiveStatus();
+
+        _liveTimer ??= new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        _liveTimer.Tick -= OnLiveStatusTick;
+        _liveTimer.Tick += OnLiveStatusTick;
+        _liveTimer.Start();
+    }
+
+    /// <summary>关窗时必须调用：停掉轮询，避免窗口关掉后定时器还举着这个 ViewModel。</summary>
+    public void StopLiveStatus()
+    {
+        if (_liveTimer is null)
+            return;
+
+        _liveTimer.Stop();
+        _liveTimer.Tick -= OnLiveStatusTick;
+    }
+
+    private void OnLiveStatusTick(object? sender, EventArgs e) => RefreshLiveStatus();
+
+    private void RefreshLiveStatus() => LiveState = AppHost.Current?.State;
+
+    // ---------------- 概览卡上的关键数值（读当前编辑值，不读已保存值） ----------------
+
+    /// <summary>锁屏形态摘要。</summary>
+    public string LockModeSummary => _selectedLockMode switch
+    {
+        LockScreenMode.Topmost => "轻量遮罩",
+        LockScreenMode.WinlogonOverlay => "系统锁屏",
+        _ => "先遮罩后锁定",
+    };
+
+    /// <summary>锁屏形态下面那行小字。</summary>
+    public string LockModeDetail
+    {
+        get
+        {
+            switch (_selectedLockMode)
+            {
+                case LockScreenMode.Topmost:
+                    return "只盖遮罩，不进入系统锁屏";
+                case LockScreenMode.WinlogonOverlay:
+                    return "直接调 LockWorkStation";
+                default:
+                    return TryParseInt(_overlaySwitchText, out var sec) && sec > 0
+                        ? $"{sec} 秒后转系统锁屏"
+                        : "切换秒数待修正";
+            }
+        }
+    }
+
+    public string LeaveTimeoutSummary
+        => TryParseInt(_leaveTimeoutText, out var leaveSec) ? $"{leaveSec} 秒" : "待修正";
+
+    public string LeaveTimeoutDetail => "连续无人在场多久算离开";
+
+    public string IdentitySummary => _identityEnabled ? "开启" : "关闭";
+
+    public string IdentityDetail
+    {
+        get
+        {
+            if (!_identityEnabled)
+                return "任何面孔都算在场";
+
+            return double.TryParse(_thresholdText, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+                ? $"匹配阈值 {_thresholdText}"
+                : "匹配阈值待修正";
+        }
+    }
+
+    public string UpgradeLockSummary
+        => TryParseInt(_upgradeMinutesText, out var upgradeMin) && upgradeMin > 0 ? $"{upgradeMin} 分钟" : "关闭";
+
+    public string UpgradeLockDetail
+    {
+        get
+        {
+            return TryParseInt(_upgradeMinutesText, out var upgradeMin) && upgradeMin > 0
+                ? "离开超过该时长强制系统锁屏"
+                : "不会自动升级系统锁屏";
+        }
+    }
+
+    private static bool TryParseInt(string text, out int value)
+        => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+
+    // ---------------- 判定 ----------------
 
     public SettingsViewModel(
         Settings settings,
@@ -113,35 +329,39 @@ public sealed class SettingsViewModel : ObservableObject
 
     public ObservableCollection<CameraDevice> CameraDevices { get; } = [];
 
-    public string CameraIndexText
+public string CameraIndexText
+{
+    get => _cameraIndexText;
+    set
     {
-        get => _cameraIndexText;
-        set
-        {
-            if (!SetProperty(ref _cameraIndexText, value))
-                return;
+        if (!SetProperty(ref _cameraIndexText, value))
+            return;
 
-            if (_cameraEnumerationSucceeded)
-                SyncSelectionFromIndexText();
+        if (_cameraEnumerationSucceeded)
+            SyncSelectionFromIndexText();
 
-            OnPropertyChanged(nameof(CameraSelectionNote));
-        }
+        OnPropertyChanged(nameof(CameraSelectionNote));
+        OnPropertyChanged(nameof(CameraSummaryTitle));
+        OnPropertyChanged(nameof(CameraSummaryDetail));
     }
+}
 
-    public CameraDevice? SelectedCameraDevice
+public CameraDevice? SelectedCameraDevice
+{
+    get => _selectedCameraDevice;
+    set
     {
-        get => _selectedCameraDevice;
-        set
-        {
-            if (!SetProperty(ref _selectedCameraDevice, value))
-                return;
+        if (!SetProperty(ref _selectedCameraDevice, value))
+            return;
 
-            if (value is not null)
-                CameraIndexText = value.Index.ToString(CultureInfo.InvariantCulture);
+        if (value is not null)
+            CameraIndexText = value.Index.ToString(CultureInfo.InvariantCulture);
 
-            OnPropertyChanged(nameof(CameraSelectionNote));
-        }
+        OnPropertyChanged(nameof(CameraSelectionNote));
+        OnPropertyChanged(nameof(CameraSummaryTitle));
+        OnPropertyChanged(nameof(CameraSummaryDetail));
     }
+}
 
     /// <summary>枚举成功时用下拉列表，失败时退回「手填序号」输入框。</summary>
     public bool CameraEnumerationSucceeded
@@ -174,25 +394,118 @@ public sealed class SettingsViewModel : ObservableObject
     public string CameraUrl
     {
         get => _cameraUrl;
-        set => SetProperty(ref _cameraUrl, value);
+        set
+        {
+            if (!SetProperty(ref _cameraUrl, value))
+                return;
+
+            OnPropertyChanged(nameof(CameraSummaryTitle));
+            OnPropertyChanged(nameof(CameraSummaryDetail));
+        }
     }
+
+    /// <summary>侧栏底部设备卡的标题：选中的摄像头 / 手填序号 / 网络流。</summary>
+    public string CameraSummaryTitle
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(_cameraUrl))
+                return "网络流";
+
+            return _selectedCameraDevice is { } device
+                ? device.DisplayName
+                : $"设备序号 {_cameraIndexText}";
+        }
+    }
+
+    /// <summary>设备卡下面的小字（等长路径，长了就省略）。</summary>
+    public string CameraSummaryDetail
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(_cameraUrl))
+                return _cameraUrl!.Trim();
+
+            return _selectedCameraDevice?.DevicePath is { Length: > 0 } path
+                ? path
+                : "本地设备 · DirectShow 枚举顺序";
+        }
+    }
+
+    private double _leaveTimeoutSliderMaximum = 120;
+
+    /// <summary>离开判定滑块上限：至少 120 秒；手填更大的值时跟着放大，不截断已保存的值。</summary>
+    public double LeaveTimeoutSliderMaximum => _leaveTimeoutSliderMaximum;
 
     public string LeaveTimeoutText
     {
         get => _leaveTimeoutText;
-        set => SetProperty(ref _leaveTimeoutText, value);
+        set
+        {
+            if (!SetProperty(ref _leaveTimeoutText, value))
+                return;
+
+            if (TryParseInt(value, out var seconds) && seconds > _leaveTimeoutSliderMaximum)
+            {
+                _leaveTimeoutSliderMaximum = seconds;
+                OnPropertyChanged(nameof(LeaveTimeoutSliderMaximum));
+            }
+
+            OnPropertyChanged(nameof(LeaveTimeoutValue));
+            OnPropertyChanged(nameof(LeaveTimeoutSummary));
+        }
+    }
+
+    /// <summary>滑块的数值代理：两个方向都落到 <see cref="LeaveTimeoutText"/>，校验仍只认文本。</summary>
+    public double LeaveTimeoutValue
+    {
+        get => TryParseInt(_leaveTimeoutText, out var seconds) ? seconds : 20;
+        set
+        {
+            var text = ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+            if (!string.Equals(text, _leaveTimeoutText, StringComparison.Ordinal))
+                LeaveTimeoutText = text;
+        }
     }
 
     public bool IdentityEnabled
     {
         get => _identityEnabled;
-        set => SetProperty(ref _identityEnabled, value);
+        set
+        {
+            if (!SetProperty(ref _identityEnabled, value))
+                return;
+
+            OnPropertyChanged(nameof(IdentitySummary));
+            OnPropertyChanged(nameof(IdentityDetail));
+        }
     }
 
     public string ThresholdText
     {
         get => _thresholdText;
-        set => SetProperty(ref _thresholdText, value);
+        set
+        {
+            if (!SetProperty(ref _thresholdText, value))
+                return;
+
+            OnPropertyChanged(nameof(ThresholdValue));
+            OnPropertyChanged(nameof(IdentityDetail));
+        }
+    }
+
+    /// <summary>匹配阈值的滑块代理（0.10 ~ 0.95，与保存校验的范围一致）。</summary>
+    public double ThresholdValue
+    {
+        get => double.TryParse(_thresholdText, NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold)
+            ? threshold
+            : 0.363;
+        set
+        {
+            var text = value.ToString("0.###", CultureInfo.InvariantCulture);
+            if (!string.Equals(text, _thresholdText, StringComparison.Ordinal))
+                ThresholdText = text;
+        }
     }
 
     // ---------------- 锁屏 ----------------
@@ -216,6 +529,8 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(SwitchSecondsEnabled));
                 OnPropertyChanged(nameof(SelectedLockModeDescription));
+                OnPropertyChanged(nameof(LockModeSummary));
+                OnPropertyChanged(nameof(LockModeDetail));
             }
         }
     }
@@ -227,19 +542,66 @@ public sealed class SettingsViewModel : ObservableObject
         LockModeOptions.FirstOrDefault(o => o.Value == _selectedLockMode)?.Description ?? string.Empty;
 
     private string _overlaySwitchText = "8";
+    private double _overlaySwitchSliderMaximum = 30;
+
+    /// <summary>切换延时滑块的上限：至少 30 秒；手填更大的值就跟着放大。</summary>
+    public double OverlaySwitchSliderMaximum => _overlaySwitchSliderMaximum;
 
     /// <summary>TopmostThenOverlay 模式下等多少秒切换。</summary>
     public string OverlaySwitchText
     {
         get => _overlaySwitchText;
-        set => SetProperty(ref _overlaySwitchText, value);
+        set
+        {
+            if (!SetProperty(ref _overlaySwitchText, value))
+                return;
+
+            if (TryParseInt(value, out var seconds) && seconds > _overlaySwitchSliderMaximum)
+            {
+                _overlaySwitchSliderMaximum = seconds;
+                OnPropertyChanged(nameof(OverlaySwitchSliderMaximum));
+            }
+
+            OnPropertyChanged(nameof(OverlaySwitchValue));
+            OnPropertyChanged(nameof(LockModeDetail));
+        }
+    }
+
+    /// <summary>切换秒数的滑块代理（1 秒起，跟保存校验一致）。</summary>
+    public double OverlaySwitchValue
+    {
+        get => TryParseInt(_overlaySwitchText, out var seconds) ? seconds : 8;
+        set
+        {
+            var text = ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+            if (!string.Equals(text, _overlaySwitchText, StringComparison.Ordinal))
+                OverlaySwitchText = text;
+        }
     }
 
     public string EscapeSequenceText
     {
         get => _escapeSequenceText;
-        set => SetProperty(ref _escapeSequenceText, value);
+        set
+        {
+            if (!SetProperty(ref _escapeSequenceText, value))
+                return;
+
+            OnPropertyChanged(nameof(EscapeSequenceTokens));
+        }
     }
+
+    /// <summary>
+    /// 把 escape 序列拆成键帽（视图用 KbdStyle 逐颗画出来）；只做展示切分，
+    /// 真正合法与否仍由 <c>Save</c> 里的 <c>VkNames.ParseSequence</c> 判定。
+    /// </summary>
+    public IReadOnlyList<string> EscapeSequenceTokens => string.IsNullOrWhiteSpace(_escapeSequenceText)
+        ? []
+        : _escapeSequenceText
+            .Split([',', ' ', '，'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim())
+            .Where(s => s.Length > 0)
+            .ToArray();
 
     public string FailTimesText
     {
@@ -250,7 +612,14 @@ public sealed class SettingsViewModel : ObservableObject
     public string UpgradeMinutesText
     {
         get => _upgradeMinutesText;
-        set => SetProperty(ref _upgradeMinutesText, value);
+        set
+        {
+            if (!SetProperty(ref _upgradeMinutesText, value))
+                return;
+
+            OnPropertyChanged(nameof(UpgradeLockSummary));
+            OnPropertyChanged(nameof(UpgradeLockDetail));
+        }
     }
 
     public bool TurnOffDisplay
@@ -412,6 +781,13 @@ public sealed class SettingsViewModel : ObservableObject
         RunAtLogin = _settings.Startup.RunAtLogin;
         LogLevel = Levels.Contains(_settings.Logging.Level) ? _settings.Logging.Level : "info";
         LogKeepDaysText = _settings.Logging.KeepDays.ToString(CultureInfo.InvariantCulture);
+
+        // 滑块范围不再固定：已保存的值比默认范围大时跟着放大，避免 WPF 把超出 Maximum 的值悄悄截断。
+        _leaveTimeoutSliderMaximum = Math.Max(120, _settings.Detection.LeaveTimeoutSec);
+        _overlaySwitchSliderMaximum = Math.Max(30, _settings.Lock.OverlaySwitchSec);
+        OnPropertyChanged(nameof(LeaveTimeoutSliderMaximum));
+        OnPropertyChanged(nameof(OverlaySwitchSliderMaximum));
+
         StatusText = string.Empty;
         StatusIsError = false;
     }

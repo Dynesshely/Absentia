@@ -2,277 +2,666 @@
                      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
-                     xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
                      Title="Absentia 首次设置"
                      Height="700" Width="940"
                      MinHeight="620" MinWidth="860"
                      WindowStartupLocation="CenterScreen"
                      Background="{StaticResource Bg}"
                      Icon="pack://application:,,,/assets/app.ico">
-    <Grid Margin="28,20,28,20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+    <chrome:ChromeWindow.Resources>
+        <!-- 左侧步骤清单：只展示，不可点击（VM 没有跳步命令；不绕过密码 / 摄像头流程） -->
+        <Style x:Key="WizardStepCardStyle" TargetType="Border">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusMd}"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                    <Setter Property="Background" Value="{StaticResource BgRaised}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource Line1}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
 
-        <!-- 页头：品牌 + 步骤指示 + 进度 -->
-        <StackPanel Grid.Row="0" Margin="0,0,0,16">
-            <TextBlock Text="Absentia"
-                       Foreground="{StaticResource Fg}"
-                       FontFamily="{StaticResource UiFont}"
-                       FontSize="{StaticResource FontSizeTitle}"
-                       FontWeight="SemiBold"/>
-            <TextBlock Text="{Binding StepIndicator}"
-                       Foreground="{StaticResource Muted}"
-                       FontFamily="{StaticResource UiFont}"
-                       FontSize="{StaticResource FontSizeSmall}"
-                       Margin="0,6,0,10"/>
-            <ProgressBar Value="{Binding StepProgress, Mode=OneWay}" Maximum="100"/>
-        </StackPanel>
+        <Style x:Key="WizardStepIndicatorStyle" TargetType="Border">
+            <Setter Property="Width" Value="2"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="CornerRadius" Value="1"/>
+            <Setter Property="Background" Value="{StaticResource Accent}"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                    <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
 
-        <!-- 步骤内容 -->
-        <Grid Grid.Row="1">
+        <Style x:Key="WizardStepNumberStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeMicro}"/>
+            <Setter Property="Foreground" Value="{StaticResource Fg3}"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
 
-            <!-- ① 欢迎 -->
-            <StackPanel Visibility="{Binding AtWelcome, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="欢迎使用 Absentia"
-                           Foreground="{StaticResource Fg}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeDisplay}"
-                           FontWeight="SemiBold"/>
-                <TextBlock Text="离开电脑自动遮住屏幕，看到你回来就自动恢复。三步就能配置完。"
-                           Foreground="{StaticResource Muted}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeSubtitle}"
-                           TextWrapping="Wrap"
-                           Margin="0,10,30,0"/>
+        <Style x:Key="WizardStepTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
+            <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+                    <Setter Property="FontWeight" Value="Medium"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
 
-                <Border Background="#1F2A1E" BorderBrush="{StaticResource Warning}" BorderThickness="1"
-                        CornerRadius="{StaticResource RadiusLg}" Padding="18" Margin="0,22,0,0">
-                    <StackPanel>
-                        <TextBlock Text="重要提示"
-                                   Foreground="{StaticResource Warning}"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="{StaticResource FontSizeBody}"
-                                   FontWeight="SemiBold"/>
-                        <TextBlock Text="这是「防误触 / 防猫」的锁屏工具，不是安全软件：它不做磁盘加密，也不阻止有人绕过遮罩。重要数据请另行加密并设置系统密码。"
-                                   Foreground="{StaticResource Fg}"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="{StaticResource FontSizeSmall}"
-                                   TextWrapping="Wrap"
-                                   Margin="0,8,0,0"/>
-                    </StackPanel>
-                </Border>
+        <Style x:Key="WizardStepDescStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{StaticResource FontSizeMicro}"/>
+            <Setter Property="Foreground" Value="{StaticResource Fg3}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+        </Style>
 
-                <StackPanel Margin="0,22,0,0">
-                    <TextBlock Text="接下来会做三件事："
-                               Foreground="{StaticResource Fg}"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="{StaticResource FontSizeBody}"
-                               Margin="0,0,0,10"/>
-                    <TextBlock Text="① 设定本机账户密码（可选）：用 TPM 封装后，识别到主人可在锁屏界面自动解锁。"
-                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"
-                               FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"
-                               Margin="0,0,0,6"/>
-                    <TextBlock Text="② 检查摄像头：确认能开到画面、能检测到人脸。"
-                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"
-                               FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"
-                               Margin="0,0,0,6"/>
-                    <TextBlock Text="③ 完成后启动 Absentia：托盘出现图标，可以随时暂停 / 改设置。"
-                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"
-                               FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"/>
-                </StackPanel>
-            </StackPanel>
+        <Style x:Key="WizardLedeStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextStyle}">
+            <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
+            <Setter Property="Margin" Value="0,12,0,0"/>
+            <Setter Property="MaxWidth" Value="560"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+        </Style>
 
-            <!-- ② 账户密码 -->
-            <StackPanel Visibility="{Binding AtPassword, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="本机账户密码（可选）"
-                           Foreground="{StaticResource Fg}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeTitle}"
-                           FontWeight="SemiBold"/>
-                <TextBlock Text="用途只有一个：把密码用 TPM 封装起来，锁屏后由凭据提供程序在识别到主人时自动解锁。密码不会明文保存，TPM 密钥不可导出。"
-                           Foreground="{StaticResource Muted}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeSmall}"
-                           TextWrapping="Wrap"
-                           Margin="0,10,28,18"/>
+        <Style x:Key="WizardTodoTitleStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
 
-                <PasswordBox Width="380" HorizontalAlignment="Left"
-                             IsEnabled="{Binding PasswordInputEnabled}"
-                             PasswordChanged="OnPasswordChanged"
-                             Tag="输入本机账户密码"/>
+        <Style x:Key="WizardTodoDescStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Fg3}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,3,0,0"/>
+            <Setter Property="LineHeight" Value="18"/>
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        </Style>
 
-                <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                    <Button Content="封装到 TPM"
-                            Style="{StaticResource PrimaryButton}"
-                            Command="{Binding SealPasswordCommand}"
-                            Margin="0,0,12,0"/>
-                    <TextBlock Text="已封装 ✓"
-                               Foreground="{StaticResource Success}"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="{StaticResource FontSizeSmall}"
-                               VerticalAlignment="Center"
-                               Visibility="{Binding PasswordSealed, Converter={StaticResource BoolToVis}}"/>
-                </StackPanel>
+        <Style x:Key="WizardTodoNumberStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+            <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
 
-                <CheckBox Content="跳过（锁屏后需要手动输入密码才能解锁）"
-                          IsChecked="{Binding SkipPassword}"
-                          Margin="0,20,0,0"/>
+        <Style x:Key="WizardKvKeyStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Fg3}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
 
-                <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                        CornerRadius="{StaticResource RadiusMd}" Padding="14" Margin="0,18,0,0">
-                    <StackPanel>
-                        <TextBlock Text="TPM 状态"
-                                   Foreground="{StaticResource Accent}"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="{StaticResource FontSizeCaption}"
-                                   FontWeight="SemiBold"
-                                   Margin="0,0,0,6"/>
-                        <TextBlock Text="{Binding TpmStatusText}"
-                                   Foreground="{StaticResource Muted}"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="{StaticResource FontSizeSmall}"
-                                   TextWrapping="Wrap"/>
-                    </StackPanel>
-                </Border>
-            </StackPanel>
+        <Style x:Key="WizardKvValueStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
+            <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="18"/>
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        </Style>
 
-            <!-- ③ 摄像头检查 -->
-            <Grid Visibility="{Binding AtCamera, Converter={StaticResource BoolToVis}}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="320"/>
-                </Grid.ColumnDefinitions>
+        <Style x:Key="WizardSummaryKeyStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextStyle}">
+            <Setter Property="Foreground" Value="{StaticResource Fg3}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="WizardSummaryValueStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="18"/>
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        </Style>
+    </chrome:ChromeWindow.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="252"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 左侧常驻：品牌 + 步骤清单 + 页脚提示 -->
+        <Border Grid.Column="0" Background="{StaticResource BgPanel}"
+                BorderBrush="{StaticResource Line1}" BorderThickness="0,0,1,0">
+            <Grid Margin="18,24,18,18">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="摄像头检查"
-                           Foreground="{StaticResource Fg}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeTitle}"
-                           FontWeight="SemiBold"
-                           Margin="0,0,0,14"/>
-
-                <Border Grid.Row="1" Grid.Column="0"
-                        Background="{StaticResource OverlayBg}"
-                        BorderBrush="{StaticResource Line}" BorderThickness="1"
-                        CornerRadius="{StaticResource RadiusLg}" Padding="8">
-                    <Image Source="{Binding PreviewImage}" Stretch="Uniform"
-                           RenderOptions.BitmapScalingMode="HighQuality"/>
-                </Border>
-
-                <StackPanel Grid.Row="1" Grid.Column="1" Margin="22,0,0,0">
-                    <TextBlock Text="人脸检测"
-                               Foreground="{StaticResource Muted}"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="{StaticResource FontSizeCaption}"/>
-                    <TextBlock Text="{Binding FaceStatusText}"
-                               Foreground="{StaticResource Accent}"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="{StaticResource FontSizeSubtitle}"
-                               Margin="0,6,0,14"/>
-
-                    <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                            CornerRadius="{StaticResource RadiusMd}" Padding="14">
-                        <TextBlock Text="{Binding CameraStatusText}"
-                                   Foreground="{StaticResource Muted}"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="{StaticResource FontSizeSmall}"
-                                   TextWrapping="Wrap"/>
+                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="22" Height="22" CornerRadius="7"
+                            Background="{StaticResource AccentTint}"
+                            BorderBrush="{StaticResource AccentLine}" BorderThickness="1"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <Ellipse Width="10" Height="10" Stroke="{StaticResource Accent}" StrokeThickness="1.5"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Ellipse Width="3" Height="3" Fill="{StaticResource Accent}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
                     </Border>
-
-                    <TextBlock Text="提示：这一步只是检查。录入主人人脸在托盘菜单「重新录入人脸」里做，也可以在完成引导后随时补。"
-                               Foreground="{StaticResource Muted}"
+                    <TextBlock Text="Absentia" Foreground="{StaticResource Fg}"
                                FontFamily="{StaticResource UiFont}"
-                               FontSize="{StaticResource FontSizeCaption}"
-                               TextWrapping="Wrap"
-                               Margin="0,16,0,0"/>
+                               FontSize="{StaticResource FontSizeSmall}" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Margin="9,0,0,0"/>
                 </StackPanel>
-            </Grid>
 
-            <!-- ④ 完成 -->
-            <StackPanel Visibility="{Binding AtDone, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="准备就绪"
-                           Foreground="{StaticResource Fg}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeTitle}"
-                           FontWeight="SemiBold"/>
-                <TextBlock Text="下面是这次配置的结果。点「启动 Absentia」后托盘会出现图标，保护立刻生效。"
-                           Foreground="{StaticResource Muted}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeSmall}"
-                           TextWrapping="Wrap"
-                           Margin="0,10,28,20"/>
+                <ItemsControl Grid.Row="1" ItemsSource="{Binding Steps}" Margin="0,30,0,0"
+                              Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource WizardStepCardStyle}">
+                                <Grid>
+                                    <Border Style="{StaticResource WizardStepIndicatorStyle}"/>
+                                    <Grid Margin="11,9,10,9">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="20"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding NumberText}"
+                                                   Style="{StaticResource WizardStepNumberStyle}"/>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource WizardStepTitleStyle}"/>
+                                            <TextBlock Text="{Binding Description}" Style="{StaticResource WizardStepDescStyle}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
 
-                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="120"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="账户密码" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding PasswordSummary}"
-                                   Foreground="{StaticResource Fg}" TextWrapping="Wrap"
-                                   FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"
-                                   Margin="0,0,0,12"/>
-
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="摄像头" Style="{StaticResource FieldLabel}" Margin="0,0,0,12"/>
-                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding CameraSummary}"
-                                   Foreground="{StaticResource Fg}" TextWrapping="Wrap"
-                                   FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"
-                                   Margin="0,0,0,12"/>
-
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="人脸模板" Style="{StaticResource FieldLabel}"/>
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding FaceSummary}"
-                                   Foreground="{StaticResource Fg}" TextWrapping="Wrap"
-                                   FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"/>
-                    </Grid>
+                <Border Grid.Row="2" BorderBrush="{StaticResource Line1}" BorderThickness="0,1,0,0"
+                        Padding="0,16,0,0">
+                    <TextBlock Text="随时可以退出。没有完成的步骤，之后在设置里都能补。"
+                               Style="{StaticResource CaptionTextStyle}"
+                               Foreground="{StaticResource Fg3}"
+                               LineHeight="18" LineStackingStrategy="BlockLineHeight"/>
                 </Border>
+            </Grid>
+        </Border>
 
-                <TextBlock Text="想重新走一遍引导？设置窗口底部有「重新运行引导」。"
-                           Foreground="{StaticResource Muted}"
-                           FontFamily="{StaticResource UiFont}"
-                           FontSize="{StaticResource FontSizeCaption}"/>
+        <!-- 右侧：眉题 + 进度，单步内容，底部按钮 -->
+        <Grid Grid.Column="1" Background="{StaticResource BgWindow}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <StackPanel Grid.Row="0" Margin="34,22,34,0">
+                <TextBlock Text="{Binding StepIndicator}" Style="{StaticResource EyebrowTextStyle}"/>
+                <ProgressBar Value="{Binding StepProgress, Mode=OneWay}" Maximum="100" Margin="0,14,0,0"/>
             </StackPanel>
-        </Grid>
 
-        <!-- 页脚 -->
-        <Grid Grid.Row="2" Margin="0,18,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <Grid Margin="34,26,34,10">
 
-            <TextBlock Grid.Column="0" VerticalAlignment="Center"
-                       Foreground="{StaticResource Muted}"
-                       FontFamily="{StaticResource UiFont}"
-                       FontSize="{StaticResource FontSizeCaption}"
-                       TextWrapping="Wrap"/>
+                    <!-- ① 欢迎 -->
+                    <StackPanel Visibility="{Binding AtWelcome, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="欢迎使用 Absentia" Style="{StaticResource DisplayTextStyle}"/>
+                        <TextBlock Style="{StaticResource WizardLedeStyle}"
+                                   Text="离开电脑自动遮住屏幕，看到你回来就自动恢复。三步就能配置完。"/>
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal">
-                <Button Content="上一步"
-                        Style="{StaticResource GhostButton}"
-                        Margin="0,0,10,0"
-                        Visibility="{Binding CanGoBack, Converter={StaticResource BoolToVis}}"
-                        Command="{Binding BackCommand}"/>
-                <Button Content="稍后再说"
-                        Style="{StaticResource GhostButton}"
-                        Margin="0,0,10,0"
-                        Command="{Binding CancelCommand}"/>
-                <Button Content="{Binding PrimaryActionText}"
-                        Style="{StaticResource PrimaryButton}"
-                        Command="{Binding NextCommand}"/>
-            </StackPanel>
+                        <Border Background="{StaticResource WarningTint}"
+                                BorderBrush="{StaticResource WarningLine}" BorderThickness="1"
+                                CornerRadius="{StaticResource RadiusLg}" Padding="15,13"
+                                Margin="0,22,0,0" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="&#xE7BA;" FontFamily="{StaticResource GlyphFont}"
+                                           FontSize="14" Foreground="{StaticResource Warning}"
+                                           VerticalAlignment="Top" Margin="0,2,0,0"/>
+                                <StackPanel Grid.Column="1" Margin="11,0,0,0">
+                                    <TextBlock Text="重要提示" Foreground="{StaticResource Warning}"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="{StaticResource FontSizeSmall}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="这是「防误触 / 防猫」的锁屏工具，不是安全软件：它不做磁盘加密，也不阻止有人绕过遮罩。重要数据请另行加密并设置系统密码。"
+                                               Foreground="{StaticResource Fg2}"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="{StaticResource FontSizeCaption}"
+                                               TextWrapping="Wrap" LineHeight="18"
+                                               LineStackingStrategy="BlockLineHeight" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <StackPanel Margin="0,22,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="26"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="20" Height="20" CornerRadius="{StaticResource RadiusPill}"
+                                        BorderBrush="{StaticResource Line2}" BorderThickness="1"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0">
+                                    <TextBlock Text="1" Style="{StaticResource WizardTodoNumberStyle}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                    <TextBlock Text="设定本机账户密码（可选）" Style="{StaticResource WizardTodoTitleStyle}"/>
+                                    <TextBlock Text="用 TPM 封装后，识别到主人可在锁屏界面自动解锁。" Style="{StaticResource WizardTodoDescStyle}"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Style="{StaticResource HairlineStyle}" Margin="38,13,0,13"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="26"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="20" Height="20" CornerRadius="{StaticResource RadiusPill}"
+                                        BorderBrush="{StaticResource Line2}" BorderThickness="1"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0">
+                                    <TextBlock Text="2" Style="{StaticResource WizardTodoNumberStyle}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                    <TextBlock Text="检查摄像头" Style="{StaticResource WizardTodoTitleStyle}"/>
+                                    <TextBlock Text="确认能开到画面、能检测到人脸。" Style="{StaticResource WizardTodoDescStyle}"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Style="{StaticResource HairlineStyle}" Margin="38,13,0,13"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="26"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="20" Height="20" CornerRadius="{StaticResource RadiusPill}"
+                                        BorderBrush="{StaticResource Line2}" BorderThickness="1"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0">
+                                    <TextBlock Text="3" Style="{StaticResource WizardTodoNumberStyle}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                    <TextBlock Text="完成后启动 Absentia" Style="{StaticResource WizardTodoTitleStyle}"/>
+                                    <TextBlock Text="托盘出现图标，可以随时暂停 / 改设置。" Style="{StaticResource WizardTodoDescStyle}"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- ② 账户密码 -->
+                    <StackPanel Visibility="{Binding AtPassword, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="本机账户密码（可选）" Style="{StaticResource TitleTextStyle}"/>
+                        <TextBlock Style="{StaticResource WizardLedeStyle}"
+                                   Text="用途只有一个：把密码用 TPM 封装起来，锁屏后由凭据提供程序在识别到主人时自动解锁。密码不会明文保存，TPM 密钥不可导出。"/>
+
+                        <StackPanel Margin="0,20,0,0" Width="360" HorizontalAlignment="Left">
+                            <TextBlock Text="本机账户密码" Style="{StaticResource FieldLabel}"
+                                       Foreground="{StaticResource Fg2}" FontSize="{StaticResource FontSizeCaption}"
+                                       Margin="0,0,0,6"/>
+                            <PasswordBox Width="360" HorizontalAlignment="Left"
+                                         MinHeight="36" Padding="11,7" FontSize="{StaticResource FontSizeBody}"
+                                         IsEnabled="{Binding PasswordInputEnabled}"
+                                         PasswordChanged="OnPasswordChanged"
+                                         Tag="输入本机账户密码"/>
+                            <TextBlock Text="仅用于本机自动解锁；退出引导后不会保留在明文里。"
+                                       Style="{StaticResource CaptionTextStyle}"
+                                       Foreground="{StaticResource Fg3}" Margin="0,6,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                            <Button Content="封装到 TPM"
+                                    Style="{StaticResource PrimaryButton}"
+                                    Command="{Binding SealPasswordCommand}"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0"
+                                        Visibility="{Binding PasswordSealed, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="&#xE73E;" FontFamily="{StaticResource GlyphFont}"
+                                           FontSize="12" Foreground="{StaticResource Success}"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock Text="已封装" Foreground="{StaticResource Success}"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="{StaticResource FontSizeSmall}"
+                                           VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <CheckBox Content="跳过（锁屏后需要手动输入密码才能解锁）"
+                                  IsChecked="{Binding SkipPassword}"
+                                  Margin="0,18,0,0"/>
+
+                        <!-- TPM 状态：4 行键值卡片（真实绑定 TpmStatusText / 封装结果） -->
+                        <Border Background="{StaticResource BgPanel}"
+                                BorderBrush="{StaticResource Line1}" BorderThickness="1"
+                                CornerRadius="{StaticResource RadiusLg}"
+                                Padding="15,14" Margin="0,20,0,0" SnapsToDevicePixels="True">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="TPM 状态" Style="{StaticResource EyebrowTextStyle}"
+                                               VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1">
+                                        <Border.Style>
+                                            <Style TargetType="Border" BasedOn="{StaticResource BadgeStyle}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding TpmAvailable}" Value="True">
+                                                        <Setter Property="Background" Value="{StaticResource AccentTint}"/>
+                                                        <Setter Property="BorderBrush" Value="{StaticResource AccentLine}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <TextBlock Text="{Binding TpmBadgeText}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeTextStyle}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding TpmAvailable}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Border>
+                                </Grid>
+
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="76"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="当前状态" Style="{StaticResource WizardKvKeyStyle}"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding TpmStatusText}"
+                                               Style="{StaticResource WizardKvValueStyle}" Margin="10,0,0,0"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="封装结果" Style="{StaticResource WizardKvKeyStyle}" Margin="0,7,0,0"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SealStateText}"
+                                               Style="{StaticResource WizardKvValueStyle}" Margin="10,7,0,0"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="保存方式" Style="{StaticResource WizardKvKeyStyle}" Margin="0,7,0,0"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" Text="仅保存 TPM 密文，不明文保存"
+                                               Style="{StaticResource WizardKvValueStyle}" Margin="10,7,0,0"/>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="密钥" Style="{StaticResource WizardKvKeyStyle}" Margin="0,7,0,0"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="不可导出"
+                                               Style="{StaticResource WizardKvValueStyle}" Margin="10,7,0,0"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ③ 摄像头检查 -->
+                    <StackPanel Visibility="{Binding AtCamera, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="摄像头检查" Style="{StaticResource TitleTextStyle}"/>
+                        <TextBlock Style="{StaticResource WizardLedeStyle}"
+                                   Text="确认画面可读、能检测到人脸。这一步只检查，不录入。"/>
+
+                        <Grid Margin="0,20,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.15*"/>
+                                <ColumnDefinition Width="26"/>
+                                <ColumnDefinition Width="0.85*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- 左：实时预览 -->
+                            <StackPanel Grid.Column="0">
+                                <Border Background="{StaticResource BgCanvas}"
+                                        BorderBrush="{StaticResource Line1}" BorderThickness="1"
+                                        CornerRadius="{StaticResource RadiusLg}" Padding="8"
+                                        Height="214" SnapsToDevicePixels="True">
+                                    <Image Source="{Binding PreviewImage}" Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                                </Border>
+                                <Grid Margin="0,10,0,0">
+                                    <TextBlock Text="实时预览" Style="{StaticResource CaptionTextStyle}"
+                                               Foreground="{StaticResource Fg3}"/>
+                                    <TextBlock Text="LIVE" Style="{StaticResource EyebrowTextStyle}"
+                                               HorizontalAlignment="Right"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <!-- 右：状态说明 -->
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="人脸检测" Style="{StaticResource FieldLabel}"
+                                           Foreground="{StaticResource Fg3}" FontSize="{StaticResource FontSizeCaption}"/>
+                                <TextBlock Text="{Binding FaceStatusText}"
+                                           Foreground="{StaticResource Accent}"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="{StaticResource FontSizeSubtitle}"
+                                           TextWrapping="Wrap" Margin="0,6,0,0"/>
+
+                                <Border Background="{StaticResource BgPanel}"
+                                        BorderBrush="{StaticResource Line1}" BorderThickness="1"
+                                        CornerRadius="{StaticResource RadiusLg}"
+                                        Padding="14" Margin="0,16,0,0" SnapsToDevicePixels="True">
+                                    <StackPanel>
+                                        <TextBlock Text="摄像头状态" Style="{StaticResource EyebrowTextStyle}"/>
+                                        <TextBlock Text="{Binding CameraStatusText}"
+                                                   Foreground="{StaticResource Fg2}"
+                                                   FontFamily="{StaticResource UiFont}"
+                                                   FontSize="{StaticResource FontSizeCaption}"
+                                                   TextWrapping="Wrap" LineHeight="18"
+                                                   LineStackingStrategy="BlockLineHeight" Margin="0,8,0,0"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Grid Margin="0,16,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE946;" FontFamily="{StaticResource GlyphFont}"
+                                               FontSize="12" Foreground="{StaticResource Fg3}"
+                                               VerticalAlignment="Top" Margin="0,2,0,0"/>
+                                    <TextBlock Grid.Column="1" Margin="8,0,0,0"
+                                               Text="录入主人人脸在托盘菜单「重新录入人脸」里做，也可以在完成引导后随时补。"
+                                               Style="{StaticResource CaptionTextStyle}"
+                                               Foreground="{StaticResource Fg3}" LineHeight="18"
+                                               LineStackingStrategy="BlockLineHeight"/>
+                                </Grid>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- ④ 完成：结果清单 -->
+                    <StackPanel Visibility="{Binding AtDone, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="准备就绪" Style="{StaticResource DisplayTextStyle}"/>
+                        <TextBlock Style="{StaticResource WizardLedeStyle}"
+                                   Text="下面是这次配置的结果。点「启动 Absentia」后托盘会出现图标，保护立刻生效。"/>
+
+                        <StackPanel Margin="0,20,0,0">
+                            <!-- 账户密码 -->
+                            <Grid Margin="0,13,0,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="账户密码" Style="{StaticResource WizardSummaryKeyStyle}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding PasswordSummary}"
+                                           Style="{StaticResource WizardSummaryValueStyle}" Margin="0,0,14,0"/>
+                                <Border Grid.Column="2" VerticalAlignment="Center">
+                                    <Border.Style>
+                                        <Style TargetType="Border" BasedOn="{StaticResource BadgeStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding PasswordSealed}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource AccentTint}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentLine}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding PasswordBadgeText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeTextStyle}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding PasswordSealed}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Border>
+                            </Grid>
+                            <Border Style="{StaticResource HairlineStyle}"/>
+
+                            <!-- 摄像头 -->
+                            <Grid Margin="0,13,0,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="摄像头" Style="{StaticResource WizardSummaryKeyStyle}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding CameraSummary}"
+                                           Style="{StaticResource WizardSummaryValueStyle}" Margin="0,0,14,0"/>
+                                <Border Grid.Column="2" VerticalAlignment="Center">
+                                    <Border.Style>
+                                        <Style TargetType="Border" BasedOn="{StaticResource BadgeStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CameraCheckPassed}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource AccentTint}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentLine}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding CameraBadgeText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeTextStyle}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding CameraCheckPassed}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Border>
+                            </Grid>
+                            <Border Style="{StaticResource HairlineStyle}"/>
+
+                            <!-- 人脸模板 -->
+                            <Grid Margin="0,13,0,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="人脸模板" Style="{StaticResource WizardSummaryKeyStyle}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FaceSummary}"
+                                           Style="{StaticResource WizardSummaryValueStyle}" Margin="0,0,14,0"/>
+                                <Border Grid.Column="2" VerticalAlignment="Center">
+                                    <Border.Style>
+                                        <Style TargetType="Border" BasedOn="{StaticResource BadgeStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasFaceTemplate}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource AccentTint}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentLine}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding FaceBadgeText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeTextStyle}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasFaceTemplate}" Value="True">
+                                                        <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Border>
+                            </Grid>
+                            <Border Style="{StaticResource HairlineStyle}"/>
+
+                            <!-- 锁屏形态 -->
+                            <Grid Margin="0,13,0,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="锁屏形态" Style="{StaticResource WizardSummaryKeyStyle}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding LockModeSummary}"
+                                           Style="{StaticResource WizardSummaryValueStyle}" Margin="0,0,14,0"/>
+                                <Border Grid.Column="2" Style="{StaticResource BadgeStyle}" VerticalAlignment="Center">
+                                    <TextBlock Text="当前" Style="{StaticResource BadgeTextStyle}"/>
+                                </Border>
+                            </Grid>
+                        </StackPanel>
+
+                        <Grid Margin="0,18,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="&#xE946;" FontFamily="{StaticResource GlyphFont}"
+                                       FontSize="12" Foreground="{StaticResource Fg3}"
+                                       VerticalAlignment="Top" Margin="0,2,0,0"/>
+                            <TextBlock Grid.Column="1" Margin="8,0,0,0"
+                                       Text="想重新走一遍引导？设置窗口底部有「重新运行引导」。"
+                                       Style="{StaticResource CaptionTextStyle}"
+                                       Foreground="{StaticResource Fg3}" LineHeight="18"
+                                       LineStackingStrategy="BlockLineHeight"/>
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+
+            <!-- 底栏：上一步 / 稍后再说 / 主操作 -->
+            <Border Grid.Row="2" BorderBrush="{StaticResource Line1}" BorderThickness="0,1,0,0">
+                <Grid Margin="34,14,34,18">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{Binding StepIndicator}"
+                               Style="{StaticResource CaptionTextStyle}"
+                               Foreground="{StaticResource Fg3}"
+                               VerticalAlignment="Center" TextWrapping="NoWrap"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Content="上一步"
+                                Style="{StaticResource GhostButton}"
+                                Margin="0,0,8,0"
+                                Visibility="{Binding CanGoBack, Converter={StaticResource BoolToVis}}"
+                                Command="{Binding BackCommand}"/>
+                        <Button Content="稍后再说"
+                                Style="{StaticResource GhostButton}"
+                                Margin="0,0,8,0"
+                                Command="{Binding CancelCommand}"/>
+                        <Button Content="{Binding PrimaryActionText}"
+                                Style="{StaticResource PrimaryButton}"
+                                MinWidth="88"
+                                Command="{Binding NextCommand}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
         </Grid>
     </Grid>
 </chrome:ChromeWindow>

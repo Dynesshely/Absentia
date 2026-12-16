@@ -71,8 +71,9 @@ public partial class OverlayWindow : Window
         try
         {
             AllowsTransparency = false;
+            // 与 DesignTokens.xaml 的 OverlayBg 同值（#0A0B0D）：资源字典不可用时的兜底
             Background = TryFindResource("OverlayBg") as Brush
-                ?? new SolidColorBrush(Color.FromRgb(0x0B, 0x0D, 0x10));
+                ?? new SolidColorBrush(Color.FromRgb(0x0A, 0x0B, 0x0D));
         }
         catch (InvalidOperationException ex)
         {

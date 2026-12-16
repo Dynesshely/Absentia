@@ -29,44 +29,52 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
 
-                            <!-- 标题栏：整条都是 CaptionArea，拖动/双击最大化由 WindowChrome 负责 -->
-                            <Grid Grid.Row="0" Height="{Binding TitleBarHeight, RelativeSource={RelativeSource TemplatedParent}}"
-                                  Background="{TemplateBinding TitleBarBackground}">
+                            <!-- 标题栏：整条都是 CaptionArea，拖动/双击最大化由 WindowChrome 负责。
+                                 底部那条 1px 发丝线是窗口壳唯一的装饰（设计稿 .win-bar）：标题栏和
+                                 窗口内容用同一种底色，靠这条线分区，不再用一条更亮的标题栏。 -->
+                            <Border Grid.Row="0"
+                                    Background="{TemplateBinding TitleBarBackground}"
+                                    BorderBrush="{StaticResource Line1}"
+                                    BorderThickness="0,0,0,1"
+                                    SnapsToDevicePixels="True">
+                                <Grid Height="{Binding TitleBarHeight, RelativeSource={RelativeSource TemplatedParent}}">
 
-                                <!-- 默认标题（图标 + 标题） -->
-                                <StackPanel x:Name="DefaultHeader" Orientation="Horizontal"
-                                            VerticalAlignment="Center" Margin="14,0,0,0"
-                                            Visibility="{Binding HeaderContent, RelativeSource={RelativeSource TemplatedParent},
-                                                                 Converter={StaticResource NullToVis}, ConverterParameter=invert}">
-                                    <Image x:Name="TitleIcon" Source="{TemplateBinding Icon}" Width="18" Height="18"
-                                           Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                    <TextBlock Text="{TemplateBinding Title}" VerticalAlignment="Center"
-                                               Foreground="{TemplateBinding TitleBarForeground}" FontSize="12.5"/>
-                                </StackPanel>
+                                    <!-- 默认标题（图标 + 标题） -->
+                                    <StackPanel x:Name="DefaultHeader" Orientation="Horizontal"
+                                                VerticalAlignment="Center" Margin="14,0,0,0"
+                                                Visibility="{Binding HeaderContent, RelativeSource={RelativeSource TemplatedParent},
+                                                                     Converter={StaticResource NullToVis}, ConverterParameter=invert}">
+                                        <Image x:Name="TitleIcon" Source="{TemplateBinding Icon}" Width="18" Height="18"
+                                               Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        <TextBlock Text="{TemplateBinding Title}" VerticalAlignment="Center"
+                                                   Foreground="{TemplateBinding TitleBarForeground}"
+                                                   FontSize="{StaticResource FontSizeSmall}"/>
+                                    </StackPanel>
 
-                                <!-- 自定义标题内容 -->
-                                <ContentPresenter x:Name="HeaderSlot" VerticalAlignment="Center" Margin="14,0,0,0"
-                                                  Content="{TemplateBinding HeaderContent}"
-                                                  Visibility="{Binding HeaderContent, RelativeSource={RelativeSource TemplatedParent},
-                                                                       Converter={StaticResource NullToVis}}"/>
+                                    <!-- 自定义标题内容 -->
+                                    <ContentPresenter x:Name="HeaderSlot" VerticalAlignment="Center" Margin="14,0,0,0"
+                                                      Content="{TemplateBinding HeaderContent}"
+                                                      Visibility="{Binding HeaderContent, RelativeSource={RelativeSource TemplatedParent},
+                                                                           Converter={StaticResource NullToVis}}"/>
 
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                            WindowChrome.IsHitTestVisibleInChrome="True">
-                                    <Button x:Name="PART_MinButton" Style="{StaticResource ChromeCaptionButton}"
-                                            ToolTip="最小化">
-                                        <TextBlock Text="&#xE921;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
-                                    </Button>
-                                    <Button x:Name="PART_MaxButton" Style="{StaticResource ChromeCaptionButton}"
-                                            ToolTip="最大化">
-                                        <TextBlock x:Name="PART_MaxGlyph" Text="&#xE922;"
-                                                   FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
-                                    </Button>
-                                    <Button x:Name="PART_CloseButton" Style="{StaticResource ChromeCaptionCloseButton}"
-                                            ToolTip="关闭">
-                                        <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
-                                    </Button>
-                                </StackPanel>
-                            </Grid>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                                                WindowChrome.IsHitTestVisibleInChrome="True">
+                                        <Button x:Name="PART_MinButton" Style="{StaticResource ChromeCaptionButton}"
+                                                ToolTip="最小化">
+                                            <TextBlock Text="&#xE921;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
+                                        </Button>
+                                        <Button x:Name="PART_MaxButton" Style="{StaticResource ChromeCaptionButton}"
+                                                ToolTip="最大化">
+                                            <TextBlock x:Name="PART_MaxGlyph" Text="&#xE922;"
+                                                       FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
+                                        </Button>
+                                        <Button x:Name="PART_CloseButton" Style="{StaticResource ChromeCaptionCloseButton}"
+                                                ToolTip="关闭">
+                                            <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
 
                             <ContentPresenter Grid.Row="1" Content="{TemplateBinding Content}"
                                               ContentTemplate="{TemplateBinding ContentTemplate}"/>

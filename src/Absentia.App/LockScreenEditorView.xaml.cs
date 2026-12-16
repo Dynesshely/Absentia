@@ -14,8 +14,8 @@ namespace Absentia.App;
 /// 锁屏布局编辑器的视图层（宿主是全屏窗口 <see cref="LockScreenEditorWindow"/>）。
 /// 业务状态全在 <see cref="LockScreenEditorViewModel"/> 里，
 /// 这里只做视图交互：按可用空间算画布缩放、把鼠标手势翻译成 VM 调用
-/// （点选 / Ctrl 追加 / 框选 / 成组拖动 / 右下角手柄改尺寸 / 右键属性面板），
-/// 以及把「退出编辑器」转成一个事件。
+/// （点选 / Ctrl 追加 / 框选 / 成组拖动 / 右下角手柄改尺寸 / 左侧图层点选），
+/// 以及把「退出编辑器」转成一个事件。属性面板已常驻右栏，不再是右键弹出。
 /// </summary>
 public partial class LockScreenEditorView : UserControl
 {
@@ -292,8 +292,26 @@ public partial class LockScreenEditorView : UserControl
     private void ExitButton_Click(object sender, RoutedEventArgs e) =>
         CloseRequested?.Invoke(this, EventArgs.Empty);
 
+    /// <summary>属性面板标题旁的 ✕：面板常驻右栏，这里只取消选中（回到「未选中」提示）。</summary>
     private void PropertyPanelClose_Click(object sender, RoutedEventArgs e) =>
-        ViewModel?.ClosePropertyPanel();
+        ViewModel?.ClearSelection();
+
+    /// <summary>
+    /// 左栏图层行被点击：普通点击 = 单选，Ctrl+点击 = 追加 / 取消选中（与画布上同一套选中语义）。
+    /// 行尾的眼睛开关有自己的 CheckBox 事件，不会冒泡到这里。
+    /// </summary>
+    private void LayerRow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (ViewModel is not { } viewModel
+            || sender is not FrameworkElement { DataContext: ComponentItemViewModel item })
+            return;
+
+        e.Handled = true;
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            viewModel.ToggleSelection(item);
+        else
+            viewModel.SelectSingle(item);
+    }
 
     private void PreviewHost_SizeChanged(object sender, SizeChangedEventArgs e) => UpdatePreviewScale();
 
@@ -325,20 +343,14 @@ public partial class LockScreenEditorView : UserControl
     }
 
     /// <summary>
-    /// Esc 的第一处理人：属性面板开着就先关面板、框选进行中就取消框选，
-    /// 两者都没有才算「退出编辑器」（返回 false 由宿主窗口关窗）。
+    /// Esc 的第一处理人：框选进行中就取消框选；否则返回 false 由宿主窗口关窗。
+    /// 属性面板已常驻右栏，不再占用一次 Esc。
     /// </summary>
     public bool TryHandleEscape()
     {
         if (_marqueeing)
         {
             AbortMarquee();
-            return true;
-        }
-
-        if (ViewModel is { IsPropertyPanelOpen: true } viewModel)
-        {
-            viewModel.ClosePropertyPanel();
             return true;
         }
 
@@ -379,8 +391,8 @@ public partial class LockScreenEditorView : UserControl
             return;
         }
 
-        // 右键组件：在鼠标位置弹出属性面板；再右键同一个组件则收起
-        viewModel.TogglePropertyPanel(item, e.GetPosition(Root));
+        // 属性面板常驻右栏：右键组件把它设为单选，右侧随即显示它的属性（多选时右键会收敛为单选）
+        viewModel.SelectSingle(item);
     }
 
     private void DesignSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -406,9 +418,9 @@ public partial class LockScreenEditorView : UserControl
 
         if (e.ClickCount >= 2)
         {
-            // 双击是属性面板的次要入口
+            // 双击 = 选中这一项（属性已在常驻右栏里），不进入拖动，免得手一抖离开原位
             e.Handled = true;
-            viewModel.OpenPropertyPanel(item, e.GetPosition(Root));
+            viewModel.SelectSingle(item);
             return;
         }
 

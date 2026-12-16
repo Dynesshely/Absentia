@@ -14,6 +14,37 @@ public enum SetupStep
     Done = 3,
 }
 
+/// <summary>左侧步骤清单的一条只读展示项（不承载跳转逻辑）。</summary>
+public sealed class SetupStepInfo : ObservableObject
+{
+    private bool _isCurrent;
+    private bool _isDone;
+
+    public SetupStepInfo(int number, string title, string description)
+    {
+        Number = number;
+        Title = title;
+        Description = description;
+    }
+
+    public int Number { get; }
+    public string NumberText => Number.ToString("00");
+    public string Title { get; }
+    public string Description { get; }
+
+    public bool IsCurrent
+    {
+        get => _isCurrent;
+        set => SetProperty(ref _isCurrent, value);
+    }
+
+    public bool IsDone
+    {
+        get => _isDone;
+        set => SetProperty(ref _isDone, value);
+    }
+}
+
 /// <summary>
 /// 首次运行引导的状态机（纯 UI 侧，不动 AppHost 的检测/锁屏状态机）：
 ///   欢迎 → 账户密码（TPM 封装 / 可跳过） → 摄像头检查 → 完成并启动。
@@ -28,8 +59,10 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     private readonly IFirstRunService _firstRun;
     private readonly ITpmSealService _tpm;
     private readonly Func<ICameraPreviewService> _cameraFactory;
+    private readonly SetupStepInfo[] _steps;
 
     private SetupStep _step = SetupStep.Welcome;
+    private TpmSealAvailability _tpmAvailability;
 
     private string _password = string.Empty;
     private bool _skipPassword;
@@ -44,10 +77,12 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     private string _cameraStatusText = "尚未检查摄像头。";
     private bool _faceDetected;
     private bool _cameraAvailable;
+    private bool _cameraCheckPassed;
 
     private string _passwordSummary = string.Empty;
     private string _cameraSummary = string.Empty;
     private string _faceSummary = string.Empty;
+    private bool _hasFaceTemplate;
 
     private bool _disposed;
 
@@ -69,8 +104,17 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         CancelCommand = new RelayCommand(() => CloseRequested?.Invoke(this, EventArgs.Empty));
         SealPasswordCommand = new RelayCommand(SealPasswordAsync, () => CanSealPassword);
 
+        _steps =
+        [
+            new(1, "欢迎", "它做什么、不做什么"),
+            new(2, "账户密码", "可选 · TPM 封装"),
+            new(3, "摄像头检查", "确认能开到画面"),
+            new(4, "完成", "检查结果并启动"),
+        ];
+
         var availability = _tpm.CheckAvailability();
         _tpmAvailable = availability != TpmSealAvailability.ToolMissing;
+        _tpmAvailability = availability;
         TpmStatusText = _tpm.DescribeAvailability();
 
         if (!_tpmAvailable)
@@ -78,6 +122,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             // 工具缺失：明确告知并直接进入「跳过」，不假装能封装
             SkipPassword = true;
         }
+
+        UpdateStepStates();
     }
 
     /// <summary>用户关闭窗口（X / 取消）：宿主据此决定是否仍启动保护。</summary>
@@ -109,12 +155,20 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     public double StepProgress => StepNumber * 100.0 / TotalSteps;
 
+    /// <summary>左侧步骤清单（只读展示；不提供跳步，避免绕过密码封装 / 摄像头检查）。</summary>
+    public IReadOnlyList<SetupStepInfo> Steps => _steps;
+
     public bool AtWelcome => _step == SetupStep.Welcome;
     public bool AtPassword => _step == SetupStep.Password;
     public bool AtCamera => _step == SetupStep.Camera;
     public bool AtDone => _step == SetupStep.Done;
 
-    public string PrimaryActionText => _step == SetupStep.Done ? "启动 Absentia" : "下一步";
+    public string PrimaryActionText => _step switch
+    {
+        SetupStep.Welcome => "开始",
+        SetupStep.Done => "启动 Absentia",
+        _ => "下一步",
+    };
 
     public bool CanGoBack => _step is SetupStep.Password or SetupStep.Camera;
 
@@ -125,6 +179,38 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     };
 
     public string BackButtonHint => CanGoBack ? string.Empty : "已是第一步";
+
+    // ---------------- 只读展示文案（给新引导界面的徽标 / 键值卡片） ----------------
+
+    public bool TpmAvailable => _tpmAvailable;
+
+    public string TpmBadgeText => _tpmAvailability switch
+    {
+        TpmSealAvailability.Available => "可用",
+        TpmSealAvailability.NeedsElevation => "需授权",
+        _ => "不可用",
+    };
+
+    public string SealStateText => PasswordSealed
+        ? "已封装到本机 · 换机器需重新封装"
+        : "尚未封装";
+
+    public string PasswordBadgeText => PasswordSealed ? "已封装" : "已跳过";
+
+    public bool CameraCheckPassed => _cameraCheckPassed;
+
+    public string CameraBadgeText => _cameraCheckPassed ? "通过" : "未就绪";
+
+    public bool HasFaceTemplate => _hasFaceTemplate;
+
+    public string FaceBadgeText => _hasFaceTemplate ? "已有" : "待补";
+
+    public string LockModeSummary => _settings.Lock.Mode switch
+    {
+        LockScreenMode.Topmost => "仅 Topmost 遮罩",
+        LockScreenMode.WinlogonOverlay => "系统锁屏 + Winlogon overlay",
+        _ => $"先遮罩，{_settings.Lock.OverlaySwitchSec} 秒后转系统锁屏",
+    };
 
     // ---------------- 密码页 ----------------
 
@@ -141,6 +227,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
                 // 改过密码就必须重新封装；但程序清空输入框（封装成功后自动清空）不算修改
                 _passwordSealed = false;
                 OnPropertyChanged(nameof(PasswordSealed));
+                OnPropertyChanged(nameof(SealStateText));
+                OnPropertyChanged(nameof(PasswordBadgeText));
                 TpmStatusText = _tpm.DescribeAvailability();
             }
 
@@ -196,6 +284,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
             OnPropertyChanged(nameof(CanGoNext));
             NextCommand.RaiseCanExecuteChanged();
+            OnPropertyChanged(nameof(SealStateText));
+            OnPropertyChanged(nameof(PasswordBadgeText));
         }
     }
 
@@ -276,6 +366,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
                 break;
 
             case SetupStep.Camera:
+                SetCameraCheckPassed(CameraAvailable);
                 StopCamera();
                 BuildSummary();
                 SetStep(SetupStep.Done);
@@ -372,6 +463,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             StartCamera();
 
         _step = next;
+        UpdateStepStates();
 
         OnPropertyChanged(nameof(Step));
         OnPropertyChanged(nameof(StepNumber));
@@ -395,6 +487,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     private void StartCamera()
     {
+        SetCameraCheckPassed(false);
+
         if (_camera is not null)
             return;
 
@@ -436,6 +530,16 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     private void OnFrameReady(ImageSource frame) => PreviewImage = frame;
 
+    private void SetCameraCheckPassed(bool value)
+    {
+        if (_cameraCheckPassed == value)
+            return;
+
+        _cameraCheckPassed = value;
+        OnPropertyChanged(nameof(CameraCheckPassed));
+        OnPropertyChanged(nameof(CameraBadgeText));
+    }
+
     private void StopCamera()
     {
         _probeTimer?.Stop();
@@ -464,9 +568,22 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             ? $"本地摄像头，设备序号 {_settings.Camera.Index}"
             : "网络摄像头流：" + _settings.Camera.Url;
 
-        FaceSummary = _templateStore.Load() is { SampleCount: > 0 } template
-            ? $"已有人脸模板（{template.SampleCount} 张样本）"
+        var template = _templateStore.Load();
+        _hasFaceTemplate = template is { SampleCount: > 0 };
+        FaceSummary = _hasFaceTemplate
+            ? $"已有人脸模板（{template!.SampleCount} 张样本）"
             : "尚未录入人脸，可以从托盘菜单「重新录入人脸」开始。";
+        OnPropertyChanged(nameof(HasFaceTemplate));
+        OnPropertyChanged(nameof(FaceBadgeText));
+    }
+
+    private void UpdateStepStates()
+    {
+        foreach (var info in _steps)
+        {
+            info.IsCurrent = info.Number - 1 == (int)_step;
+            info.IsDone = info.Number - 1 < (int)_step;
+        }
     }
 
     public void Dispose()

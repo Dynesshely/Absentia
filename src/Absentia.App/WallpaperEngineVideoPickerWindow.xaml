@@ -7,15 +7,18 @@
                      Width="1080" Height="720"
                      MinWidth="840" MinHeight="520"
                      WindowStartupLocation="CenterOwner"
-                     Background="{StaticResource Bg}"
+                     Background="{StaticResource BgWindow}"
                      Icon="pack://application:,,,/assets/app.ico">
     <!--
-        壁纸选择对话框：4 列缩略图网格 + 顶部搜索框 + 底部「使用选中 / 取消」。
+        壁纸选择对话框（静默守夜 / 青瓷）：4 列缩略图网格 + 顶部搜索框 + 底部「使用选中 / 取消」。
         双击缩略图等价于点「使用选中」，Esc 等于取消（见 code-behind）。
 
         数据全部来自 WallpaperEngineVideoPickerViewModel（扫描在 Core 的
         WallpaperEngineVideoScanner，见 docs/LOCKSCREEN-BACKGROUND.md）；这里只负责外观：
         选中高亮靠 DataTrigger 绑 ListBoxItem.IsSelected，卡片本身不处理任何业务。
+
+        配色：窗口底 BgWindow / 列表凹槽 BgInset / 卡片 BgRaised / 发丝线 Line1·Line2；
+        强调只给「当前」徽标与选中描边（Accent），选中底用 AccentTint；不再有旧蓝色硬编码。
     -->
     <chrome:ChromeWindow.Resources>
         <mvvm:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVis"/>
@@ -28,6 +31,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Top"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
@@ -38,7 +42,7 @@
         </Style>
     </chrome:ChromeWindow.Resources>
 
-    <Grid Margin="22,12,22,18">
+    <Grid Margin="24,16,24,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -46,15 +50,13 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- 顶部：标题 + 一句解释 + 扫描状态 -->
+        <!-- 顶部：标题 + 一句解释 + 扫描状态 + 发丝线 -->
         <StackPanel Grid.Row="0">
             <TextBlock Text="选择 Wallpaper Engine 视频壁纸"
-                       Foreground="{StaticResource Fg}"
-                       FontSize="{StaticResource FontSizeSubtitle}"
-                       FontWeight="SemiBold"/>
-            <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
+                       Style="{StaticResource TitleTextStyle}"/>
+            <TextBlock Style="{StaticResource HintText}" Margin="0,8,0,0"
                        Text="只列出 project.json 里 type = &quot;video&quot; 的壁纸：内容就是一个视频文件，锁屏时能直接播放。Scene 类型由 WE 自己的引擎渲染（shader + 3D 模型），外部无法复现，所以不会出现在这里。场景壁纸可以在 WE 移动端「预渲染为视频」后导出成 .mpkg，再用右上角的「从 .mpkg 导入…」导入。"/>
-            <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
+            <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" Foreground="{StaticResource Fg2}"
                        Text="{Binding StatusText}"
                        Visibility="{Binding StatusText, Converter={StaticResource NonEmptyToVis}}"/>
             <!-- 导入失败的原因：红色单独一行，比只写进状态行更难被忽略 -->
@@ -62,10 +64,11 @@
                        Foreground="{StaticResource Danger}"
                        Text="{Binding ErrorText}"
                        Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"/>
+            <Border Style="{StaticResource HairlineStyle}" Margin="0,14,0,0"/>
         </StackPanel>
 
         <!-- 搜索 + 重新扫描 + 从 .mpkg 导入 -->
-        <Grid Grid.Row="1" Margin="0,12,0,0">
+        <Grid Grid.Row="1" Margin="0,14,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -79,7 +82,7 @@
             </StackPanel>
             <Button Grid.Column="1" Content="重新扫描"
                     Style="{StaticResource SecondaryButton}"
-                    VerticalAlignment="Bottom" Margin="10,0,0,0" Padding="14,7"
+                    VerticalAlignment="Bottom" Margin="10,0,0,0"
                     Command="{Binding RefreshCommand}"
                     ToolTip="重新读一遍 workshop 目录（装了新壁纸之后点这里）"/>
             <!--
@@ -89,16 +92,16 @@
             -->
             <Button Grid.Column="2" Content="从 .mpkg 导入…"
                     Style="{StaticResource SecondaryButton}"
-                    VerticalAlignment="Bottom" Margin="10,0,0,0" Padding="14,7"
+                    VerticalAlignment="Bottom" Margin="10,0,0,0"
                     IsEnabled="{Binding IsImportEnabled}"
                     Click="ImportMpkg_Click"
                     ToolTip="选择 Wallpaper Engine 移动端导出的 .mpkg：解包出 wallpaper.mp4 缓存到 %ProgramData%\Absentia\we-video-cache，并加入列表"/>
         </Grid>
 
         <!-- 列表 / 空状态 / 扫描中，三者互斥 -->
-        <Border Grid.Row="2" Margin="0,12,0,0"
-                Background="{StaticResource Card}"
-                BorderBrush="{StaticResource Line}" BorderThickness="1"
+        <Border Grid.Row="2" Margin="0,14,0,0"
+                Background="{StaticResource BgInset}"
+                BorderBrush="{StaticResource Line1}" BorderThickness="1"
                 CornerRadius="{StaticResource RadiusLg}">
             <Grid>
                 <ListBox x:Name="ItemsList"
@@ -118,36 +121,39 @@
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Border x:Name="Card" Margin="6" Padding="6"
-                                    Background="{StaticResource SurfaceAlt}"
-                                    BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                    Background="{StaticResource BgRaised}"
+                                    BorderBrush="{StaticResource Line1}" BorderThickness="1"
                                     CornerRadius="{StaticResource RadiusMd}"
                                     ToolTip="{Binding Title}">
                                 <StackPanel>
                                     <!-- 缩略图：WE 自己写的 preview.gif（动态预览的第一帧）/ preview.jpg -->
-                                    <Border Height="104" Background="{StaticResource FieldBg}"
+                                    <Border Height="104" Background="{StaticResource BgCanvas}"
                                             CornerRadius="{StaticResource RadiusSm}">
                                         <Grid>
                                             <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
                                                    RenderOptions.BitmapScalingMode="HighQuality"/>
                                             <TextBlock Text="无预览图"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                       Foreground="{StaticResource Muted}"
+                                                       Foreground="{StaticResource Fg3}"
                                                        FontSize="{StaticResource FontSizeCaption}"
                                                        Visibility="{Binding HasThumbnail, Converter={StaticResource InverseBoolToVis}}"/>
                                             <!-- 来源标签：扫描出来的「WE 视频」/ 手动导入的「预渲染（mpkg）」 -->
                                             <Border x:Name="SourcePill"
                                                     HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6"
                                                     Padding="8,2" CornerRadius="{StaticResource RadiusPill}"
-                                                    Background="#CC10151C">
+                                                    Background="{StaticResource BgScrim}"
+                                                    BorderBrush="{StaticResource Line1}" BorderThickness="1">
                                                 <TextBlock x:Name="SourceText" Text="{Binding SourceLabel}"
-                                                           Foreground="{StaticResource Muted}"
+                                                           Foreground="{StaticResource Fg2}"
                                                            FontSize="{StaticResource FontSizeCaption}"/>
                                             </Border>
-                                            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6"
+                                            <Border x:Name="CurrentPill"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6"
                                                     Padding="8,2" CornerRadius="{StaticResource RadiusPill}"
-                                                    Background="#CC5AA0FF"
+                                                    Background="{StaticResource Accent}"
                                                     Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVis}}">
-                                                <TextBlock Text="当前" Foreground="White"
+                                                <TextBlock Text="当前" Foreground="{StaticResource AccentInk}"
+                                                           FontWeight="SemiBold"
                                                            FontSize="{StaticResource FontSizeCaption}"/>
                                             </Border>
                                         </Grid>
@@ -164,25 +170,33 @@
                                         所以每张卡片都把这行标出来；读不到尺寸时显示「尺寸未知」。
                                     -->
                                     <TextBlock Text="{Binding AspectText}"
-                                               Foreground="{StaticResource Accent}"
+                                               Foreground="{StaticResource Fg2}"
                                                FontSize="{StaticResource FontSizeCaption}"
                                                FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis" Margin="2,4,2,0"/>
                                     <TextBlock Text="{Binding DetailText}"
-                                               Foreground="{StaticResource Muted}"
+                                               Foreground="{StaticResource Fg3}"
                                                FontSize="{StaticResource FontSizeCaption}"
                                                TextTrimming="CharacterEllipsis" Margin="2,4,2,0"/>
                                 </StackPanel>
                             </Border>
                             <DataTemplate.Triggers>
-                                <!-- mpkg 导入的条目用强调色胶囊标出来，和扫描得到的「WE 视频」区分 -->
+                                <!-- mpkg 导入的条目用青瓷胶囊标出来，和扫描得到的「WE 视频」区分 -->
                                 <DataTrigger Binding="{Binding IsPrerendered}" Value="True">
-                                    <Setter TargetName="SourcePill" Property="Background" Value="#CC1F3550"/>
+                                    <Setter TargetName="SourcePill" Property="Background" Value="{StaticResource AccentTintStrong}"/>
+                                    <Setter TargetName="SourcePill" Property="BorderBrush" Value="{StaticResource AccentLine}"/>
                                     <Setter TargetName="SourceText" Property="Foreground" Value="{StaticResource Accent}"/>
                                 </DataTrigger>
-                                <!-- 选中：2px 强调的是描边，Margin 同步减 1px 让外框不跳动 -->
+                                <!-- 悬停：底抬一档到 BgHover；选中态在下面覆盖 -->
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}"
+                                             Value="True">
+                                    <Setter TargetName="Card" Property="Background" Value="{StaticResource BgHover}"/>
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Line2}"/>
+                                </DataTrigger>
+                                <!-- 选中：2px 青瓷描边 + AccentTint 底，Margin 同步减 1px 让外框不跳动 -->
                                 <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType={x:Type ListBoxItem}}}"
                                              Value="True">
+                                    <Setter TargetName="Card" Property="Background" Value="{StaticResource AccentTint}"/>
                                     <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
                                     <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
                                     <Setter TargetName="Card" Property="Margin" Value="5"/>
@@ -197,9 +211,7 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel MaxWidth="760" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <TextBlock Text="{Binding EmptyTitle}"
-                                       Foreground="{StaticResource Fg}"
-                                       FontSize="{StaticResource FontSizeSubtitle}"
-                                       FontWeight="SemiBold"
+                                       Style="{StaticResource SubtitleTextStyle}"
                                        HorizontalAlignment="Center"/>
                             <TextBlock Text="{Binding EmptyDetail}"
                                        Style="{StaticResource HintText}"
@@ -209,22 +221,23 @@
                 </Border>
 
                 <TextBlock Text="{Binding BusyText}"
-                           Foreground="{StaticResource Muted}"
-                           FontSize="{StaticResource FontSizeSmall}"
+                           Foreground="{StaticResource Fg2}"
+                           FontFamily="{StaticResource UiFont}"
+                           FontSize="{StaticResource FontSizeBody}"
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="{Binding ShowBusy, Converter={StaticResource BoolToVis}}"/>
             </Grid>
         </Border>
 
         <!-- 底部：已选说明 + 两个按钮 -->
-        <Grid Grid.Row="3" Margin="0,12,0,0">
+        <Grid Grid.Row="3" Margin="0,14,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock Grid.Column="0"
                        Text="{Binding SelectedDetailText}"
-                       Foreground="{StaticResource Muted}"
+                       Foreground="{StaticResource Fg2}"
                        FontSize="{StaticResource FontSizeSmall}"
                        VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"/>

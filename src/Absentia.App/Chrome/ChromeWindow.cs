@@ -35,17 +35,22 @@ namespace Absentia.App.Chrome
             DependencyProperty.Register(nameof(TitleBarHeight), typeof(double), typeof(ChromeWindow),
                 new FrameworkPropertyMetadata(40.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
 
+        // 默认外观对齐「静默守夜 / 青瓷」token（Styles/DesignTokens.xaml）：
+        //   标题栏底色 = BgWindow  #101216（与窗口底同一层，靠 1px 发丝线收边）
+        //   标题文字   = Fg        #E9EAEC
+        //   窗口描边   = #2A2E33（比 Line2 略实，屏幕上边界要看得见）
+        // 窗口 XAML 里显式设了这几个属性就仍以 XAML 为准，这里只是默认值。
         public static readonly DependencyProperty TitleBarBackgroundProperty =
             DependencyProperty.Register(nameof(TitleBarBackground), typeof(Brush), typeof(ChromeWindow),
-                new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromArgb(0xB3, 0x0F, 0x12, 0x16))));
+                new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x16))));
 
         public static readonly DependencyProperty TitleBarForegroundProperty =
             DependencyProperty.Register(nameof(TitleBarForeground), typeof(Brush), typeof(ChromeWindow),
-                new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0xD7, 0xDD, 0xE3))));
+                new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0xE9, 0xEA, 0xEC))));
 
         public static readonly DependencyProperty WindowBorderBrushProperty =
             DependencyProperty.Register(nameof(WindowBorderBrush), typeof(Brush), typeof(ChromeWindow),
-                new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x34, 0x3A, 0x43))));
+                new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(0x2A, 0x2E, 0x33))));
 
         public static readonly DependencyProperty HeaderContentProperty =
             DependencyProperty.Register(nameof(HeaderContent), typeof(object), typeof(ChromeWindow),
@@ -293,11 +298,16 @@ namespace Absentia.App.Chrome
                 int one = 1;
                 DwmSetWindowAttribute(handle, 20, ref one, sizeof(int));   // Win10 20H1+
                 DwmSetWindowAttribute(handle, 19, ref one, sizeof(int));   // Win10 1809+
-                int caption = 0x00292420;
+                // DWMWA_CAPTION_COLOR(35) / DWMWA_TEXT_COLOR(36) / DWMWA_BORDER_COLOR(34)
+                // 这三个参数是 COLORREF（0x00BBGGRR，注意字节序是 BB GG RR，不是 RGB）：
+                //   caption #101216 → 0x00161210        （BgWindow）
+                //   text    #E9EAEC → 0x00ECEAE9        （Fg）
+                //   border  #2A2E33 → 0x00332E2A        （窗口描边）
+                int caption = 0x00161210;
                 DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
-                int textColor = 0x00ECE9E7;
+                int textColor = 0x00ECEAE9;
                 DwmSetWindowAttribute(handle, 36, ref textColor, sizeof(int));
-                int border = 0x00433A34;
+                int border = 0x00332E2A;
                 DwmSetWindowAttribute(handle, 34, ref border, sizeof(int));
             }
             catch { }

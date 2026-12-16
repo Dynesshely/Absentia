@@ -172,7 +172,7 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(CreateItem("暂停 30 分钟", () => PauseRequested?.Invoke()));
         menu.Items.Add(CreateItem("从暂停恢复", () => ResumeRequested?.Invoke()));
         menu.Items.Add(CreateDivider());
-        menu.Items.Add(CreateItem("退出 Absentia", () => ExitRequested?.Invoke()));
+        menu.Items.Add(CreateItem("退出 Absentia", () => ExitRequested?.Invoke(), "TrayMenuDangerItemStyle"));
 
         menu.Opened += (_, _) =>
         {
@@ -209,13 +209,18 @@ public sealed class TrayHost : IDisposable
         return separator;
     }
 
-    private static MenuItem CreateItem(string header, Action action)
+    private static MenuItem CreateItem(string header, Action action, string? styleKey = null)
     {
         var item = new MenuItem
         {
             Header = header,
             Margin = new Thickness(6, 0, 6, 0),
         };
+
+        // 设计系统里的菜单样式：退出项用 TrayMenuDangerItemStyle（危险色文字 + 危险色悬停底）。
+        // 资源缺失时保持隐式菜单样式，不影响菜单可用性。
+        if (styleKey is not null && Application.Current?.TryFindResource(styleKey) is Style style)
+            item.Style = style;
 
         item.Click += (_, _) => action();
         return item;
