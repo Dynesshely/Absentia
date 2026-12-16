@@ -24,6 +24,7 @@
 #include <vector>
 #include <thread>
 #include <atomic>
+#include <memory>
 
 // 磁贴图标：PNG 以 C 数组编进 DLL（TileImageData.h 由 assets/render-icons.py 生成），
 // 运行时用 WIC 解码，不依赖 Shell API、不读外部文件。
@@ -82,40 +83,152 @@ static bool HasSealedPassword()
 }
 
 // QUERY 的应答（SupervisorSvc 的 Protocol 扩展）：<state>|<sim>|<age>|<shownAge>
+//   age      = service 上一次收到 ABS 上报距今多少毫秒（App 心跳 30s）；过期就不再算 present。
 //   shownAge = 「overlay 已经把 present 那一帧真的画到屏幕上」这件事距今多少毫秒；
 //              -1 = 本轮 present 还没有确认（overlay 没在跑 / 还没画完）。
 //   老版 SupervisorSvc 不带第 4 段，那时 hasShownField=false —— 调用方要退化成旧行为。
-struct SupervisorReply
+//
+// 2026-12 加固（03-exception #6/#7）：
+//   * 所有管道访问都是 overlapped + 同一个硬 deadline（连接 / 写 / 读合计 ≤120ms），
+//     服务活着但不回话时 LogonUI 的 UI 线程也不会被永久挂住；
+//   * 结果写进进程内快照。UI 线程（GetCredentialCount / SetSelected）只读快照（0 IO），
+//     watcher 线程每 500ms 刷新一次；GetSerialization 在提交前做一次有界刷新。
+struct SupervisorSnapshot
 {
-    std::string state = "offline";
-    long long shownAgeMs = -1;
+    bool valid = false;             // 是否拿到过一份有效应答
+    char state[16] = "offline";     // present / absent / unknown / ...
+    long long ageMs = -1;           // 应答里的 age；-1 = 没有 / 非法
+    bool hasAgeField = false;
+    long long shownAgeMs = -1;      // 应答里的 shownAge；-1 = 本轮还没确认
     bool hasShownField = false;
+    ULONGLONG fetchedAt = 0;        // 取得应答那一刻的 GetTickCount64
 };
 
-static SupervisorReply QuerySupervisor()
+static const DWORD kSupervisorIoBudgetMs = 120;            // 一次 QUERY 的总预算
+static const ULONGLONG kSupervisorPresentFreshMs = 90000;  // App 心跳 30s → 3 倍容错
+static const ULONGLONG kOverlayShownFreshMs = 30000;       // 渲染确认最多认 30s 内的
+
+static SRWLOCK g_snapshotLock = SRWLOCK_INIT;
+static SupervisorSnapshot g_snapshot;   // 只在下面的 Publish/Load 里动；POD 拷贝不抛异常
+
+static void PublishSupervisorSnapshot(const SupervisorSnapshot& s)
 {
-    SupervisorReply out;
+    AcquireSRWLockExclusive(&g_snapshotLock);
+    g_snapshot = s;
+    ReleaseSRWLockExclusive(&g_snapshotLock);
+}
 
-    HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE)
-        return out;   // 服务没起：state 保持 "offline"
+static SupervisorSnapshot LoadSupervisorSnapshot()
+{
+    SupervisorSnapshot s;
+    AcquireSRWLockShared(&g_snapshotLock);
+    s = g_snapshot;
+    ReleaseSRWLockShared(&g_snapshotLock);
+    return s;
+}
 
-    const char* req = "QUERY\n";
-    DWORD written = 0;
-    WriteFile(pipe, req, (DWORD)strlen(req), &written, nullptr);
-    FlushFileBuffers(pipe);
+// 严格解析十进制整数：_atoi64("junk") 会返回 0，等于把垃圾数据当「刚刚新鲜」。
+static bool ParseIntegerStrict(const std::string& s, long long& out)
+{
+    if (s.empty() || s.size() > 20) return false;
+    size_t i = 0;
+    bool neg = false;
+    if (s[0] == '-') { neg = true; i = 1; if (s.size() == 1) return false; }
+    unsigned long long acc = 0;
+    for (; i < s.size(); ++i)
+    {
+        if (s[i] < '0' || s[i] > '9') return false;
+        const unsigned d = (unsigned)(s[i] - '0');
+        if (acc > (0x7FFFFFFFFFFFFFFFull - d) / 10) return false;
+        acc = acc * 10 + d;
+    }
+    if (neg && acc == 0) return false;
+    out = neg ? -(long long)acc : (long long)acc;
+    return true;
+}
 
+// overlapped 单次读写：成功返回 true；任何等待都受同一个 deadline 约束。
+// 失败 / 超时必须 CancelIoEx，并等取消落地（有界的小尾巴），免得挂起的 IRP 在
+// 调用方栈帧消失后还往 buf 上写。
+static bool PipeIoWithBudget(HANDLE pipe, HANDLE ev, bool write, void* buf, DWORD n,
+    DWORD* done, ULONGLONG deadline)
+{
+    if (done) *done = 0;
+    OVERLAPPED ov = {};
+    ov.hEvent = ev;
+    ResetEvent(ev);
+
+    DWORD localDone = 0;
+    DWORD* pDone = done ? done : &localDone;
+    const BOOL ok = write ? WriteFile(pipe, buf, n, pDone, &ov)
+                          : ReadFile(pipe, buf, n, pDone, &ov);
+    if (ok) return true;
+    if (GetLastError() != ERROR_IO_PENDING) return false;
+
+    const ULONGLONG now = GetTickCount64();
+    if (now >= deadline)
+    {
+        CancelIoEx(pipe, &ov);
+        WaitForSingleObject(ev, 50);
+        return false;
+    }
+    if (WaitForSingleObject(ev, (DWORD)(deadline - now)) != WAIT_OBJECT_0)
+    {
+        CancelIoEx(pipe, &ov);
+        WaitForSingleObject(ev, 50);
+        return false;
+    }
+
+    DWORD transferred = 0;
+    const BOOL finished = GetOverlappedResult(pipe, &ov, &transferred, FALSE);
+    *pDone = transferred;
+    return finished != FALSE;
+}
+
+// 有界 QUERY：连接用 WaitNamedPipeW 限在同一个 deadline 里；写、读各自用剩余预算。
+// 去掉了 FlushFileBuffers（客户端消息模式不需要，而且它会阻塞）。
+// 任何失败都返回 valid=false（等同 offline），绝不抛、不进入第二个预算周期。
+static SupervisorSnapshot QuerySupervisorBounded(DWORD budgetMs = kSupervisorIoBudgetMs)
+{
+    SupervisorSnapshot out;
+    const ULONGLONG deadline = GetTickCount64() + (budgetMs ? budgetMs : 1);
+
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    for (;;)
+    {
+        pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_PIPE_BUSY) return out;   // 服务没起 / 无权限 → offline
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return out;
+        WaitNamedPipeW(PIPE_NAME, (DWORD)(deadline - now));
+        if (GetTickCount64() >= deadline) return out;
+    }
+
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev) { CloseHandle(pipe); return out; }
+
+    static const char kReq[] = "QUERY\n";
     char buf[256] = {};
-    DWORD got = 0;
-    std::string reply;
-    if (ReadFile(pipe, buf, sizeof(buf) - 1, &got, nullptr) && got > 0)
-        reply.assign(buf, got);
+    DWORD written = 0, got = 0;
+    const bool wrote = PipeIoWithBudget(pipe, ev, true, (void*)kReq, (DWORD)(sizeof(kReq) - 1),
+        &written, deadline);
+    bool readOk = false;
+    if (wrote)
+        readOk = PipeIoWithBudget(pipe, ev, false, buf, (DWORD)(sizeof(buf) - 1), &got, deadline);
+
+    CancelIoEx(pipe, nullptr);   // 保险：取消该句柄上可能仍挂起的 IO
+    CloseHandle(ev);
     CloseHandle(pipe);
 
+    if (!readOk || got == 0) return out;
+    buf[got < sizeof(buf) ? got : sizeof(buf) - 1] = 0;
+
+    std::string reply(buf);
     while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n'))
         reply.pop_back();
-    if (reply.empty())
-        return out;
+    if (reply.empty()) return out;
 
     std::vector<std::string> parts;
     size_t start = 0;
@@ -130,20 +243,84 @@ static SupervisorReply QuerySupervisor()
         parts.push_back(reply.substr(start, pos - start));
         start = pos + 1;
     }
+    if (parts.empty() || parts[0].empty()) return out;
 
-    out.state = parts[0];
+    strncpy_s(out.state, sizeof(out.state), parts[0].c_str(), _TRUNCATE);
+    out.valid = true;
+    out.fetchedAt = GetTickCount64();
+
+    if (parts.size() >= 3)
+    {
+        long long v = 0;
+        if (ParseIntegerStrict(parts[2], v) && v >= 0)
+        {
+            out.ageMs = v;
+            out.hasAgeField = true;
+        }
+    }
     if (parts.size() >= 4)
     {
-        out.shownAgeMs = _atoi64(parts[3].c_str());
-        out.hasShownField = true;
+        long long v = 0;
+        if (ParseIntegerStrict(parts[3], v))
+        {
+            out.shownAgeMs = v < 0 ? -1 : v;
+            out.hasShownField = true;
+        }
     }
     return out;
 }
 
-// 只关心状态的调用点（磁贴默认项 / 自动提交标志 / 状态变化通知）用它。
-static std::string QuerySupervisorState()
+// 查一次并写入共享快照（watcher 线程 / GetSerialization 用）。
+static SupervisorSnapshot RefreshSupervisorSnapshot()
 {
-    return QuerySupervisor().state;
+    const SupervisorSnapshot s = QuerySupervisorBounded(kSupervisorIoBudgetMs);
+    PublishSupervisorSnapshot(s);
+    return s;
+}
+
+// age 是「应答那一刻」的值；快照可能被缓存了一会儿，要把这段已过时间加上。
+static long long EffectiveAgeMs(long long reportedAgeMs, ULONGLONG fetchedAt, ULONGLONG now)
+{
+    if (reportedAgeMs < 0) return -1;
+    const ULONGLONG elapsed = now > fetchedAt ? now - fetchedAt : 0;
+    if ((unsigned long long)reportedAgeMs > 0x7FFFFFFFFFFFFFFFull - elapsed)
+        return 0x7FFFFFFFFFFFFFFFll;
+    return reportedAgeMs + (long long)elapsed;
+}
+
+// 「present 且 age 足够新」是自动解锁的唯一依据。没有 age 字段（极老服务 / 垃圾应答）
+// 一律不算 fresh —— 宁可退回密码登录，也不能把永远不会过期的 present 当有效。
+static bool IsFreshPresent(const SupervisorSnapshot& s, ULONGLONG now)
+{
+    if (!s.valid || !s.hasAgeField || strcmp(s.state, "present") != 0) return false;
+    const long long age = EffectiveAgeMs(s.ageMs, s.fetchedAt, now);
+    return age >= 0 && (unsigned long long)age <= kSupervisorPresentFreshMs;
+}
+
+// overlay 的渲染确认也要新鲜：很久以前的一条「已画过」不能当作这一轮的确认。
+static bool IsFreshShown(const SupervisorSnapshot& s, ULONGLONG now)
+{
+    if (!IsFreshPresent(s, now) || !s.hasShownField || s.shownAgeMs < 0) return false;
+    const long long age = EffectiveAgeMs(s.shownAgeMs, s.fetchedAt, now);
+    return age >= 0 && (unsigned long long)age <= kOverlayShownFreshMs;
+}
+
+// UI 线程用：只读内存快照，0 IO。快照由 watcher 线程 / GetSerialization 的
+// 有界刷新维护；没刷新过 / 已过期都是 false。
+static bool SnapshotPresentFresh()
+{
+    const ULONGLONG now = GetTickCount64();
+    const SupervisorSnapshot s = LoadSupervisorSnapshot();
+    return IsFreshPresent(s, now);
+}
+
+// watcher 通知用：把「present 但已过期」归成单独一个名字，这样新鲜 present 到来时
+// 能再发一次 CredentialsChanged（LogonUI 会重新问 GetCredentialCount）。
+static std::string EffectiveSupervisorState(const SupervisorSnapshot& s, ULONGLONG now)
+{
+    if (!s.valid) return "offline";
+    if (strcmp(s.state, "present") != 0) return s.state;
+    return IsFreshPresent(s, now) ? "present" : "stale";
 }
 
 // ------------------------------------------------------- 解锁前的「渲染确认」等待
@@ -153,57 +330,63 @@ static std::string QuerySupervisorState()
 // 画出那一帧快得多。
 //
 // 现在的规则：present 之外还要等 overlay 自己报告「present 已经画到屏幕上了」
-// （QUERY 第 4 段 >= 0）。但**绝不能变成硬依赖**：overlay 可能根本没在跑
+// （QUERY 第 4 段 >= 0 且足够新）。但**绝不能变成硬依赖**：overlay 可能根本没在跑
 // （轻量遮罩 / 启动失败 / 崩了），那时永远等不到确认；用户已经通过人脸了，
 // 锁着不动是比早解锁更大的故障。所以等不到就最多等 kOverlayShownWaitMs 后照常解锁。
+//
+// 2026-12 加固：循环里只读 watcher 维护的内存快照（不再每次发管道 IO）；
+// 超时兜底只认「仍然 fresh 的 present」（age≤90s），过期的 present 一律不算。
 static const DWORD kOverlayShownWaitMs = 2500;   // 等渲染确认的上限（兜底解冻时间）
 static const DWORD kOverlayShownPollMs = 50;     // 轮询间隔
 static const DWORD kPresenceGraceMs = 800;       // 状态短暂抖动（30s 心跳会周期性报 absent）的宽限
 
-// 返回 true = 可以提交凭据；false = 人已经不在（present 断了），不要提交。
-static bool WaitForOverlayShown()
+// 返回 true = 可以提交凭据；false = 人已经不在（fresh present 断了），不要提交。
+static bool WaitForOverlayShown(SupervisorSnapshot s)
 {
     const ULONGLONG start = GetTickCount64();
     ULONGLONG lastPresent = start;
 
     for (;;)
     {
-        const SupervisorReply r = QuerySupervisor();
         const ULONGLONG now = GetTickCount64();
-        const bool present = r.state == "present";
+        const bool present = IsFreshPresent(s, now);
         if (present)
             lastPresent = now;
 
-        if (present && !r.hasShownField)
+        if (present && !s.hasShownField)
         {
             // 老版 supervisor 不会报渲染确认，等下去只是白等 2.5 秒、把锁屏 UI 冻住
             LogLine("supervisor 不带 overlay 渲染确认字段（老版本？），按旧逻辑直接提交");
             return true;
         }
 
-        if (present && r.shownAgeMs >= 0)
+        if (present && IsFreshShown(s, now))
         {
+            const ULONGLONG elapsed = now > s.fetchedAt ? now - s.fetchedAt : 0;
             LogLine("overlay 已确认渲染 present（%lldms 前），共等 %llums，提交凭据",
-                r.shownAgeMs, (unsigned long long)(now - start));
+                (long long)(s.shownAgeMs + (long long)elapsed),
+                (unsigned long long)(now - start));
             return true;
         }
 
         if (!present && now - lastPresent >= kPresenceGraceMs)
         {
-            LogLine("等待 overlay 确认期间状态离开 present 已 %llums（state=%s），放弃提交",
-                (unsigned long long)(now - lastPresent), r.state.c_str());
+            LogLine("等待 overlay 确认期间状态离开 fresh present 已 %llums（state=%s），放弃提交",
+                (unsigned long long)(now - lastPresent), s.state);
             return false;
         }
 
         if (now - start >= kOverlayShownWaitMs)
         {
-            // 超时兜底：人还在场（present）但没人来报渲染完成 —— 不能因此把人锁在外面
-            LogLine("等 overlay 渲染确认 %llums 仍未到（overlay 没在跑？），超时兜底：照常解锁",
-                (unsigned long long)(now - start));
+            // 超时兜底：人还在场（fresh present）但没人来报渲染完成 —— 不能因此把人锁在外面。
+            // 但「state 是 present」本身不够：age 过期的 present 绝不能当有效（App 崩了的安全项）。
+            LogLine("等 overlay 渲染确认 %llums 仍未到（overlay 没在跑？），超时兜底：freshPresent=%d",
+                (unsigned long long)(now - start), (int)present);
             return present;
         }
 
         Sleep(kOverlayShownPollMs);
+        s = LoadSupervisorSnapshot();   // 只读内存快照；watcher 每 500ms 刷新，循环内不再做 IO
     }
 }
 
@@ -265,12 +448,23 @@ static bool DecryptPassword(std::wstring& password)
 }
 
 // -------------------------------------------------------------- IAT hook
+// 诊断用，默认不安装：这个 IAT hook 会拦截 LogonUI 进程里**所有** provider 的
+// LsaLogonUser，一旦 hook 自身出问题，会把密码登录一起带坏（03-exception #8）。
+// 只有显式设置环境变量 ABSENTIA_CP_LSA_HOOK=1 时才安装（排障用，发布默认关闭）。
+// hook 内不做任何文件 IO（原实现在这里 LogLine，会拖慢 / 卡住所有登录）；
+// 只累加内存计数器，失败时原样转交原函数（fail-open）。
 typedef NTSTATUS(WINAPI* LsaLogonUserFn)(HANDLE, PLSA_STRING, SECURITY_LOGON_TYPE, ULONG,
     PVOID, ULONG, PTOKEN_GROUPS, PTOKEN_SOURCE, PVOID*, PULONG, PLUID, PHANDLE,
     PQUOTA_LIMITS, PNTSTATUS);
 
 static LsaLogonUserFn g_realLsaLogonUser = nullptr;
 static bool g_hookInstalled = false;
+static volatile LONG g_hookCallCount = 0;
+static volatile LONG g_hookLastLogonType = -1;
+static volatile LONG g_hookLastAuthPackage = 0;
+
+// STATUS_UNSUCCESSFUL（不引入 ntstatus.h：它和 winnt.h 的宏会打架）
+static const NTSTATUS kStatusUnsuccessful = (NTSTATUS)0xC0000001u;
 
 static NTSTATUS WINAPI HookedLsaLogonUser(HANDLE LsaHandle, PLSA_STRING OriginName,
     SECURITY_LOGON_TYPE LogonType, ULONG AuthenticationPackage, PVOID AuthInfo,
@@ -278,22 +472,24 @@ static NTSTATUS WINAPI HookedLsaLogonUser(HANDLE LsaHandle, PLSA_STRING OriginNa
     PVOID* ProfileBuffer, PULONG ProfileBufferLength, PLUID LogonId, PHANDLE Token,
     PQUOTA_LIMITS Quotas, PNTSTATUS SubStatus)
 {
-    BYTE b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-    if (AuthInfo && AuthInfoLength >= 4)
-    {
-        const BYTE* b = (const BYTE*)AuthInfo;
-        b0 = b[0]; b1 = b[1]; b2 = b[2]; b3 = b[3];
-    }
-    LogLine("HOOK LsaLogonUser LogonType=%d pkg=%u len=%u head=%02X%02X%02X%02X",
-        (int)LogonType, AuthenticationPackage, AuthInfoLength, b0, b1, b2, b3);
+    // 只写内存计数器：这里绝不能做 IO / 分配 / 加锁（所有登录都会经过这条路径）。
+    InterlockedIncrement(&g_hookCallCount);
+    InterlockedExchange(&g_hookLastLogonType, (LONG)LogonType);
+    InterlockedExchange(&g_hookLastAuthPackage, (LONG)AuthenticationPackage);
 
-    return g_realLsaLogonUser(LsaHandle, OriginName, LogonType, AuthenticationPackage,
+    const LsaLogonUserFn real = g_realLsaLogonUser;
+    if (!real)
+        return kStatusUnsuccessful;   // 拿不到原函数时明确失败，绝不空指针调用
+    if (real == &HookedLsaLogonUser)
+        return kStatusUnsuccessful;   // 防止被重复挂钩后自己调自己
+    return real(LsaHandle, OriginName, LogonType, AuthenticationPackage,
         AuthInfo, AuthInfoLength, LocalGroups, SourceContext, ProfileBuffer,
         ProfileBufferLength, LogonId, Token, Quotas, SubStatus);
 }
 
 static bool TryHookModuleIat(HMODULE module)
 {
+    if (!module) return false;
     auto* base = (BYTE*)module;
     auto* dos = (IMAGE_DOS_HEADER*)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
@@ -315,10 +511,20 @@ static bool TryHookModuleIat(HMODULE module)
             auto* name = (IMAGE_IMPORT_BY_NAME*)(base + thunk[i].u1.AddressOfData);
             if (strcmp((const char*)name->Name, "LsaLogonUser") != 0) continue;
 
+            // 已经是我们自己：别把 g_realLsaLogonUser 覆盖成 HookedLsaLogonUser（会递归）
+            if (iat[i].u1.Function == (ULONG_PTR)&HookedLsaLogonUser)
+            {
+                hooked = true;
+                break;
+            }
+
+            const LsaLogonUserFn real = (LsaLogonUserFn)iat[i].u1.Function;
+            if (!real) continue;
+
             DWORD old = 0;
             if (!VirtualProtect(&iat[i].u1.Function, sizeof(void*), PAGE_READWRITE, &old)) continue;
-            g_realLsaLogonUser = (LsaLogonUserFn)iat[i].u1.Function;
-            iat[i].u1.Function = (ULONG_PTR)HookedLsaLogonUser;
+            g_realLsaLogonUser = real;
+            iat[i].u1.Function = (ULONG_PTR)&HookedLsaLogonUser;
             VirtualProtect(&iat[i].u1.Function, sizeof(void*), old, &old);
             hooked = true;
             break;
@@ -326,6 +532,14 @@ static bool TryHookModuleIat(HMODULE module)
         if (hooked) break;
     }
     return hooked;
+}
+
+// 只有诊断开关打开时才被 SetUsageScenario 调用；默认根本不进这条路径。
+static bool LsaHookDiagnosticEnabled()
+{
+    wchar_t buf[8] = {};
+    const DWORD n = GetEnvironmentVariableW(L"ABSENTIA_CP_LSA_HOOK", buf, 8);
+    return n == 1 && buf[0] == L'1';
 }
 
 static void InstallLsaHook()
@@ -1128,20 +1342,29 @@ public:
     {
         if (!ppv) return E_INVALIDARG;
         *ppv = nullptr;
-        if (riid == IID_IUnknown || riid == IID_ICredentialProviderCredential || riid == IID_ICredentialProviderCredential2)
+        try
         {
-            *ppv = static_cast<ICredentialProviderCredential2*>(this);
-            AddRef();
-            return S_OK;
+            if (riid == IID_IUnknown || riid == IID_ICredentialProviderCredential || riid == IID_ICredentialProviderCredential2)
+            {
+                *ppv = static_cast<ICredentialProviderCredential2*>(this);
+                AddRef();
+                return S_OK;
+            }
+            // 未公开的 V3：查到了就走 GetBitmapBufferValue（alpha 能保留）
+            if (riid == IID_ICredentialProviderCredential3Absentia)
+            {
+                *ppv = static_cast<ICredentialProviderCredential3Absentia*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
         }
-        // 未公开的 V3：查到了就走 GetBitmapBufferValue（alpha 能保留）
-        if (riid == IID_ICredentialProviderCredential3Absentia)
+        catch (...)
         {
-            *ppv = static_cast<ICredentialProviderCredential3Absentia*>(this);
-            AddRef();
-            return S_OK;
+            LogLine("CCredential::QueryInterface 异常");
+            *ppv = nullptr;
+            return E_NOINTERFACE;
         }
-        return E_NOINTERFACE;
     }
 
     IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&_cRef); }
@@ -1155,25 +1378,56 @@ public:
 
     IFACEMETHODIMP Advise(ICredentialProviderCredentialEvents* pcpce) override
     {
-        _pcpce = pcpce;
-        if (_pcpce) _pcpce->AddRef();
-        return S_OK;
+        try
+        {
+            // 先 AddRef 再 Release 旧的：重复 Advise 时不泄漏、也不留悬空指针
+            if (pcpce) pcpce->AddRef();
+            if (_pcpce) _pcpce->Release();
+            _pcpce = pcpce;
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("CCredential::Advise 异常");
+            return S_OK;
+        }
     }
 
     IFACEMETHODIMP UnAdvise() override
     {
-        if (_pcpce) { _pcpce->Release(); _pcpce = nullptr; }
-        return S_OK;
+        try
+        {
+            if (_pcpce) { _pcpce->Release(); _pcpce = nullptr; }
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("CCredential::UnAdvise 异常");
+            _pcpce = nullptr;
+            return S_OK;
+        }
     }
 
     IFACEMETHODIMP SetSelected(BOOL* pbAutoLogon) override
     {
-        // 关键：只有「主人在场」且「确实封装过密码」时才自动提交。
-        // 否则锁屏界面会被我们的磁贴独占，用户连密码/PIN 都输不了。
-        const bool canAuto = HasSealedPassword() && QuerySupervisorState() == "present";
-        if (pbAutoLogon) *pbAutoLogon = canAuto ? TRUE : FALSE;
-        LogLine("SetSelected autoLogon=%d (sealed=%d)", (int)canAuto, (int)HasSealedPassword());
-        return S_OK;
+        // 先写安全默认值：异常时它也不会留下 TRUE（绝不意外自动提交）。
+        if (pbAutoLogon) *pbAutoLogon = FALSE;
+        try
+        {
+            // 关键：只有「主人在场（fresh present，读内存快照 0 IO）」且「确实封装过密码」
+            // 时才自动提交。否则磁贴会被我们独占，用户连密码/PIN 都输不了。
+            const bool sealedOk = HasSealedPassword();
+            const bool canAuto = sealedOk && SnapshotPresentFresh();
+            if (pbAutoLogon) *pbAutoLogon = canAuto ? TRUE : FALSE;
+            LogLine("SetSelected autoLogon=%d (sealed=%d)", (int)canAuto, (int)sealedOk);
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("SetSelected 异常 -> 不自动提交");
+            if (pbAutoLogon) *pbAutoLogon = FALSE;
+            return S_OK;
+        }
     }
 
     IFACEMETHODIMP SetDeselected() override { return S_OK; }
@@ -1182,20 +1436,31 @@ public:
         CREDENTIAL_PROVIDER_FIELD_INTERACTIVE_STATE* pcpfis) override
     {
         if (dwFieldID >= FI_COUNT || !pcpfs || !pcpfis) return E_INVALIDARG;
+        *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE;
         *pcpfis = CPFIS_NONE;
-        switch (dwFieldID)
+        try
         {
-        // 主标题：未选中磁贴（tile view）上也要显示，否则只有图标没有名字
-        case FI_USERNAME: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
-        // 副标题：只在展开后的详细视图里显示，避免 tile view 一行挤两个字
-        case FI_STATUS: *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
-        case FI_SUBMIT: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
-        // 图标必须在「未选中磁贴」上也可见，否则锁屏上仍是一块空白磁贴，
-        // 所以用 CPFS_DISPLAY_IN_BOTH 而不是 IN_SELECTED_TILE。
-        case FI_TILE_IMAGE: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
-        default:        *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
+            switch (dwFieldID)
+            {
+            // 主标题：未选中磁贴（tile view）上也要显示，否则只有图标没有名字
+            case FI_USERNAME: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
+            // 副标题：只在展开后的详细视图里显示，避免 tile view 一行挤两个字
+            case FI_STATUS: *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
+            case FI_SUBMIT: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
+            // 图标必须在「未选中磁贴」上也可见，否则锁屏上仍是一块空白磁贴，
+            // 所以用 CPFS_DISPLAY_IN_BOTH 而不是 IN_SELECTED_TILE。
+            case FI_TILE_IMAGE: *pcpfs = CPFS_DISPLAY_IN_BOTH; break;
+            default:        *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE; break;
+            }
+            return S_OK;
         }
-        return S_OK;
+        catch (...)
+        {
+            LogLine("CCredential::GetFieldState 异常");
+            *pcpfs = CPFS_DISPLAY_IN_SELECTED_TILE;
+            *pcpfis = CPFIS_NONE;
+            return E_FAIL;
+        }
     }
 
     void SetUserSid(PCWSTR sid)
@@ -1208,11 +1473,21 @@ public:
     IFACEMETHODIMP GetStringValue(DWORD dwFieldID, PWSTR* ppsz) override
     {
         if (!ppsz) return E_INVALIDARG;
-        switch (dwFieldID)
+        *ppsz = nullptr;
+        try
         {
-        case FI_USERNAME: return DuplicateString(L"Absentia 人脸解锁", ppsz);
-        case FI_STATUS:   return DuplicateString(L"检测到主人后自动解锁", ppsz);
-        default: *ppsz = nullptr; return E_INVALIDARG;
+            switch (dwFieldID)
+            {
+            case FI_USERNAME: return DuplicateString(L"Absentia 人脸解锁", ppsz);
+            case FI_STATUS:   return DuplicateString(L"检测到主人后自动解锁", ppsz);
+            default: *ppsz = nullptr; return E_INVALIDARG;
+            }
+        }
+        catch (...)
+        {
+            LogLine("CCredential::GetStringValue 异常");
+            *ppsz = nullptr;
+            return E_FAIL;
         }
     }
 
@@ -1223,27 +1498,35 @@ public:
         if (!phbmp) return E_INVALIDARG;
         *phbmp = nullptr;
         if (dwFieldID != FI_TILE_IMAGE) return E_INVALIDARG;
-
-        const TileMode mode = ReadTileMode();
-        LogCallerStack("hbmp-caller");
-
-        // 对照实验：只给 buffer，看老 HBITMAP 路径是不是把 alpha 丢掉的元凶
-        if (mode == TileMode::BufferOnly || mode == TileMode::PngOnly)
+        try
         {
-            LogLine("GetBitmapValue: mode=%s -> E_NOTIMPL", TileModeName(mode));
-            return E_NOTIMPL;
-        }
+            const TileMode mode = ReadTileMode();
+            LogCallerStack("hbmp-caller");
 
-        // 懒创建 + 缓存：LogonUI 在一次磁贴生命周期里可能反复调这里，
-        // 每次都新建位图既泄漏又闪烁。
-        if (!_hTileBmp && !_tileBmpTried)
+            // 对照实验：只给 buffer，看老 HBITMAP 路径是不是把 alpha 丢掉的元凶
+            if (mode == TileMode::BufferOnly || mode == TileMode::PngOnly)
+            {
+                LogLine("GetBitmapValue: mode=%s -> E_NOTIMPL", TileModeName(mode));
+                return E_NOTIMPL;
+            }
+
+            // 懒创建 + 缓存：LogonUI 在一次磁贴生命周期里可能反复调这里，
+            // 每次都新建位图既泄漏又闪烁。
+            if (!_hTileBmp && !_tileBmpTried)
+            {
+                _tileBmpTried = true;
+                _hTileBmp = CreateLegacyTileBitmap();
+            }
+
+            *phbmp = _hTileBmp;
+            return _hTileBmp ? S_OK : E_FAIL;
+        }
+        catch (...)
         {
-            _tileBmpTried = true;
-            _hTileBmp = CreateLegacyTileBitmap();
+            LogLine("GetBitmapValue 异常 -> 不提供位图");
+            *phbmp = nullptr;
+            return E_FAIL;
         }
-
-        *phbmp = _hTileBmp;
-        return _hTileBmp ? S_OK : E_FAIL;
     }
 
     // 未公开接口 ICredentialProviderCredential3：直接交 BITMAPINFOHEADER + 预乘
@@ -1256,65 +1539,86 @@ public:
         *pImageBufferSize = 0;
         *ppImageBuffer = nullptr;
         if (dwFieldID != FI_TILE_IMAGE) return E_NOTIMPL;
-
-        const TileMode mode = ReadTileMode();
-        LogCallerStack("buffer-caller");
-
-        if (mode == TileMode::HbmpOnly || TileLegacyModeRequested())
+        try
         {
-            LogLine("GetBitmapBufferValue: mode=%s -> 回退 GetBitmapValue", TileModeName(mode));
-            return E_NOTIMPL;
-        }
+            const TileMode mode = ReadTileMode();
+            LogCallerStack("buffer-caller");
 
-        // 懒构建 + 缓存（模式变化时重建），每次调用只做一次 CoTaskMemAlloc + memcpy
-        if (!_tileBufferTried || _tileBufferMode != (int)mode)
+            if (mode == TileMode::HbmpOnly || TileLegacyModeRequested())
+            {
+                LogLine("GetBitmapBufferValue: mode=%s -> 回退 GetBitmapValue", TileModeName(mode));
+                return E_NOTIMPL;
+            }
+
+            // 懒构建 + 缓存（模式变化时重建），每次调用只做一次 CoTaskMemAlloc + memcpy
+            if (!_tileBufferTried || _tileBufferMode != (int)mode)
+            {
+                _tileBufferTried = true;
+                _tileBufferMode = (int)mode;
+                const bool pngMode = (mode == TileMode::Png || mode == TileMode::PngOnly);
+                const bool ok = pngMode
+                    ? BuildTilePngBytes(_tileBufferBytes)
+                    : BuildTileBufferBytes(_tileBufferBytes, mode);
+                if (!ok) _tileBufferBytes.clear();
+            }
+            if (_tileBufferBytes.empty()) return E_FAIL;
+
+            const DWORD total = (DWORD)_tileBufferBytes.size();
+            BYTE* buffer = (BYTE*)CoTaskMemAlloc(total);
+            if (!buffer) return E_OUTOFMEMORY;
+            memcpy(buffer, _tileBufferBytes.data(), total);
+
+            *pImageBufferSize = total;
+            *ppImageBuffer = buffer;
+            LogLine("GetBitmapBufferValue ok mode=%s bytes=%u", TileModeName(mode), (unsigned)total);
+            return S_OK;
+        }
+        catch (...)
         {
-            _tileBufferTried = true;
-            _tileBufferMode = (int)mode;
-            const bool pngMode = (mode == TileMode::Png || mode == TileMode::PngOnly);
-            const bool ok = pngMode
-                ? BuildTilePngBytes(_tileBufferBytes)
-                : BuildTileBufferBytes(_tileBufferBytes, mode);
-            if (!ok) _tileBufferBytes.clear();
+            LogLine("GetBitmapBufferValue 异常 -> E_FAIL");
+            *pImageBufferSize = 0;
+            *ppImageBuffer = nullptr;
+            return E_FAIL;
         }
-        if (_tileBufferBytes.empty()) return E_FAIL;
-
-        const DWORD total = (DWORD)_tileBufferBytes.size();
-        BYTE* buffer = (BYTE*)CoTaskMemAlloc(total);
-        if (!buffer) return E_OUTOFMEMORY;
-        memcpy(buffer, _tileBufferBytes.data(), total);
-
-        *pImageBufferSize = total;
-        *ppImageBuffer = buffer;
-        LogLine("GetBitmapBufferValue ok mode=%s bytes=%u", TileModeName(mode), (unsigned)total);
-        return S_OK;
     }
 
     IFACEMETHODIMP GetCheckboxValue(DWORD, BOOL* pbChecked, PWSTR* ppszLabel) override
     {
         if (pbChecked) *pbChecked = FALSE;
         if (ppszLabel) *ppszLabel = nullptr;
-        return E_NOTIMPL;
+        try { return E_NOTIMPL; }
+        catch (...) { LogLine("CCredential::GetCheckboxValue 异常"); return E_NOTIMPL; }
     }
 
     IFACEMETHODIMP GetSubmitButtonValue(DWORD dwFieldID, DWORD* pdwAdjacentTo) override
     {
         if (!pdwAdjacentTo) return E_INVALIDARG;
-        *pdwAdjacentTo = (dwFieldID == FI_SUBMIT) ? FI_STATUS : FI_SUBMIT;
-        return S_OK;
+        *pdwAdjacentTo = FI_SUBMIT;
+        try
+        {
+            *pdwAdjacentTo = (dwFieldID == FI_SUBMIT) ? FI_STATUS : FI_SUBMIT;
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("CCredential::GetSubmitButtonValue 异常");
+            return E_FAIL;
+        }
     }
 
     IFACEMETHODIMP GetComboBoxValueCount(DWORD, DWORD* pcItems, DWORD* pdwSelectedItem) override
     {
         if (pcItems) *pcItems = 0;
         if (pdwSelectedItem) *pdwSelectedItem = 0;
-        return E_NOTIMPL;
+        try { return E_NOTIMPL; }
+        catch (...) { LogLine("CCredential::GetComboBoxValueCount 异常"); return E_NOTIMPL; }
     }
 
     IFACEMETHODIMP GetComboBoxValueAt(DWORD, DWORD, PWSTR* ppszItem) override
     {
         if (ppszItem) *ppszItem = nullptr;
-        return E_NOTIMPL;
+        try { return E_NOTIMPL; }
+        catch (...) { LogLine("CCredential::GetComboBoxValueAt 异常"); return E_NOTIMPL; }
     }
 
     IFACEMETHODIMP SetStringValue(DWORD, LPCWSTR) override { return E_NOTIMPL; }
@@ -1331,63 +1635,101 @@ public:
         ZeroMemory(pcpcs, sizeof(*pcpcs));
         *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
         if (pcpsiOptionalStatusIcon) *pcpsiOptionalStatusIcon = CPSI_NONE;
-
-        const SupervisorReply reply = QuerySupervisor();
-        LogLine("GetSerialization state=%s shownAge=%lld shownField=%d",
-            reply.state.c_str(), reply.shownAgeMs, (int)reply.hasShownField);
-
-        std::wstring domain, user;
-        if (!SplitAccount(_userSid.c_str(), domain, user))
+        try
         {
-            LogLine("account lookup failed for sid=%ls", _userSid.c_str());
-            if (ppszOptionalStatusText) DuplicateString(L"无法确定账户，请使用密码登录", ppszOptionalStatusText);
+            // 提交前做一次有界刷新（≤120ms）拿最新状态；之后 WaitForOverlayShown 只读内存快照。
+            const SupervisorSnapshot reply = RefreshSupervisorSnapshot();
+            const ULONGLONG now = GetTickCount64();
+            LogLine("GetSerialization state=%s age=%lld(has=%d) shownAge=%lld(has=%d) fresh=%d",
+                reply.state, reply.ageMs, (int)reply.hasAgeField,
+                reply.shownAgeMs, (int)reply.hasShownField,
+                (int)IsFreshPresent(reply, now));
+
+            std::wstring domain, user;
+            if (!SplitAccount(_userSid.c_str(), domain, user))
+            {
+                LogLine("account lookup failed for sid=%ls", _userSid.c_str());
+                if (ppszOptionalStatusText) DuplicateString(L"无法确定账户，请使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+
+            // 过期 present 视作 offline：App 崩了 / 心跳停了之后绝不再自动提交密码。
+            if (!IsFreshPresent(reply, GetTickCount64()))
+            {
+                if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+
+            // 主人在场还不够：等 overlay 真的把「检测到主人」画到屏幕上（超时兜底）。
+            // 这一步是「UI 没更新就解锁」的修复点；失败（人走了）就什么都不提交。
+            if (!WaitForOverlayShown(reply))
+            {
+                if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+
+            std::wstring password;
+            if (!DecryptPassword(password))
+            {
+                if (ppszOptionalStatusText) DuplicateString(L"无法读取保存的凭据，请使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+
+            // 本地账户用 "." 表示本机；LookupAccountSid 返回的计算机名在 KERB_INTERACTIVE_LOGON 里可能被当作域
+            const std::wstring logonDomain = L".";
+            const HRESULT hr = BuildCredPackSerialization(domain, user, password, pcpcs);
+            SecureZeroMemory(password.data(), password.size() * sizeof(WCHAR));
+
+            if (SUCCEEDED(hr))
+            {
+                *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
+                LogLine("serialization built for %ls\\%ls (%u bytes)", domain.c_str(), user.c_str(), pcpcs->cbSerialization);
+            }
             return S_OK;
         }
-
-        if (reply.state != "present")
+        catch (...)
         {
-            if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
+            // 任何异常都不提交凭据：回调 S_OK + NO_CREDENTIAL_NOT_FINISHED，
+            // 让 LogonUI 继续显示密码/PIN 磁贴（也不设 pbAutoLogon）。
+            LogLine("GetSerialization 未处理异常 -> 不提交凭据");
+            if (pcpcs->rgbSerialization)
+            {
+                CoTaskMemFree(pcpcs->rgbSerialization);
+                ZeroMemory(pcpcs, sizeof(*pcpcs));
+            }
+            *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
+            if (pcpsiOptionalStatusIcon) *pcpsiOptionalStatusIcon = CPSI_NONE;
             return S_OK;
         }
-
-        // 主人在场还不够：等 overlay 真的把「检测到主人」画到屏幕上（超时兜底）。
-        // 这一步是「UI 没更新就解锁」的修复点；失败（人走了）就什么都不提交。
-        if (!WaitForOverlayShown())
-        {
-            if (ppszOptionalStatusText) DuplicateString(L"未检测到主人，请正对摄像头或使用密码登录", ppszOptionalStatusText);
-            return S_OK;
-        }
-
-        std::wstring password;
-        if (!DecryptPassword(password))
-        {
-            if (ppszOptionalStatusText) DuplicateString(L"无法读取保存的凭据，请使用密码登录", ppszOptionalStatusText);
-            return S_OK;
-        }
-
-        // 本地账户用 "." 表示本机；LookupAccountSid 返回的计算机名在 KERB_INTERACTIVE_LOGON 里可能被当作域
-        const std::wstring logonDomain = L".";
-        const HRESULT hr = BuildCredPackSerialization(domain, user, password, pcpcs);
-        SecureZeroMemory(password.data(), password.size() * sizeof(WCHAR));
-
-        if (SUCCEEDED(hr))
-        {
-            *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
-            LogLine("serialization built for %ls\\%ls (%u bytes)", domain.c_str(), user.c_str(), pcpcs->cbSerialization);
-        }
-        return S_OK;
     }
 
     IFACEMETHODIMP ReportResult(NTSTATUS ntsStatus, NTSTATUS ntsSubstatus,
         PWSTR*, CREDENTIAL_PROVIDER_STATUS_ICON*) override
     {
-        LogLine("ReportResult status=0x%08X substatus=0x%08X", (unsigned)ntsStatus, (unsigned)ntsSubstatus);
+        try
+        {
+            LogLine("ReportResult status=0x%08X substatus=0x%08X", (unsigned)ntsStatus, (unsigned)ntsSubstatus);
+        }
+        catch (...)
+        {
+        }
         return S_OK;
     }
 
     IFACEMETHODIMP GetUserSid(PWSTR* ppszSid) override
     {
-        return DuplicateString(_userSid.c_str(), ppszSid);
+        if (!ppszSid) return E_INVALIDARG;
+        *ppszSid = nullptr;
+        try
+        {
+            return DuplicateString(_userSid.c_str(), ppszSid);
+        }
+        catch (...)
+        {
+            LogLine("CCredential::GetUserSid 异常");
+            *ppszSid = nullptr;
+            return E_FAIL;
+        }
     }
 
 private:
@@ -1402,30 +1744,99 @@ private:
     int _tileBufferMode = -1;            // 构建时的 TileMode（模式变化要重建）
 };
 
+// ---------------------------------------------------------------- watcher
+// watcher 线程的存活上下文：不捕获 CProvider*。
+// UnAdvise 等待线程退出有上限；超时就 detach，此时线程只能碰这个 shared_ptr 里的
+// 事件 + 自己 AddRef 的 events 接口，绝不能碰可能已经销毁的 provider。
+struct WatchCtx
+{
+    HANDLE stopEvent = nullptr;
+    ICredentialProviderEvents* events = nullptr;
+    UINT_PTR context = 0;
+
+    ~WatchCtx()
+    {
+        if (events) events->Release();
+        if (stopEvent) CloseHandle(stopEvent);
+    }
+};
+
+static const DWORD kWatchPollMs = 500;
+static const DWORD kWatchJoinTimeoutMs = 500;
+
+static void WatchLoop(std::shared_ptr<WatchCtx> ctx)
+{
+    try
+    {
+        std::string last = EffectiveSupervisorState(RefreshSupervisorSnapshot(), GetTickCount64());
+
+        // 锁屏瞬间若状态已经是 present，直接通知一次，别等状态变化
+        if (last == "present" && ctx->events)
+        {
+            LogLine("initial state present, notify CredentialsChanged");
+            ctx->events->CredentialsChanged(ctx->context);
+        }
+
+        for (;;)
+        {
+            const DWORD w = WaitForSingleObject(ctx->stopEvent, kWatchPollMs);
+            if (w == WAIT_OBJECT_0) break;      // StopWatch 用事件唤醒，不再等满 500ms
+            if (w != WAIT_TIMEOUT) break;
+
+            const std::string now = EffectiveSupervisorState(RefreshSupervisorSnapshot(), GetTickCount64());
+            if (now != last)
+            {
+                LogLine("supervisor state %s -> %s", last.c_str(), now.c_str());
+                last = now;
+                if (WaitForSingleObject(ctx->stopEvent, 0) == WAIT_OBJECT_0) break;
+                if (now == "present" && ctx->events)
+                {
+                    LogLine("notify CredentialsChanged");
+                    ctx->events->CredentialsChanged(ctx->context);
+                }
+            }
+        }
+    }
+    catch (...)
+    {
+        LogLine("watcher 线程异常，已退出");
+    }
+    LogLine("watcher thread exit");
+}
+
 // ------------------------------------------------------------------- Provider
 class CProvider : public ICredentialProvider, public ICredentialProviderSetUserArray
 {
 public:
-    CProvider() : _cRef(1), _pcpe(nullptr), _upAdviseContext(0), _watchStop(false) {}
+    CProvider() : _cRef(1), _pcpe(nullptr), _upAdviseContext(0) {}
     ~CProvider() { StopWatch(); }
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv) return E_INVALIDARG;
         *ppv = nullptr;
-        if (riid == IID_IUnknown || riid == IID_ICredentialProvider)
+        try
         {
-            *ppv = static_cast<ICredentialProvider*>(this);
-            AddRef();
-            return S_OK;
+            if (riid == IID_IUnknown || riid == IID_ICredentialProvider)
+            {
+                *ppv = static_cast<ICredentialProvider*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (riid == IID_ICredentialProviderSetUserArray)
+            {
+                *ppv = static_cast<ICredentialProviderSetUserArray*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
         }
-        if (riid == IID_ICredentialProviderSetUserArray)
+        catch (...)
         {
-            *ppv = static_cast<ICredentialProviderSetUserArray*>(this);
-            AddRef();
-            return S_OK;
+            LogLine("CProvider::QueryInterface 异常");
+            *ppv = nullptr;
+            return E_NOINTERFACE;
         }
-        return E_NOINTERFACE;
     }
 
     IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&_cRef); }
@@ -1439,143 +1850,266 @@ public:
 
     IFACEMETHODIMP SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWORD) override
     {
-        LogLine("SetUsageScenario=%d", (int)cpus);
-        _cpus = cpus;
-        InstallLsaHook();
-        return (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) ? S_OK : E_NOTIMPL;
+        try
+        {
+            LogLine("SetUsageScenario=%d", (int)cpus);
+            _cpus = cpus;
+            // LSA IAT hook 默认关闭：只有诊断环境变量 ABSENTIA_CP_LSA_HOOK=1 才安装。
+            // 这是为了不让我们自己的诊断代码成为所有登录方式的单点（fail-open）。
+            if (LsaHookDiagnosticEnabled()) InstallLsaHook();
+            return (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) ? S_OK : E_NOTIMPL;
+        }
+        catch (...)
+        {
+            LogLine("SetUsageScenario 异常");
+            return E_NOTIMPL;
+        }
     }
 
-    IFACEMETHODIMP SetSerialization(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetSerialization(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*) override
+    {
+        try { return E_NOTIMPL; }
+        catch (...) { LogLine("CProvider::SetSerialization 异常"); return E_NOTIMPL; }
+    }
 
     IFACEMETHODIMP Advise(ICredentialProviderEvents* pcpe, UINT_PTR upAdviseContext) override
     {
-        _pcpe = pcpe;
-        if (_pcpe) _pcpe->AddRef();
-        _upAdviseContext = upAdviseContext;
-        StartWatch();
-        return S_OK;
+        try
+        {
+            StopWatch();   // 先停掉可能还在用旧 _pcpe 的 watcher
+            if (_pcpe) { _pcpe->Release(); _pcpe = nullptr; }
+            if (pcpe) pcpe->AddRef();
+            _pcpe = pcpe;
+            _upAdviseContext = upAdviseContext;
+            StartWatch();
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("CProvider::Advise 异常");
+            return S_OK;
+        }
     }
 
     IFACEMETHODIMP UnAdvise() override
     {
-        StopWatch();
-        if (_pcpe) { _pcpe->Release(); _pcpe = nullptr; }
-        return S_OK;
+        try
+        {
+            StopWatch();   // 有上限（事件唤醒 + 500ms 上限），不会卡死 LogonUI 的 UI 线程
+            if (_pcpe) { _pcpe->Release(); _pcpe = nullptr; }
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("CProvider::UnAdvise 异常");
+            return S_OK;
+        }
     }
 
     IFACEMETHODIMP GetFieldDescriptorCount(DWORD* pdwCount) override
     {
         if (!pdwCount) return E_INVALIDARG;
-        *pdwCount = FI_COUNT;
-        return S_OK;
+        *pdwCount = 0;
+        try
+        {
+            *pdwCount = FI_COUNT;
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("GetFieldDescriptorCount 异常 -> 0 个字段");
+            *pdwCount = 0;
+            return E_FAIL;
+        }
     }
 
     IFACEMETHODIMP GetFieldDescriptorAt(DWORD dwIndex, CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR** ppcpfd) override
     {
         if (!ppcpfd || dwIndex >= FI_COUNT) return E_INVALIDARG;
-        *ppcpfd = (CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR*)CoTaskMemAlloc(sizeof(CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR));
-        if (!*ppcpfd) return E_OUTOFMEMORY;
-        **ppcpfd = g_fieldDescriptors[dwIndex];
-        if (g_fieldDescriptors[dwIndex].pszLabel)
-            DuplicateString(g_fieldDescriptors[dwIndex].pszLabel, &(*ppcpfd)->pszLabel);
-        return S_OK;
+        *ppcpfd = nullptr;
+        CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR* p = nullptr;
+        try
+        {
+            p = (CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR*)CoTaskMemAlloc(sizeof(CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR));
+            if (!p) return E_OUTOFMEMORY;
+            ZeroMemory(p, sizeof(*p));
+            *p = g_fieldDescriptors[dwIndex];
+            p->pszLabel = nullptr;
+            if (g_fieldDescriptors[dwIndex].pszLabel)
+            {
+                const HRESULT hr = DuplicateString(g_fieldDescriptors[dwIndex].pszLabel, &p->pszLabel);
+                if (FAILED(hr))
+                {
+                    CoTaskMemFree(p);
+                    return hr;
+                }
+            }
+            *ppcpfd = p;
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("GetFieldDescriptorAt 异常");
+            if (p)
+            {
+                if (p->pszLabel) CoTaskMemFree(p->pszLabel);
+                CoTaskMemFree(p);
+            }
+            *ppcpfd = nullptr;
+            return E_FAIL;
+        }
     }
 
     IFACEMETHODIMP GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* pbAutoLogonWithDefault) override
     {
         if (!pdwCount || !pdwDefault || !pbAutoLogonWithDefault) return E_INVALIDARG;
-        LogLine("GetCredentialCount called");
-        *pdwCount = 1;
+        // 先写安全默认值：异常时 0 条凭据（不显示我们的磁贴，密码/PIN 磁贴仍在）。
+        *pdwCount = 0;
         *pdwDefault = 0;
+        *pbAutoLogonWithDefault = FALSE;
+        try
+        {
+            LogLine("GetCredentialCount called");
+            *pdwCount = 1;
 
-        // 只在「已封装密码 + 主人在场」时把自己设为默认并自动提交。
-        // 其他情况（没配密码 / 人不在）必须把默认磁贴让给系统密码/PIN，
-        // 否则锁屏界面会被我们独占到无法用密码登录。
-        //
-        // 这里**只看 present**，不在这里等 overlay 的渲染确认：渲染确认的等待放在
-        // GetSerialization（真正提交那一刻），否则「谁当默认磁贴」这件事会卡在等确认上，
-        // 而等不到确认时磁贴就不自动提交了 —— 那是比早解锁更糟的故障。
-        const bool autoLogon = HasSealedPassword() && QuerySupervisorState() == "present";
-        *pbAutoLogonWithDefault = autoLogon ? TRUE : FALSE;
-        LogLine("GetCredentialCount autoLogonWithDefault=%d", (int)autoLogon);
-        return S_OK;
+            // 只在「已封装密码 + 主人在场（fresh present，读内存快照 0 IO）」时把自己
+            // 设为默认并自动提交。其他情况（没配密码 / 人不在 / 状态过期）必须把默认
+            // 磁贴让给系统密码/PIN，否则锁屏界面会被我们独占到无法用密码登录。
+            //
+            // 这里**不等 overlay 的渲染确认**：渲染确认的等待放在 GetSerialization
+            // （真正提交那一刻），否则「谁当默认磁贴」会卡在等确认上。
+            const bool autoLogon = HasSealedPassword() && SnapshotPresentFresh();
+            *pbAutoLogonWithDefault = autoLogon ? TRUE : FALSE;
+            LogLine("GetCredentialCount autoLogonWithDefault=%d", (int)autoLogon);
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("GetCredentialCount 异常 -> 0 条凭据（不显示 Absentia 磁贴）");
+            *pdwCount = 0;
+            *pdwDefault = 0;
+            *pbAutoLogonWithDefault = FALSE;
+            return S_OK;
+        }
     }
 
     IFACEMETHODIMP GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential** ppcpc) override
     {
         if (!ppcpc || dwIndex != 0) return E_INVALIDARG;
-        auto* cred = new (std::nothrow) CCredential();
-        if (!cred) return E_OUTOFMEMORY;
-        cred->SetUserSid(_userSid.c_str());
-        cred->SetUnlock(_cpus == CPUS_UNLOCK_WORKSTATION);
-        *ppcpc = static_cast<ICredentialProviderCredential*>(cred);
-        return S_OK;
+        *ppcpc = nullptr;
+        CCredential* cred = nullptr;
+        try
+        {
+            cred = new (std::nothrow) CCredential();
+            if (!cred) return E_OUTOFMEMORY;
+            cred->SetUserSid(_userSid.c_str());
+            cred->SetUnlock(_cpus == CPUS_UNLOCK_WORKSTATION);
+            *ppcpc = static_cast<ICredentialProviderCredential*>(cred);
+            return S_OK;
+        }
+        catch (...)
+        {
+            LogLine("GetCredentialAt 异常");
+            if (cred) cred->Release();
+            *ppcpc = nullptr;
+            return E_FAIL;
+        }
     }
 
     // ICredentialProviderSetUserArray
     IFACEMETHODIMP SetUserArray(ICredentialProviderUserArray* users) override
     {
-        _userSid.clear();
-        if (users)
+        try
         {
-            DWORD count = 0;
-            if (SUCCEEDED(users->GetCount(&count)) && count > 0)
+            _userSid.clear();
+            if (users)
             {
-                ICredentialProviderUser* user = nullptr;
-                if (SUCCEEDED(users->GetAt(0, &user)) && user)
+                DWORD count = 0;
+                if (SUCCEEDED(users->GetCount(&count)) && count > 0)
                 {
-                    PWSTR sid = nullptr;
-                    if (SUCCEEDED(user->GetSid(&sid)) && sid)
+                    ICredentialProviderUser* user = nullptr;
+                    if (SUCCEEDED(users->GetAt(0, &user)) && user)
                     {
-                        _userSid = sid;
-                        CoTaskMemFree(sid);
+                        PWSTR sid = nullptr;
+                        if (SUCCEEDED(user->GetSid(&sid)) && sid)
+                        {
+                            _userSid = sid;
+                            CoTaskMemFree(sid);
+                        }
+                        user->Release();
                     }
-                    user->Release();
                 }
             }
+            g_currentUserSid = _userSid;
+            LogLine("SetUserArray sid=%ls", _userSid.c_str());
+            return S_OK;
         }
-        g_currentUserSid = _userSid;
-        LogLine("SetUserArray sid=%ls", _userSid.c_str());
-        return S_OK;
+        catch (...)
+        {
+            LogLine("SetUserArray 异常");
+            return S_OK;
+        }
     }
 
 private:
     void StartWatch()
     {
-        _watchStop = false;
-        _watch = std::thread([this]()
+        try
         {
-            std::string last = QuerySupervisorState();
+            StopWatch();   // 重复 Advise 时先停旧线程：对 joinable 的 std::thread 赋值会 std::terminate
 
-            // 锁屏瞬间若状态已经是 present，直接通知一次，别等状态变化
-            if (last == "present" && _pcpe)
+            auto ctx = std::make_shared<WatchCtx>();
+            ctx->stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!ctx->stopEvent)
             {
-                LogLine("initial state present, notify CredentialsChanged");
-                _pcpe->CredentialsChanged(_upAdviseContext);
+                LogLine("StartWatch: CreateEventW 失败，不启动 watcher");
+                return;
             }
+            ctx->events = _pcpe;
+            if (ctx->events) ctx->events->AddRef();
+            ctx->context = _upAdviseContext;
 
-            while (!_watchStop)
-            {
-                Sleep(500);
-                const std::string now = QuerySupervisorState();
-                if (now != last)
-                {
-                    LogLine("supervisor state %s -> %s", last.c_str(), now.c_str());
-                    last = now;
-                    if (now == "present" && _pcpe)
-                    {
-                        LogLine("notify CredentialsChanged");
-                        _pcpe->CredentialsChanged(_upAdviseContext);
-                    }
-                }
-            }
-        });
+            _watchCtx = ctx;   // 先保住引用，再起线程
+            _watch = std::thread([ctx]() { WatchLoop(ctx); });
+        }
+        catch (...)
+        {
+            LogLine("StartWatch 异常 -> 不启动 watcher");
+        }
     }
 
     void StopWatch()
     {
-        _watchStop = true;
-        if (_watch.joinable()) _watch.join();
+        try
+        {
+            std::shared_ptr<WatchCtx> ctx = _watchCtx;
+            if (ctx && ctx->stopEvent) SetEvent(ctx->stopEvent);
+
+            if (_watch.joinable())
+            {
+                // join 必须有上限：UnAdvise 跑在 LogonUI 的 UI 线程上，不能被 watcher 拖死。
+                // 事件已置位，watcher 的 WaitForSingleObject(500) 会立刻醒；正常情况下几毫秒退出。
+                // 等不到就 detach：线程只持有 WatchCtx 的 shared_ptr（含 events 的 AddRef），
+                // 不会再碰 this —— 所以即使 provider 已经析构也安全。
+                const HANDLE h = (HANDLE)_watch.native_handle();
+                const DWORD w = WaitForSingleObject(h, kWatchJoinTimeoutMs);
+                if (w == WAIT_OBJECT_0)
+                {
+                    _watch.join();
+                }
+                else
+                {
+                    LogLine("StopWatch: watcher 线程 %lums 内未退出(wait=%lu)，detach 不再等",
+                        (unsigned long)kWatchJoinTimeoutMs, (unsigned long)w);
+                    _watch.detach();
+                }
+            }
+            _watchCtx.reset();
+        }
+        catch (...)
+        {
+            LogLine("StopWatch 异常（已忽略）");
+        }
     }
 
     LONG _cRef;
@@ -1584,7 +2118,7 @@ private:
     std::wstring _userSid;
     CREDENTIAL_PROVIDER_USAGE_SCENARIO _cpus = CPUS_INVALID;
     std::thread _watch;
-    std::atomic<bool> _watchStop;
+    std::shared_ptr<WatchCtx> _watchCtx;
 };
 
 // --------------------------------------------------------------- class factory
@@ -1597,13 +2131,22 @@ public:
     {
         if (!ppv) return E_INVALIDARG;
         *ppv = nullptr;
-        if (riid == IID_IUnknown || riid == IID_IClassFactory)
+        try
         {
-            *ppv = static_cast<IClassFactory*>(this);
-            AddRef();
-            return S_OK;
+            if (riid == IID_IUnknown || riid == IID_IClassFactory)
+            {
+                *ppv = static_cast<IClassFactory*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
         }
-        return E_NOINTERFACE;
+        catch (...)
+        {
+            LogLine("CClassFactory::QueryInterface 异常");
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
     }
 
     IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&_cRef); }
@@ -1617,15 +2160,34 @@ public:
 
     IFACEMETHODIMP CreateInstance(IUnknown* punkOuter, REFIID riid, void** ppv) override
     {
-        if (punkOuter) return CLASS_E_NOAGGREGATION;
-        auto* provider = new (std::nothrow) CProvider();
-        if (!provider) return E_OUTOFMEMORY;
-        const HRESULT hr = provider->QueryInterface(riid, ppv);
-        provider->Release();
-        return hr;
+        if (!ppv) return E_INVALIDARG;
+        *ppv = nullptr;
+        CProvider* provider = nullptr;
+        try
+        {
+            if (punkOuter) return CLASS_E_NOAGGREGATION;
+            provider = new (std::nothrow) CProvider();
+            if (!provider) return E_OUTOFMEMORY;
+            const HRESULT hr = provider->QueryInterface(riid, ppv);
+            CProvider* releaseMe = provider;
+            provider = nullptr;          // 先清指针再 Release，避免 catch 里二次 Release
+            releaseMe->Release();
+            return hr;
+        }
+        catch (...)
+        {
+            LogLine("CreateInstance 异常");
+            if (provider) provider->Release();
+            *ppv = nullptr;
+            return E_FAIL;
+        }
     }
 
-    IFACEMETHODIMP LockServer(BOOL) override { return S_OK; }
+    IFACEMETHODIMP LockServer(BOOL) override
+    {
+        try { return S_OK; }
+        catch (...) { LogLine("CreateInstance::LockServer 异常"); return S_OK; }
+    }
 
 private:
     LONG _cRef;
@@ -1635,16 +2197,29 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv)
 {
     if (!ppv) return E_INVALIDARG;
     *ppv = nullptr;
-    LogLine("DllGetClassObject called");
+    CClassFactory* factory = nullptr;
+    try
+    {
+        LogLine("DllGetClassObject called");
 
-    if (!IsEqualCLSID(rclsid, CLSID_AbsentiaProvider))
-        return CLASS_E_CLASSNOTAVAILABLE;
+        if (!IsEqualCLSID(rclsid, CLSID_AbsentiaProvider))
+            return CLASS_E_CLASSNOTAVAILABLE;
 
-    auto* factory = new (std::nothrow) CClassFactory();
-    if (!factory) return E_OUTOFMEMORY;
-    const HRESULT hr = factory->QueryInterface(riid, ppv);
-    factory->Release();
-    return hr;
+        factory = new (std::nothrow) CClassFactory();
+        if (!factory) return E_OUTOFMEMORY;
+        const HRESULT hr = factory->QueryInterface(riid, ppv);
+        CClassFactory* releaseMe = factory;
+        factory = nullptr;
+        releaseMe->Release();
+        return hr;
+    }
+    catch (...)
+    {
+        LogLine("DllGetClassObject 异常");
+        if (factory) factory->Release();
+        *ppv = nullptr;
+        return E_FAIL;
+    }
 }
 
 STDAPI DllCanUnloadNow() { return S_OK; }
