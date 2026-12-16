@@ -62,7 +62,7 @@ Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; Val
 Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 ; 开机自启（autostart 任务没有 unchecked，默认勾选）。原脚本只声明了任务没用它，HKCU Run 从未落地。
 ; 卸载时只删这一个值（uninsdeletevalue），不动 Run 下的其它条目。
-Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "Absentia"; ValueData: """{app}\\Absentia.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "Absentia"; ValueData: """{app}\Absentia.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 ; 以 Windows 服务方式注册并启动状态中枢（sc.exe 走 SCM，比 schtasks 可靠）
