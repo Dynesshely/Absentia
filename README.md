@@ -79,10 +79,10 @@ AbsentiaCredentialProvider.dll（LogonUI 内）
 
 ## 📦 安装
 
-从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.6.3`）：
+从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.7.0`）：
 
 ```text
-Absentia-0.6.3-Setup.exe
+Absentia-0.7.0-Setup.exe
 ```
 
 安装器会：
