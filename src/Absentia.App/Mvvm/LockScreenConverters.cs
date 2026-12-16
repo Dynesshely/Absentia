@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
+using Absentia.App.Localization;
 using Absentia.App.ViewModels;
 using Absentia.Core;
 
@@ -14,8 +15,6 @@ namespace Absentia.App.Mvvm;
 /// </summary>
 public sealed class LockScreenTextConverter : IMultiValueConverter
 {
-    private static readonly CultureInfo Zh = CultureInfo.GetCultureInfo("zh-CN");
-
     public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
     {
         if (values.Length == 0 || values[0] is not LockScreenComponent component)
@@ -28,7 +27,7 @@ public sealed class LockScreenTextConverter : IMultiValueConverter
         {
             ComponentKind.Brand => vm.Brand,
             ComponentKind.Clock => Format(vm.Now, component.Format ?? "HH:mm", CultureInfo.InvariantCulture),
-            ComponentKind.Date => Format(vm.Now, component.Format ?? "yyyy年M月d日 dddd", Zh),
+            ComponentKind.Date => Format(vm.Now, component.Format ?? Loc.Get("format.date.long"), CultureInfo.CurrentUICulture),
             ComponentKind.Status => vm.Title,
             ComponentKind.Subtitle => vm.Subtitle,
             ComponentKind.Hint => vm.EscapeHint,

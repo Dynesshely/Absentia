@@ -3,6 +3,8 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -11,7 +13,7 @@ namespace Absentia.Core;
 public sealed record HidProfileInfo(string Id, string Name, string Vendor, string Type)
 {
     /// <summary>下拉框显示名：名称 · 厂商（id）。</summary>
-    public string DisplayName => string.IsNullOrEmpty(Name) ? Id : $"{Name} · {Vendor}（{Id}）";
+    public string DisplayName => string.IsNullOrEmpty(Name) ? Id : CoreLoc.Format("hid.displayNameFormat", "{0} · {1}（{2}）", Name, Vendor, Id);
 }
 
 /// <summary>
@@ -165,7 +167,7 @@ public static class HidProfileCatalog
 
         if (string.IsNullOrWhiteSpace(profileId))
         {
-            error = "profile id 为空";
+            error = CoreLoc.Get("hid.error.emptyProfileId", "profile id 为空");
             return false;
         }
 
@@ -182,7 +184,7 @@ public static class HidProfileCatalog
 
         if (payload is null)
         {
-            error = $"HIDMaestro 目录里没有 id 为 {profileId} 的 profile";
+            error = CoreLoc.Format("hid.error.notFoundFormat", "HIDMaestro 目录里没有 id 为 {0} 的 profile", profileId);
             return false;
         }
 

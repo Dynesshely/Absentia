@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.Core;
 
@@ -85,7 +86,7 @@ public sealed class VideoFrameService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            extraction = new VideoFrameResult(false, null, VideoFrameOrigin.Failed, 0, 0, "抓帧失败：" + ex.Message);
+            extraction = new VideoFrameResult(false, null, VideoFrameOrigin.Failed, 0, 0, Loc.Get("videoFrame.errorPrefix") + ex.Message);
         }
 
         if (extraction.Success && extraction.FramePath is { } framePath)
@@ -103,12 +104,12 @@ public sealed class VideoFrameService
             return new VideoFrameLoadResult(
                 preview,
                 IsFallback: true,
-                "无法提取视频帧，当前用缩略图代替：" + extraction.Message);
+                Loc.Get("videoFrame.fallbackThumbnailPrefix") + extraction.Message);
         }
 
         return new VideoFrameLoadResult(
             null,
             IsFallback: true,
-            "无法提取视频帧，画布上用纯色占位：" + extraction.Message);
+            Loc.Get("videoFrame.fallbackColorPrefix") + extraction.Message);
     }
 }

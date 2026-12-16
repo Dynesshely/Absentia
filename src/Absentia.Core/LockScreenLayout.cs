@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -302,7 +304,7 @@ public sealed class LockScreenLayout
                 new LockScreenComponent
                 {
                     Kind = ComponentKind.Date, X = 66, Y = 668, Width = 560, Height = 28,
-                    FontSize = 13, FontFamily = uiFont, Color = muted, Format = "yyyy年M月d日 dddd",
+                    FontSize = 13, FontFamily = uiFont, Color = muted, Format = CoreLoc.Get("format.date.long", "yyyy年M月d日 dddd"),
                 },
                 new LockScreenComponent
                 {

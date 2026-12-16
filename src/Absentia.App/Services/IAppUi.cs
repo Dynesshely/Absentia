@@ -34,6 +34,9 @@ public sealed class AppUiService : IAppUi
     private readonly ISettingsApplier _applier;
     private readonly OverlayManager _overlay = new();
     private readonly ToastHost _toast = new();
+    // 设置窗口只允许一个实例：再次打开时不新建，只把已开着的那个恢复并置前。
+    // （应用级单实例由 App.xaml.cs 的 Local\Absentia.SingleInstance 互斥量负责，这里只管窗口。）
+    private SettingsWindow? _settingsWindow;
 
     public AppUiService(
         Settings settings,
@@ -56,8 +59,21 @@ public sealed class AppUiService : IAppUi
 
     public void ShowSettings()
     {
+        if (_settingsWindow is { } existing)
+        {
+            if (!existing.IsVisible) existing.Show();
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
         var viewModel = new SettingsViewModel(_settings, _settingsStore, _applier, () => ShowSetupWizard());
         var window = new SettingsWindow(viewModel);
+        _settingsWindow = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_settingsWindow, window)) _settingsWindow = null;
+        };
         Show(window);
     }
 

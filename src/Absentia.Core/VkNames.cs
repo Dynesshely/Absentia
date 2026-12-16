@@ -1,3 +1,5 @@
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>escape 序列配置里使用的按键名 → 虚拟键码。</summary>
@@ -91,7 +93,7 @@ public static class VkNames
         {
             if (!TryParse(name, out var input))
             {
-                error = $"未知按键名：{name}";
+                error = CoreLoc.Format("vk.unknownKeyFormat", "未知按键名：{0}", name);
                 return list;
             }
 
@@ -99,7 +101,7 @@ public static class VkNames
         }
 
         if (list.Count == 0)
-            error = "序列不能为空";
+            error = CoreLoc.Get("vk.emptySequence", "序列不能为空");
         return list;
     }
 }

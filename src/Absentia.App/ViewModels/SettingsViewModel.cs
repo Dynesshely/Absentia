@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.App.Services;
 using Absentia.Core;
@@ -15,6 +16,9 @@ namespace Absentia.App.ViewModels;
 
 /// <summary>设置页里的锁屏形态下拉项。</summary>
 public sealed record LockModeOption(LockScreenMode Value, string Label, string Description);
+
+/// <summary>设置页「界面语言」下拉项。Code 为空表示跟随系统 UI 语言。</summary>
+public sealed record UiLanguageOption(string Code, string Label);
 
 /// <summary>设置窗口左侧导航的六个分组。默认停在「概览」（状态先于设置）。</summary>
 public enum SettingsSection
@@ -64,6 +68,8 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _runAtLogin;
     private string _logLevel = "info";
     private string _logKeepDaysText = string.Empty;
+    private string _uiLanguage = string.Empty;
+    private string _uiLanguageAtLoad = string.Empty;
     private string _statusText = string.Empty;
     private bool _statusIsError;
     private HidProfileInfo? _selectedHidProfile;
@@ -79,7 +85,7 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly Dispatcher _uiDispatcher;
     private CameraPreviewService? _previewCamera;
     private ImageSource? _previewImage;
-    private string _previewStatusText = "正在等待共享画面…";
+    private string _previewStatusText = Loc.Get("settings.preview.waiting");
 
     /// <summary>左侧导航当前分组（默认「概览」）。</summary>
     public SettingsSection SelectedSection
@@ -113,23 +119,23 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>页头标题（跟着左侧导航走）。</summary>
     public string SectionTitle => _selectedSection switch
     {
-        SettingsSection.Detection => "在场判定",
-        SettingsSection.Lock => "锁屏与遮罩",
-        SettingsSection.Layout => "锁屏布局",
-        SettingsSection.General => "通用",
-        SettingsSection.About => "关于",
-        _ => "概览",
+        SettingsSection.Detection => Loc.Get("settings.nav.detection"),
+        SettingsSection.Lock => Loc.Get("settings.nav.lock"),
+        SettingsSection.Layout => Loc.Get("common.lockScreenLayout"),
+        SettingsSection.General => Loc.Get("settings.nav.general"),
+        SettingsSection.About => Loc.Get("settings.nav.about"),
+        _ => Loc.Get("settings.nav.overview"),
     };
 
     /// <summary>页头标题下面那句人话。</summary>
     public string SectionSubtitle => _selectedSection switch
     {
-        SettingsSection.Detection => "决定「什么时候算离开」，以及「谁被认作主人」。",
-        SettingsSection.Lock => "缺席时锁到什么程度，以及给自己留的那道门。",
-        SettingsSection.Layout => "遮罩上放什么、放在哪，按 3413 × 1440 设计稿坐标排布。",
-        SettingsSection.General => "暂停、安全模式、启动项与日志。",
-        SettingsSection.About => "版本、数据目录与许可。",
-        _ => "现在在不在保护，以及离开时会锁到什么程度。",
+        SettingsSection.Detection => Loc.Get("settings.section.detection.subtitle"),
+        SettingsSection.Lock => Loc.Get("settings.section.lock.subtitle"),
+        SettingsSection.Layout => Loc.Get("settings.section.layout.subtitle"),
+        SettingsSection.General => Loc.Get("settings.section.general.subtitle"),
+        SettingsSection.About => Loc.Get("settings.section.about.subtitle"),
+        _ => Loc.Get("settings.section.overview.subtitle"),
     };
 
     /// <summary>
@@ -152,35 +158,35 @@ public sealed class SettingsViewModel : ObservableObject
 
     public string LiveStateTitle => _liveState switch
     {
-        PresenceState.Present => "保护中",
-        PresenceState.Suspect => "疑似离开",
-        PresenceState.Absent => "已离开 · 遮罩生效",
-        PresenceState.SafeLocked => "已交给系统锁屏",
-        PresenceState.Paused => "已暂停",
-        PresenceState.Degraded => "摄像头不可用",
-        _ => "未在运行",
+        PresenceState.Present => Loc.Get("state.present.title"),
+        PresenceState.Suspect => Loc.Get("state.suspect.title"),
+        PresenceState.Absent => Loc.Get("state.absent.title"),
+        PresenceState.SafeLocked => Loc.Get("state.safelocked.title"),
+        PresenceState.Paused => Loc.Get("common.paused"),
+        PresenceState.Degraded => Loc.Get("camera.unavailable"),
+        _ => Loc.Get("state.notrunning.title"),
     };
 
     public string LiveStateDetail => _liveState switch
     {
-        PresenceState.Present => "检测到主人在场，离开判定不累加。",
-        PresenceState.Suspect => "刚刚看不到人脸，还没到离开判定的秒数。",
-        PresenceState.Absent => "连续无人在场已达阈值，遮罩已覆盖桌面。",
-        PresenceState.SafeLocked => "已进入系统锁屏，界面由 Winlogon overlay 接管。",
-        PresenceState.Paused => "暂停期间不会锁屏，到点自动恢复。",
-        PresenceState.Degraded => "抓帧失败，本次已暂停保护（不会自动锁屏）。",
-        _ => "Absentia 主程序不在运行，当前显示的是已保存的设置。",
+        PresenceState.Present => Loc.Get("state.present.detail"),
+        PresenceState.Suspect => Loc.Get("state.suspect.detail"),
+        PresenceState.Absent => Loc.Get("state.absent.detail"),
+        PresenceState.SafeLocked => Loc.Get("state.safelocked.detail"),
+        PresenceState.Paused => Loc.Get("state.paused.detail"),
+        PresenceState.Degraded => Loc.Get("state.degraded.detail"),
+        _ => Loc.Get("state.notrunning.detail"),
     };
 
     /// <summary>摄像头小卡上的状态徽标。</summary>
     public string CameraStateText => _liveState switch
     {
-        PresenceState.Present or PresenceState.Suspect => "识别中",
-        PresenceState.Absent => "无人在场",
-        PresenceState.Degraded => "抓取失败",
-        PresenceState.SafeLocked => "已锁屏",
-        PresenceState.Paused => "已暂停",
-        _ => "未连接",
+        PresenceState.Present or PresenceState.Suspect => Loc.Get("camera.state.recognizing"),
+        PresenceState.Absent => Loc.Get("camera.state.absent"),
+        PresenceState.Degraded => Loc.Get("camera.state.captureFailed"),
+        PresenceState.SafeLocked => Loc.Get("camera.state.locked"),
+        PresenceState.Paused => Loc.Get("common.paused"),
+        _ => Loc.Get("camera.state.disconnected"),
     };
 
     /// <summary>
@@ -269,7 +275,7 @@ public sealed class SettingsViewModel : ObservableObject
         var hostCapture = AppHost.Current?.Capture;
         if (hostCapture is not { IsRunning: true })
         {
-            PreviewStatusText = "主程序未在抓取画面，实时预览暂不可用。";
+            PreviewStatusText = Loc.Get("settings.preview.hostNotCapturing");
             return;
         }
 
@@ -282,9 +288,9 @@ public sealed class SettingsViewModel : ObservableObject
 
             if (!preview.Start())
             {
-                var error = preview.LastError ?? "摄像头不可用";
+                var error = preview.LastError ?? Loc.Get("camera.unavailable");
                 StopPreview();
-                PreviewStatusText = "预览不可用：" + error;
+                PreviewStatusText = Loc.Get("settings.preview.unavailablePrefix") + error;
                 return;
             }
 
@@ -292,11 +298,11 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 // 防御：Start 若没附着上而退回自开摄像头，立刻释放，绝不在设置页里独占设备。
                 StopPreview();
-                PreviewStatusText = "未能附着到主程序抓帧，已停止预览。";
+                PreviewStatusText = Loc.Get("settings.preview.attachFailed");
                 return;
             }
 
-            PreviewStatusText = "正在等待共享画面…";
+            PreviewStatusText = Loc.Get("settings.preview.waiting");
         }
         catch (Exception ex)
         {
@@ -307,7 +313,7 @@ public sealed class SettingsViewModel : ObservableObject
                 try { preview.Dispose(); } catch { }
             }
             StopPreview();
-            PreviewStatusText = "预览不可用：" + ex.Message;
+            PreviewStatusText = Loc.Get("settings.preview.unavailablePrefix") + ex.Message;
         }
     }
 
@@ -347,7 +353,7 @@ public sealed class SettingsViewModel : ObservableObject
         var hadFrame = _previewImage is not null;
         PreviewImage = frame;
         if (!hadFrame)
-            PreviewStatusText = "实时 · 共享主程序抓帧";
+            PreviewStatusText = Loc.Get("settings.preview.live");
     }
 
     // ---------------- 概览卡上的关键数值（读当前编辑值，不读已保存值） ----------------
@@ -355,9 +361,9 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>锁屏形态摘要。</summary>
     public string LockModeSummary => _selectedLockMode switch
     {
-        LockScreenMode.Topmost => "轻量遮罩",
-        LockScreenMode.WinlogonOverlay => "系统锁屏",
-        _ => "先遮罩后锁定",
+        LockScreenMode.Topmost => Loc.Get("lockmode.topmost.short"),
+        LockScreenMode.WinlogonOverlay => Loc.Get("lockmode.winlogon.short"),
+        _ => Loc.Get("lockmode.hybrid.summary"),
     };
 
     /// <summary>锁屏形态下面那行小字。</summary>
@@ -368,47 +374,52 @@ public sealed class SettingsViewModel : ObservableObject
             switch (_selectedLockMode)
             {
                 case LockScreenMode.Topmost:
-                    return "只盖遮罩，不进入系统锁屏";
+                    return Loc.Get("lockmode.topmost.detail");
                 case LockScreenMode.WinlogonOverlay:
-                    return "直接调 LockWorkStation";
+                    return Loc.Get("lockmode.winlogon.detail");
                 default:
                     return TryParseInt(_overlaySwitchText, out var sec) && sec > 0
-                        ? $"{sec} 秒后转系统锁屏"
-                        : "切换秒数待修正";
+                        ? Loc.Format("lockmode.hybrid.detailFormat", sec)
+                        : Loc.Get("lockmode.hybrid.invalid");
             }
         }
     }
 
     public string LeaveTimeoutSummary
-        => TryParseInt(_leaveTimeoutText, out var leaveSec) ? $"{leaveSec} 秒" : "待修正";
+        => TryParseInt(_leaveTimeoutText, out var leaveSec) ? Loc.Format("summary.seconds", leaveSec) : Loc.Get("summary.invalid");
 
-    public string LeaveTimeoutDetail => "连续无人在场多久算离开";
+    /// <summary>滑块上限标签（原 XAML StringFormat 里的「N 秒 上限」）。</summary>
+    public string LeaveTimeoutSliderLabel => Loc.Format("settings.detection.leave.maxLabel", (int)_leaveTimeoutSliderMaximum);
 
-    public string IdentitySummary => _identityEnabled ? "开启" : "关闭";
+    public string OverlaySwitchSliderLabel => Loc.Format("settings.detection.leave.maxLabel", (int)_overlaySwitchSliderMaximum);
+
+    public string LeaveTimeoutDetail => Loc.Get("settings.overview.leave.detail");
+
+    public string IdentitySummary => _identityEnabled ? Loc.Get("common.enabled") : Loc.Get("common.disabled");
 
     public string IdentityDetail
     {
         get
         {
             if (!_identityEnabled)
-                return "任何面孔都算在场";
+                return Loc.Get("settings.overview.identity.anyone");
 
             return double.TryParse(_thresholdText, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
-                ? $"匹配阈值 {_thresholdText}"
-                : "匹配阈值待修正";
+                ? Loc.Format("settings.overview.identity.thresholdFormat", _thresholdText)
+                : Loc.Get("settings.overview.identity.thresholdInvalid");
         }
     }
 
     public string UpgradeLockSummary
-        => TryParseInt(_upgradeMinutesText, out var upgradeMin) && upgradeMin > 0 ? $"{upgradeMin} 分钟" : "关闭";
+        => TryParseInt(_upgradeMinutesText, out var upgradeMin) && upgradeMin > 0 ? Loc.Format("summary.minutes", upgradeMin) : Loc.Get("common.disabled");
 
     public string UpgradeLockDetail
     {
         get
         {
             return TryParseInt(_upgradeMinutesText, out var upgradeMin) && upgradeMin > 0
-                ? "离开超过该时长强制系统锁屏"
-                : "不会自动升级系统锁屏";
+                ? Loc.Get("settings.overview.upgrade.detail")
+                : Loc.Get("settings.overview.upgrade.off");
         }
     }
 
@@ -529,12 +540,12 @@ public CameraDevice? SelectedCameraDevice
         get
         {
             if (!_cameraEnumerationSucceeded)
-                return $"未枚举到视频输入设备（{_cameraEnumerationError ?? "设备类为空"}），请直接填设备序号。";
+                return Loc.Format("settings.camera.enumFailedFormat", _cameraEnumerationError ?? Loc.Get("settings.camera.enumEmpty"));
 
             if (_selectedCameraDevice is null)
-                return $"当前序号 {_cameraIndexText} 不在枚举结果里（可能是网络流或未接设备）。";
+                return Loc.Format("settings.camera.indexNotListedFormat", _cameraIndexText);
 
-            return "索引对应 DirectShow 枚举顺序；OpenCV 的 MSMF 后端顺序可能不同。";
+            return Loc.Get("settings.camera.indexOrderNote");
         }
     }
 
@@ -557,11 +568,11 @@ public CameraDevice? SelectedCameraDevice
         get
         {
             if (!string.IsNullOrWhiteSpace(_cameraUrl))
-                return "网络流";
+                return Loc.Get("settings.camera.networkStream");
 
             return _selectedCameraDevice is { } device
                 ? device.DisplayName
-                : $"设备序号 {_cameraIndexText}";
+                : Loc.Format("settings.camera.deviceIndexFormat", _cameraIndexText);
         }
     }
 
@@ -575,7 +586,7 @@ public CameraDevice? SelectedCameraDevice
 
             return _selectedCameraDevice?.DevicePath is { Length: > 0 } path
                 ? path
-                : "本地设备 · DirectShow 枚举顺序";
+                : Loc.Get("settings.camera.localDeviceDetail");
         }
     }
 
@@ -596,6 +607,7 @@ public CameraDevice? SelectedCameraDevice
             {
                 _leaveTimeoutSliderMaximum = seconds;
                 OnPropertyChanged(nameof(LeaveTimeoutSliderMaximum));
+                OnPropertyChanged(nameof(LeaveTimeoutSliderLabel));
             }
 
             OnPropertyChanged(nameof(LeaveTimeoutValue));
@@ -660,9 +672,9 @@ public CameraDevice? SelectedCameraDevice
     /// <summary>锁屏形态的可选项。</summary>
     public IReadOnlyList<LockModeOption> LockModeOptions { get; } =
     [
-        new(LockScreenMode.Topmost, "轻量遮罩（不锁屏）", "在你自己的桌面上盖一层全屏界面，拦截键盘鼠标；系统不会真的锁屏"),
-        new(LockScreenMode.WinlogonOverlay, "系统锁屏（全屏接管）", "立刻锁定电脑，用 Absentia 的界面替换系统锁屏画面"),
-        new(LockScreenMode.TopmostThenOverlay, "先遮罩，稍后锁定（推荐）", "先显示遮罩让你察觉，若干秒后自动升级为系统锁屏"),
+        new(LockScreenMode.Topmost, Loc.Get("settings.lock.mode.topmost.title"), Loc.Get("settings.lock.mode.topmost.desc")),
+        new(LockScreenMode.WinlogonOverlay, Loc.Get("settings.lock.mode.winlogon.title"), Loc.Get("settings.lock.mode.winlogon.desc")),
+        new(LockScreenMode.TopmostThenOverlay, Loc.Get("settings.lock.mode.hybrid.title"), Loc.Get("settings.lock.mode.hybrid.desc")),
     ];
 
     private LockScreenMode _selectedLockMode = LockScreenMode.TopmostThenOverlay;
@@ -707,6 +719,7 @@ public CameraDevice? SelectedCameraDevice
             {
                 _overlaySwitchSliderMaximum = seconds;
                 OnPropertyChanged(nameof(OverlaySwitchSliderMaximum));
+                OnPropertyChanged(nameof(OverlaySwitchSliderLabel));
             }
 
             OnPropertyChanged(nameof(OverlaySwitchValue));
@@ -837,6 +850,29 @@ public CameraDevice? SelectedCameraDevice
         set => SetProperty(ref _logKeepDaysText, value);
     }
 
+    // ---------------- 界面语言 ----------------
+
+    /// <summary>可选语言：自动（跟随系统）+ 8 种语言（zh-Hans 与 zh-CN 共用简体中文，不重复列出）。</summary>
+    public IReadOnlyList<UiLanguageOption> UiLanguageOptions { get; } =
+    [
+        new(string.Empty, Loc.Get("settings.language.auto")),
+        new("zh-CN", Loc.Get("language.zhCN")),
+        new("zh-TW", Loc.Get("language.zhTW")),
+        new("en-US", Loc.Get("language.enUS")),
+        new("ja-JP", Loc.Get("language.jaJP")),
+        new("ko-KR", Loc.Get("language.koKR")),
+        new("fr-FR", Loc.Get("language.frFR")),
+        new("de-DE", Loc.Get("language.deDE")),
+        new("es-ES", Loc.Get("language.esES")),
+    ];
+
+    /// <summary>空字符串 = 跟随 Windows 系统 UI 语言；其余为 Loc 支持的语言代码。重启后生效。</summary>
+    public string UiLanguage
+    {
+        get => _uiLanguage;
+        set => SetProperty(ref _uiLanguage, value ?? string.Empty);
+    }
+
     // ---------------- 关于 ----------------
 
     public string AppVersion { get; }
@@ -847,7 +883,7 @@ public CameraDevice? SelectedCameraDevice
 
     public string ProjectLinkText => ProjectLinkTarget is { } target
         ? target
-        : "未配置（构建时可写入程序集元数据 RepositoryUrl）";
+        : Loc.Get("settings.about.projectLink.unconfigured");
 
     public string StatusText
     {
@@ -928,12 +964,15 @@ public CameraDevice? SelectedCameraDevice
         RunAtLogin = _settings.Startup.RunAtLogin;
         LogLevel = Levels.Contains(_settings.Logging.Level) ? _settings.Logging.Level : "info";
         LogKeepDaysText = _settings.Logging.KeepDays.ToString(CultureInfo.InvariantCulture);
+        UiLanguage = _uiLanguageAtLoad = Loc.NormalizeUiLanguage(_settings.UiLanguage);
 
         // 滑块范围不再固定：已保存的值比默认范围大时跟着放大，避免 WPF 把超出 Maximum 的值悄悄截断。
         _leaveTimeoutSliderMaximum = Math.Max(120, _settings.Detection.LeaveTimeoutSec);
         _overlaySwitchSliderMaximum = Math.Max(30, _settings.Lock.OverlaySwitchSec);
         OnPropertyChanged(nameof(LeaveTimeoutSliderMaximum));
         OnPropertyChanged(nameof(OverlaySwitchSliderMaximum));
+        OnPropertyChanged(nameof(LeaveTimeoutSliderLabel));
+        OnPropertyChanged(nameof(OverlaySwitchSliderLabel));
 
         StatusText = string.Empty;
         StatusIsError = false;
@@ -977,8 +1016,7 @@ public CameraDevice? SelectedCameraDevice
             if (library is null)
             {
                 HidProfilesNote =
-                    $"未找到 {HidProfileCatalog.LibraryFileName}，无法列出虚拟设备；" +
-                    $"将沿用设置里已保存的 profile id（{_settings.Lock.HidMouseProfile}）。";
+                    Loc.Format("settings.hid.libraryMissingFormat", HidProfileCatalog.LibraryFileName, _settings.Lock.HidMouseProfile);
                 OnPropertyChanged(nameof(HidProfilesAvailable));
                 return;
             }
@@ -990,7 +1028,7 @@ public CameraDevice? SelectedCameraDevice
 
             if (HidMouseProfiles.Count == 0)
             {
-                HidProfilesNote = $"{HidProfileCatalog.LibraryFileName} 里没有鼠标类 profile。";
+                HidProfilesNote = Loc.Format("settings.hid.noProfilesFormat", HidProfileCatalog.LibraryFileName);
                 return;
             }
 
@@ -1000,13 +1038,12 @@ public CameraDevice? SelectedCameraDevice
                 ?? HidMouseProfiles[0];
 
             HidProfilesNote =
-                $"共 {HidMouseProfiles.Count} 个鼠标类 profile（来自 {library}）。" +
-                $"保存后只把这一个导出到 {HidProfilesDirectory}，锁屏点击时从该目录加载。";
+                Loc.Format("settings.hid.profilesNoteFormat", HidMouseProfiles.Count, library, HidProfilesDirectory);
         }
         catch (Exception ex)
         {
             Log.Warn("读取 HIDMaestro profile 目录失败：" + ex.Message);
-            HidProfilesNote = "读取 profile 目录失败：" + ex.Message;
+            HidProfilesNote = Loc.Get("settings.hid.readProfilesFailedPrefix") + ex.Message;
             OnPropertyChanged(nameof(HidProfilesAvailable));
         }
     }
@@ -1020,7 +1057,7 @@ public CameraDevice? SelectedCameraDevice
         }
         catch (Exception ex)
         {
-            Fail("打开虚拟设备目录失败：" + ex.Message);
+            Fail(Loc.Get("settings.hid.openDirFailedPrefix") + ex.Message);
         }
     }
 
@@ -1030,17 +1067,17 @@ public CameraDevice? SelectedCameraDevice
         var library = HidProfileCatalog.FindLibrary();
         if (library is null)
         {
-            message = $"未找到 {HidProfileCatalog.LibraryFileName}，无法导出虚拟鼠标 profile";
+            message = Loc.Format("settings.hid.exportLibraryMissingFormat", HidProfileCatalog.LibraryFileName);
             return false;
         }
 
         if (!HidProfileCatalog.TryExport(library, profileId, null, out var written, out var error))
         {
-            message = "导出虚拟鼠标 profile 失败：" + error;
+            message = Loc.Get("settings.hid.exportFailedPrefix") + error;
             return false;
         }
 
-        message = $"已导出虚拟鼠标 {profileId} -> {written}";
+        message = Loc.Format("settings.hid.exportedFormat", profileId, written);
         return true;
     }
 
@@ -1072,7 +1109,7 @@ public CameraDevice? SelectedCameraDevice
         }
         catch (Exception ex)
         {
-            Fail("打开数据目录失败：" + ex.Message);
+            Fail(Loc.Get("settings.data.openFailedPrefix") + ex.Message);
         }
     }
 
@@ -1080,7 +1117,7 @@ public CameraDevice? SelectedCameraDevice
     {
         if (ProjectLinkTarget is not { } target)
         {
-            Fail("没有可打开的项目链接");
+            Fail(Loc.Get("settings.projectLink.none"));
             return;
         }
 
@@ -1090,7 +1127,7 @@ public CameraDevice? SelectedCameraDevice
         }
         catch (Exception ex)
         {
-            Fail("打开项目链接失败：" + ex.Message);
+            Fail(Loc.Get("settings.projectLink.openFailedPrefix") + ex.Message);
         }
     }
 
@@ -1103,7 +1140,7 @@ public CameraDevice? SelectedCameraDevice
         _settings.LockScreen = layout;
         _store.Save(_settings);
         _applier.ApplySettings();
-        StatusText = "已保存";
+        StatusText = Loc.Get("common.saved");
         StatusIsError = false;
     }
 
@@ -1111,44 +1148,44 @@ public CameraDevice? SelectedCameraDevice
     {
         if (!int.TryParse(CameraIndexText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var camera) || camera < 0)
         {
-            Fail("摄像头序号无效");
+            Fail(Loc.Get("settings.validation.cameraIndex"));
             return;
         }
 
         if (!int.TryParse(LeaveTimeoutText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var leave) || leave < 3)
         {
-            Fail("离开判定至少 3 秒");
+            Fail(Loc.Get("settings.validation.leaveTimeout"));
             return;
         }
 
         if (!double.TryParse(ThresholdText, NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold)
             || threshold is < 0.1 or > 0.95)
         {
-            Fail("阈值需在 0.10 ~ 0.95");
+            Fail(Loc.Get("settings.validation.threshold"));
             return;
         }
 
         if (!int.TryParse(FailTimesText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var failTimes) || failTimes < 0)
         {
-            Fail("失败次数需为 0 或正整数（0 = 关闭）");
+            Fail(Loc.Get("settings.validation.failTimes"));
             return;
         }
 
         if (!int.TryParse(UpgradeMinutesText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var upgrade) || upgrade < 0)
         {
-            Fail("升级锁屏分钟数需为 0 或正整数");
+            Fail(Loc.Get("settings.validation.upgradeMinutes"));
             return;
         }
 
         if (!int.TryParse(PauseMinutesText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pause) || pause < 1)
         {
-            Fail("暂停时长至少 1 分钟");
+            Fail(Loc.Get("settings.validation.pauseMinutes"));
             return;
         }
 
         if (!int.TryParse(LogKeepDaysText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var keepDays) || keepDays < 1)
         {
-            Fail("日志保留天数至少 1 天");
+            Fail(Loc.Get("settings.validation.logKeepDays"));
             return;
         }
 
@@ -1161,7 +1198,7 @@ public CameraDevice? SelectedCameraDevice
         var parsed = VkNames.ParseSequence(sequence, out var error);
         if (parsed.Count == 0)
         {
-            Fail("escape 序列无效：" + error);
+            Fail(Loc.Get("settings.validation.escapePrefix") + error);
             return;
         }
 
@@ -1179,7 +1216,7 @@ public CameraDevice? SelectedCameraDevice
         {
             if (!int.TryParse(OverlaySwitchText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var switchSec) || switchSec < 1)
             {
-                Fail("切换秒数至少为 1 秒");
+                Fail(Loc.Get("settings.validation.switchSec"));
                 return;
             }
             _settings.Lock.OverlaySwitchSec = switchSec;
@@ -1192,6 +1229,7 @@ public CameraDevice? SelectedCameraDevice
         _settings.Startup.RunAtLogin = RunAtLogin;
         _settings.Logging.Level = Levels.Contains(LogLevel) ? LogLevel : "info";
         _settings.Logging.KeepDays = keepDays;
+        _settings.UiLanguage = Loc.NormalizeUiLanguage(UiLanguage);
 
         if (SelectedHidProfile is { } hidProfile)
         {
@@ -1212,7 +1250,11 @@ public CameraDevice? SelectedCameraDevice
         _store.Save(_settings);
         _applier.ApplySettings();
 
-        StatusText = "已保存";
+        // 语言只在启动时选定：改了语言时明确提示重启后生效，不假装已经切换。
+        var languageChanged = !string.Equals(_settings.UiLanguage, _uiLanguageAtLoad, StringComparison.Ordinal);
+        StatusText = Loc.Get(languageChanged ? "settings.language.savedRestart" : "common.saved");
         StatusIsError = false;
+        if (languageChanged)
+            _uiLanguageAtLoad = _settings.UiLanguage;
     }
 }

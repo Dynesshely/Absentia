@@ -128,6 +128,13 @@ public sealed class Settings
     public LockScreenLayout LockScreen { get; set; } = LockScreenLayout.Default();
     public PauseSettings Pause { get; set; } = new();
     public StartupSettings Startup { get; set; } = new();
+
+    /// <summary>
+    /// 界面语言覆盖：空字符串 = 跟随 Windows 当前 UI 语言；否则为 Loc 支持的语言代码
+    /// （zh-CN / zh-TW / en-US / ja-JP / ko-KR / fr-FR / de-DE / es-ES）。
+    /// </summary>
+    public string UiLanguage { get; set; } = string.Empty;
+
     public bool SafeMode { get; set; }
     public LoggingSettings Logging { get; set; } = new();
 }

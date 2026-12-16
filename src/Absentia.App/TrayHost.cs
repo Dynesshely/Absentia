@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.Core;
 using Absentia.Interop;
 using Point = System.Windows.Point;
@@ -44,7 +45,7 @@ public sealed class TrayHost : IDisposable
         _source = new HwndSource(parameters);
         _source.AddHook(WndProc);
 
-        _icon.Add(_source.Handle, "Absentia · 主人不在时自动锁屏");
+        _icon.Add(_source.Handle, Loc.Get("tray.tooltip"));
         _icon.LeftDoubleClick += () => OpenSettingsRequested?.Invoke();
         _icon.RightClick += ShowMenu;
 
@@ -166,13 +167,13 @@ public sealed class TrayHost : IDisposable
             StaysOpen = false,
         };
 
-        menu.Items.Add(CreateItem("打开设置", () => OpenSettingsRequested?.Invoke()));
-        menu.Items.Add(CreateItem("重新录入人脸", () => EnrollRequested?.Invoke()));
+        menu.Items.Add(CreateItem(Loc.Get("tray.menu.settings"), () => OpenSettingsRequested?.Invoke()));
+        menu.Items.Add(CreateItem(Loc.Get("tray.menu.enroll"), () => EnrollRequested?.Invoke()));
         menu.Items.Add(CreateDivider());
-        menu.Items.Add(CreateItem("暂停 30 分钟", () => PauseRequested?.Invoke()));
-        menu.Items.Add(CreateItem("从暂停恢复", () => ResumeRequested?.Invoke()));
+        menu.Items.Add(CreateItem(Loc.Format("tray.menu.pauseFormat", 30), () => PauseRequested?.Invoke()));
+        menu.Items.Add(CreateItem(Loc.Get("tray.menu.resume"), () => ResumeRequested?.Invoke()));
         menu.Items.Add(CreateDivider());
-        menu.Items.Add(CreateItem("退出 Absentia", () => ExitRequested?.Invoke(), "TrayMenuDangerItemStyle"));
+        menu.Items.Add(CreateItem(Loc.Get("tray.menu.exit"), () => ExitRequested?.Invoke(), "TrayMenuDangerItemStyle"));
 
         menu.Opened += (_, _) =>
         {

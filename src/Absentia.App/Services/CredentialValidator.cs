@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using Absentia.App.Localization;
 
 namespace Absentia.App.Services;
 
@@ -27,7 +28,7 @@ internal static class CredentialValidator
         error = string.Empty;
         if (string.IsNullOrEmpty(password))
         {
-            error = "密码不能为空";
+            error = Loc.Get("credential.empty");
             return false;
         }
 
@@ -44,11 +45,11 @@ internal static class CredentialValidator
         var code = Marshal.GetLastWin32Error();
         error = code switch
         {
-            ERROR_LOGON_FAILURE => "密码不正确",
-            ERROR_ACCOUNT_RESTRICTION => "账户被限制登录",
-            ERROR_ACCOUNT_DISABLED => "账户已禁用",
-            ERROR_PASSWORD_EXPIRED => "密码已过期",
-            _ => $"验证失败（Win32 {code}）",
+            ERROR_LOGON_FAILURE => Loc.Get("credential.wrong"),
+            ERROR_ACCOUNT_RESTRICTION => Loc.Get("credential.restricted"),
+            ERROR_ACCOUNT_DISABLED => Loc.Get("credential.disabled"),
+            ERROR_PASSWORD_EXPIRED => Loc.Get("credential.expired"),
+            _ => Loc.Format("credential.failedFormat", code),
         };
         return false;
     }

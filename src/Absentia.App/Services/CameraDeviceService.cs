@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using Absentia.App.Localization;
 using Absentia.Core;
 
 namespace Absentia.App.Services;
@@ -53,7 +55,7 @@ public sealed class CameraDeviceProvider : ICameraDeviceProvider
                 // S_FALSE(1) = 该类目下没有设备；S_OK(0) = 至少一个
                 if (hr != 0 || enumerator is null)
                 {
-                    LastError = $"CreateClassEnumerator 失败 hr=0x{hr:X8}";
+                    LastError = Loc.Format("camera.error.createClassEnumeratorFormat", hr.ToString("X8", CultureInfo.InvariantCulture));
                     Log.Warn("DirectShow 未枚举到视频输入设备（" + LastError + "）");
                     return devices;
                 }
@@ -64,7 +66,7 @@ public sealed class CameraDeviceProvider : ICameraDeviceProvider
                 {
                     try
                     {
-                        var friendlyName = ReadFriendlyName(moniker) ?? ReadDevicePath(moniker) ?? $"摄像头 {index}";
+                        var friendlyName = ReadFriendlyName(moniker) ?? ReadDevicePath(moniker) ?? Loc.Format("camera.deviceFallbackNameFormat", index);
                         var devicePath = ReadDevicePath(moniker);
                         devices.Add(new CameraDevice(index, $"{friendlyName} ({index})", devicePath));
                     }

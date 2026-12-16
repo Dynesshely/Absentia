@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.App.Services;
 using Absentia.Core;
@@ -49,8 +50,8 @@ public sealed class OverlayEscapeToken
 /// </summary>
 public sealed class OverlayViewModel : ObservableObject
 {
-    private string _title = "主人不在";
-    private string _subtitle = "检测到人脸后自动恢复";
+    private string _title = Loc.Get("overlay.absent.title");
+    private string _subtitle = Loc.Get("overlay.absent.subtitle");
     private string _escapeHint = string.Empty;
     private string _helpTitle = LockScreenHintTexts.HelpTitle;
     private string _footnote = LockScreenHintTexts.Footnote;
@@ -88,9 +89,6 @@ public sealed class OverlayViewModel : ObservableObject
     private static readonly Brush SuspectStateBrush = FrozenBrush(0xD7, 0xA4, 0x63);
     private static readonly Brush AbsentStateBrush = FrozenBrush(0x9A, 0xA1, 0xA9);
     private static readonly Brush LockedStateBrush = FrozenBrush(0x93, 0xA4, 0xB8);
-
-    /// <summary>逃生提示卡第二行里可以跟在按键序列后面的说明后缀（<c>AppHost.FormatEscapeHint()</c> 的固定句式）。</summary>
-    private static readonly string[] EscapeNoteSuffixes = ["进入系统锁屏", "用系统密码登录"];
 
     /// <summary>时钟的节拍。Clock / Date 组件都从这里取时间，渲染层不再各自起计时器。</summary>
     private readonly DispatcherTimer _clock;
@@ -474,8 +472,7 @@ public sealed class OverlayViewModel : ObservableObject
     {
         Now = DateTime.Now;
         TimeText = Now.ToString("HH:mm", CultureInfo.InvariantCulture);
-        var zh = CultureInfo.GetCultureInfo("zh-CN");
-        DateText = Now.ToString("yyyy年M月d日 dddd", zh);
+        DateText = Now.ToString(Loc.Get("format.date.long"), CultureInfo.CurrentUICulture);
     }
 
     public string Title
@@ -535,8 +532,8 @@ public sealed class OverlayViewModel : ObservableObject
     public static OverlayViewModel CreateAbsent(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null) => new()
     {
         State = OverlayState.Absent,
-        Title = "主人不在",
-        Subtitle = "检测到人脸后自动恢复",
+        Title = Loc.Get("overlay.absent.title"),
+        Subtitle = Loc.Get("overlay.absent.subtitle"),
         EscapeHint = escapeHint,
         ModeLabel = modeLabel,
         Layout = layout ?? LockScreenLayout.Default(),
@@ -546,8 +543,8 @@ public sealed class OverlayViewModel : ObservableObject
     public static OverlayViewModel CreatePresent(string escapeHint, string modeLabel = "") => new()
     {
         State = OverlayState.Present,
-        Title = "检测到主人",
-        Subtitle = "即将恢复正常桌面",
+        Title = Loc.Get("overlay.present.title"),
+        Subtitle = Loc.Get("overlay.present.subtitle"),
         EscapeHint = escapeHint,
         ModeLabel = modeLabel,
     };
@@ -556,8 +553,8 @@ public sealed class OverlayViewModel : ObservableObject
     public static OverlayViewModel CreateSuspect(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null) => new()
     {
         State = OverlayState.Suspect,
-        Title = "可能离开了",
-        Subtitle = "正在确认 · 短暂丢脸不立刻遮罩",
+        Title = Loc.Get("overlay.suspect.title"),
+        Subtitle = Loc.Get("overlay.suspect.subtitle"),
         EscapeHint = escapeHint,
         ModeLabel = modeLabel,
         Layout = layout ?? LockScreenLayout.Default(),
@@ -568,17 +565,17 @@ public sealed class OverlayViewModel : ObservableObject
     /// 目前 Winlogon 锁屏由系统绘制，这个工厂只把设计稿的文案与配色固化为可用的 VM 状态。
     /// </summary>
     public static OverlayViewModel CreateLocked(
-        string escapeHint = "按 Ctrl Alt Del 用系统密码登录",
-        string modeLabel = "系统锁屏 · Winlogon Overlay",
+        string? escapeHint = null,
+        string? modeLabel = null,
         LockScreenLayout? layout = null) => new()
     {
         State = OverlayState.Locked,
-        Title = "已锁定",
-        Subtitle = "按任意键，或等待人脸识别自动解锁",
-        HelpTitle = "无法识别？",
-        EscapeHint = escapeHint,
-        Footnote = "或等待主人回到摄像头前",
-        ModeLabel = modeLabel,
+        Title = Loc.Get("overlay.locked.title"),
+        Subtitle = Loc.Get("overlay.locked.subtitle"),
+        HelpTitle = Loc.Get("overlay.locked.helpTitle"),
+        EscapeHint = escapeHint ?? Loc.Format("overlay.escape.hintFormat", "Ctrl Alt Del", Loc.Get("overlay.escape.toSystemPassword")),
+        Footnote = Loc.Get("overlay.locked.footnote"),
+        ModeLabel = modeLabel ?? Loc.Get("overlay.locked.modeLabel"),
         Layout = layout ?? LockScreenLayout.Default(),
     };
 
@@ -597,39 +594,78 @@ public sealed class OverlayViewModel : ObservableObject
             return;
         }
 
-        if (text.StartsWith("按", StringComparison.Ordinal))
+        var tokens = TrySplitEscapeHint(text);
+        if (tokens is not null)
         {
-            var rest = text[1..].TrimStart();
-            var note = string.Empty;
-            foreach (var suffix in EscapeNoteSuffixes)
-            {
-                if (!rest.EndsWith(suffix, StringComparison.Ordinal))
-                    continue;
-
-                note = suffix;
-                rest = rest[..^suffix.Length].TrimEnd();
-                break;
-            }
-
-            var keys = rest.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (keys.Length > 0)
-            {
-                var tokens = new List<OverlayEscapeToken>(keys.Length + 2)
-                {
-                    new("按"),
-                };
-                tokens.AddRange(keys.Select(key => new OverlayEscapeToken(key, isKey: true, isAccent: true)));
-                if (note.Length > 0)
-                    tokens.Add(new OverlayEscapeToken(note, isAccent: true));
-
-                _escapeTokens = tokens;
-                OnPropertyChanged(nameof(EscapeTokens));
-                return;
-            }
+            _escapeTokens = tokens;
+            OnPropertyChanged(nameof(EscapeTokens));
+            return;
         }
 
         _escapeTokens = [new OverlayEscapeToken(text, isAccent: true)];
         OnPropertyChanged(nameof(EscapeTokens));
+    }
+
+    /// <summary>
+    /// 按当前语言的 <c>overlay.escape.hintFormat</c> 模板（<c>…{0}…{1}…</c>，{0}=键名，{1}=说明后缀）
+    /// 把逃生提示拆成「说明前缀 + 键帽 + 高亮后缀」。语序由译文决定，任何不匹配的文本原样显示。
+    /// </summary>
+    private static IReadOnlyList<OverlayEscapeToken>? TrySplitEscapeHint(string text)
+    {
+        var template = Loc.Get("overlay.escape.hintFormat");
+        var keyIndex = template.IndexOf("{0}", StringComparison.Ordinal);
+        var suffixIndex = template.IndexOf("{1}", StringComparison.Ordinal);
+        if (keyIndex < 0 || suffixIndex < keyIndex)
+            return null;
+
+        var prefix = template[..keyIndex];
+        var separator = template[(keyIndex + 3)..suffixIndex];
+        var trailing = template[(suffixIndex + 3)..];
+
+        var suffix = new[]
+        {
+            Loc.Get("overlay.escape.toSystemLock"),
+            Loc.Get("overlay.escape.toSystemPassword"),
+        }.FirstOrDefault(s => s.Length > 0 && text.EndsWith(s, StringComparison.Ordinal));
+        if (suffix is null)
+            return null;
+
+        var rest = text;
+        if (prefix.Length > 0)
+        {
+            if (!rest.StartsWith(prefix, StringComparison.Ordinal))
+                return null;
+            rest = rest[prefix.Length..];
+        }
+
+        if (trailing.Length > 0)
+        {
+            if (!rest.EndsWith(trailing, StringComparison.Ordinal))
+                return null;
+            rest = rest[..^trailing.Length];
+        }
+
+        if (!rest.EndsWith(suffix, StringComparison.Ordinal))
+            return null;
+        rest = rest[..^suffix.Length];
+
+        if (separator.Length > 0)
+        {
+            if (!rest.EndsWith(separator, StringComparison.Ordinal))
+                return null;
+            rest = rest[..^separator.Length];
+        }
+
+        var keys = rest.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (keys.Length == 0)
+            return null;
+
+        var tokens = new List<OverlayEscapeToken>(keys.Length + 2);
+        if (prefix.Trim().Length > 0)
+            tokens.Add(new OverlayEscapeToken(prefix.Trim()));
+        tokens.AddRange(keys.Select(key => new OverlayEscapeToken(key, isKey: true, isAccent: true)));
+        tokens.Add(new OverlayEscapeToken(suffix, isAccent: true));
+        return tokens;
     }
 
     private static Brush FrozenBrush(byte r, byte g, byte b)

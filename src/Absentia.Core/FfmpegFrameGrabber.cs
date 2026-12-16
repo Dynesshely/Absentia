@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -149,7 +151,7 @@ public static class FfmpegFrameGrabber
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "准备抓帧输出目录失败：" + ex.Message;
+            error = CoreLoc.Get("ffmpeg.prepareOutputDirFailedPrefix", "准备抓帧输出目录失败：") + ex.Message;
             return false;
         }
 
@@ -184,7 +186,7 @@ public static class FfmpegFrameGrabber
             process = Process.Start(startInfo);
             if (process is null)
             {
-                error = "无法启动 ffmpeg 进程";
+                error = CoreLoc.Get("ffmpeg.startFailed", "无法启动 ffmpeg 进程");
                 return false;
             }
 
@@ -211,7 +213,7 @@ public static class FfmpegFrameGrabber
 
             if (!process.WaitForExit(timeoutMs))
             {
-                error = $"ffmpeg 抓帧超时（{timeout.TotalSeconds:0.#} 秒），已终止";
+                error = CoreLoc.Format("ffmpeg.timeoutFormat", "ffmpeg 抓帧超时（{0:0.#} 秒），已终止", timeout.TotalSeconds);
                 KillProcess(process);
                 return false;
             }
@@ -221,16 +223,16 @@ public static class FfmpegFrameGrabber
 
             if (process.ExitCode != 0)
             {
-                error = "ffmpeg 退出码 " + process.ExitCode
-                    + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : "：" + Tail(stderr, 400));
+                error = CoreLoc.Get("ffmpeg.exitCodePrefix", "ffmpeg 退出码 ") + process.ExitCode
+                    + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : CoreLoc.Get("ffmpeg.stderrSeparator", "：") + Tail(stderr, 400));
                 return false;
             }
 
             var file = new FileInfo(outputPath);
             if (!file.Exists || file.Length <= 0)
             {
-                error = "ffmpeg 报告成功但没有产出帧文件"
-                    + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : "：" + Tail(stderr, 400));
+                error = CoreLoc.Get("ffmpeg.noOutputFile", "ffmpeg 报告成功但没有产出帧文件")
+                    + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : CoreLoc.Get("ffmpeg.stderrSeparator", "：") + Tail(stderr, 400));
                 return false;
             }
 
@@ -240,7 +242,7 @@ public static class FfmpegFrameGrabber
                                        or InvalidOperationException or UnauthorizedAccessException
                                        or PlatformNotSupportedException)
         {
-            error = "运行 ffmpeg 失败：" + ex.Message;
+            error = CoreLoc.Get("ffmpeg.runFailedPrefix", "运行 ffmpeg 失败：") + ex.Message;
             if (process is not null)
                 KillProcess(process);
             return false;

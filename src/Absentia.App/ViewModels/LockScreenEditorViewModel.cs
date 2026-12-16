@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.App.Services;
 using Absentia.Core;
@@ -31,17 +32,17 @@ namespace Absentia.App.ViewModels;
 /// </summary>
 public sealed class LockScreenEditorViewModel : ObservableObject
 {
-    private static readonly ComponentKindOption[] Kinds =
+    private static ComponentKindOption[] Kinds =>
     [
-        new(ComponentKind.Brand, "品牌字"),
-        new(ComponentKind.Clock, "时钟"),
-        new(ComponentKind.Date, "日期"),
-        new(ComponentKind.Status, "状态标题"),
-        new(ComponentKind.Subtitle, "状态说明"),
-        new(ComponentKind.Hint, "提示卡片"),
-        new(ComponentKind.ModeLabel, "锁屏形态小字"),
-        new(ComponentKind.Text, "静态文本"),
-        new(ComponentKind.Background, "背景"),
+        new(ComponentKind.Brand, Loc.Get("component.kind.brand")),
+        new(ComponentKind.Clock, Loc.Get("component.kind.clock")),
+        new(ComponentKind.Date, Loc.Get("component.kind.date")),
+        new(ComponentKind.Status, Loc.Get("component.kind.status")),
+        new(ComponentKind.Subtitle, Loc.Get("component.kind.subtitle")),
+        new(ComponentKind.Hint, Loc.Get("component.kind.hint")),
+        new(ComponentKind.ModeLabel, Loc.Get("component.kind.modelabel")),
+        new(ComponentKind.Text, Loc.Get("editor.prop.text")),
+        new(ComponentKind.Background, Loc.Get("common.background")),
     ];
 
     /// <summary>属性面板与鼠标锚点之间的间距（屏幕像素）。</summary>
@@ -272,15 +273,15 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     /// <summary>工具条上的选中摘要：「未选中」/「「时钟」」/「3 个组件」。</summary>
     public string SelectionSummary => _selection.Count switch
     {
-        0 => "未选中",
-        1 => "「" + _selection[0].KindLabel + "」",
-        var count => count.ToString(CultureInfo.InvariantCulture) + " 个组件",
+        0 => Loc.Get("editor.selection.none"),
+        1 => Loc.Format("editor.selection.singleFormat", _selection[0].KindLabel),
+        var count => Loc.Format("editor.selection.countFormat", count.ToString(CultureInfo.InvariantCulture)),
     };
 
     /// <summary>属性面板标题：单选时是「组件属性」，多选时是「N 个组件」。</summary>
     public string PropertyPanelTitle => _selection.Count > 1
         ? SelectionSummary
-        : "组件属性";
+        : Loc.Get("editor.property.title");
 
     /// <summary>
     /// 多选时属性面板里的一行说明：「提示卡片、状态标题」。
@@ -294,8 +295,8 @@ public sealed class LockScreenEditorViewModel : ObservableObject
                 return string.Empty;
 
             var labels = _selection.Select(item => item.KindLabel).Distinct().ToList();
-            var shown = string.Join("、", labels.Take(4));
-            return labels.Count > 4 ? shown + " 等" : shown;
+            var shown = string.Join(Loc.Get("editor.selection.labelSeparator"), labels.Take(4));
+            return labels.Count > 4 ? shown + Loc.Get("editor.selection.moreSuffix") : shown;
         }
     }
 
@@ -1167,7 +1168,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         {
             ResetCanvasVideoFrame();
             CanvasShowColor = true;
-            CanvasVideoFrameStatus = "视频路径不可用（文件不存在或扩展名不受支持），画布用纯色占位。";
+            CanvasVideoFrameStatus = Loc.Get("editor.canvas.videoUnavailable");
             RefreshCanvasVideoBounds();
             return;
         }
@@ -1193,7 +1194,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         CanvasVideoImage = null;
         CanvasVideoImageIsFallback = false;
         CanvasVideoFrameLoading = true;
-        CanvasVideoFrameStatus = "正在提取视频帧…";
+        CanvasVideoFrameStatus = Loc.Get("common.extractingVideoFrame");
         CanvasShowVideoPreview = true;
         CanvasShowColor = true;
 
@@ -1333,7 +1334,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         AddItem(item);
         SetSelection([item]);
         IsDirty = true;
-        StatusText = "已添加「" + item.KindLabel + "」（尚未保存）";
+        StatusText = Loc.Format("editor.status.addedFormat", item.KindLabel);
         StatusIsError = false;
     }
 
@@ -1344,7 +1345,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         if (existing is not null)
         {
             SetSelection([existing]);
-            StatusText = "背景组件已存在，已在属性面板中选中（右键画布上的「背景」标记可编辑）";
+            StatusText = Loc.Get("editor.status.backgroundExists");
             StatusIsError = false;
             return;
         }
@@ -1354,7 +1355,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         AddItem(item);
         SetSelection([item]);
         IsDirty = true;
-        StatusText = "已添加「背景」组件（尚未保存）";
+        StatusText = Loc.Get("editor.status.backgroundAdded");
         StatusIsError = false;
     }
 
@@ -1371,7 +1372,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
             RemoveItem(item);
 
         IsDirty = true;
-        StatusText = "已删除" + summary + "（尚未保存）";
+        StatusText = Loc.Format("editor.status.deletedFormat", summary);
         StatusIsError = false;
     }
 
@@ -1391,7 +1392,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
             AddItem(new ComponentItemViewModel(LockScreenComponentFactory.Clone(component), _previewScale));
 
         IsDirty = true;
-        StatusText = "已恢复默认布局（尚未保存）";
+        StatusText = Loc.Get("editor.status.reset");
         StatusIsError = false;
     }
 
@@ -1399,7 +1400,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     {
         if (_saveLayout is null)
         {
-            StatusText = "当前环境没有可写入的设置存储";
+            StatusText = Loc.Get("editor.status.noStorage");
             StatusIsError = true;
             return;
         }
@@ -1408,12 +1409,12 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         {
             _saveLayout(ToLayout());
             IsDirty = false;
-            StatusText = "已保存锁屏布局（settings.json 的 lockScreen 段）";
+            StatusText = Loc.Get("editor.status.saved");
             StatusIsError = false;
         }
         catch (Exception ex)
         {
-            StatusText = "保存锁屏布局失败：" + ex.Message;
+            StatusText = Loc.Get("editor.status.saveFailedPrefix") + ex.Message;
             StatusIsError = true;
         }
     }
@@ -1548,7 +1549,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
             AlignGroup(mode);
 
         IsDirty = true;
-        StatusText = "已" + AlignLabel(mode) + " " + SelectionSummary + "（尚未保存）";
+        StatusText = Loc.Format("editor.status.alignedFormat", AlignLabel(mode), SelectionSummary);
         StatusIsError = false;
     }
 
@@ -1652,19 +1653,19 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         }
 
         IsDirty = true;
-        StatusText = "已" + (vertical ? "垂直" : "水平") + "等间距分布 " + SelectionSummary + "（尚未保存）";
+        StatusText = Loc.Format("editor.status.distributedFormat", vertical ? Loc.Get("editor.vertical") : Loc.Get("editor.horizontal"), SelectionSummary);
         StatusIsError = false;
     }
 
     private static string AlignLabel(string mode) => mode switch
     {
-        "Left" => "左对齐",
-        "Center" => "水平居中",
-        "Right" => "右对齐",
-        "Top" => "上对齐",
-        "Middle" => "垂直居中",
-        "Bottom" => "下对齐",
-        _ => "对齐",
+        "Left" => Loc.Get("align.left"),
+        "Center" => Loc.Get("align.hcenter"),
+        "Right" => Loc.Get("align.right"),
+        "Top" => Loc.Get("align.top"),
+        "Middle" => Loc.Get("align.vcenter"),
+        "Bottom" => Loc.Get("align.bottom"),
+        _ => Loc.Get("common.align"),
     };
 
     private string? CommonValue(Func<ComponentItemViewModel, string> selector)

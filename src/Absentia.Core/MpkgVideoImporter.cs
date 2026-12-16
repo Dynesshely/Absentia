@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>从 mpkg 导入一次的结果：成功时带一个「预渲染（mpkg）」条目，失败时带一句给人看的中文原因。</summary>
@@ -19,7 +21,7 @@ public sealed class MpkgImportResult
     public bool FromCache { get; init; }
 
     public static MpkgImportResult Fail(string error) =>
-        new() { Success = false, Error = string.IsNullOrWhiteSpace(error) ? "导入 mpkg 失败" : error };
+        new() { Success = false, Error = string.IsNullOrWhiteSpace(error) ? CoreLoc.Get("mpkg.importFailed", "导入 mpkg 失败") : error };
 
     public static MpkgImportResult Ok(WallpaperEngineVideo video, bool fromCache) =>
         new() { Success = true, Video = video, FromCache = fromCache };
@@ -73,11 +75,11 @@ public static class WallpaperEngineMpkgImporter
         if (archive.Find(VideoEntryName) is null)
         {
             var names = archive.Entries.Count == 0
-                ? "空包"
-                : string.Join("、", archive.Entries.Select(entry => entry.Name));
+                ? CoreLoc.Get("mpkg.emptyPackage", "空包")
+                : string.Join(CoreLoc.Get("mpkg.nameSeparator", "、"), archive.Entries.Select(entry => entry.Name));
             return MpkgImportResult.Fail(
-                $"这个 mpkg 里没有 wallpaper.mp4（包内只有：{names}）。"
-                + "WE 只有在移动端把场景壁纸「预渲染为视频」再导出时，包里才会带这个文件。");
+                CoreLoc.Format("mpkg.noWallpaperFormat", "这个 mpkg 里没有 wallpaper.mp4（包内只有：{0}）。", names)
+                + CoreLoc.Get("mpkg.noWallpaperDetail", "WE 只有在移动端把场景壁纸「预渲染为视频」再导出时，包里才会带这个文件。"));
         }
 
         if (!WeVideoCache.TryCreateKey(archive.Path, out var key, out var keyError) || key is null)
@@ -99,7 +101,7 @@ public static class WallpaperEngineMpkgImporter
         {
             var directory = Path.GetDirectoryName(videoPath);
             if (string.IsNullOrEmpty(directory))
-                return MpkgImportResult.Fail("解包缓存路径不合法：" + videoPath);
+                return MpkgImportResult.Fail(CoreLoc.Get("mpkg.invalidCachePathPrefix", "解包缓存路径不合法：") + videoPath);
 
             try
             {
@@ -107,7 +109,7 @@ public static class WallpaperEngineMpkgImporter
             }
             catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
             {
-                return MpkgImportResult.Fail("创建解包缓存目录失败：" + ex.Message);
+                return MpkgImportResult.Fail(CoreLoc.Get("mpkg.createCacheDirFailedPrefix", "创建解包缓存目录失败：") + ex.Message);
             }
 
             // 先作废旧标记：解到一半失败时，下一次不会误判成「缓存是新鲜的」
@@ -123,11 +125,11 @@ public static class WallpaperEngineMpkgImporter
             }
             catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
             {
-                return MpkgImportResult.Fail("解包后读不到视频文件：" + ex.Message);
+                return MpkgImportResult.Fail(CoreLoc.Get("mpkg.readExtractedVideoFailedPrefix", "解包后读不到视频文件：") + ex.Message);
             }
 
             if (videoSize <= 0)
-                return MpkgImportResult.Fail("解包出来的 wallpaper.mp4 是空文件");
+                return MpkgImportResult.Fail(CoreLoc.Get("mpkg.emptyVideo", "解包出来的 wallpaper.mp4 是空文件"));
 
             previewFileName = ExtractPreview(archive, directory);
             WeVideoCache.WriteMetadata(key, videoSize, TryReadProjectTitle(archive) ?? string.Empty, previewFileName, cacheRoot);

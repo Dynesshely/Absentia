@@ -118,6 +118,7 @@ public sealed class SettingsStore
         settings.Lock.EscapeSequence ??= new LockSettings().EscapeSequence;
         settings.Pause ??= new PauseSettings();
         settings.Startup ??= new StartupSettings();
+        settings.UiLanguage ??= string.Empty;
         settings.Logging ??= new LoggingSettings();
         settings.LockScreen ??= LockScreenLayout.Default();
         settings.LockScreen.Components ??= new List<LockScreenComponent>();

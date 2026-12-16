@@ -1,11 +1,13 @@
 #nullable disable
 
 using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shell;
 using System.Windows.Threading;
 
@@ -70,6 +72,8 @@ namespace Absentia.App.Chrome
         // ---------- 模板部件 ----------
         private Button _minBtn, _maxBtn, _closeBtn;
         private TextBlock _maxGlyph;
+        private Image _titleIcon;
+        private readonly DependencyPropertyDescriptor _iconDescriptor;
 
         private readonly DispatcherTimer _hoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
         private bool _maxHover;
@@ -98,7 +102,10 @@ namespace Absentia.App.Chrome
             StateChanged += (s, e) => { UpdateMaxGlyph(); UpdateRootState(); };
             _hoverTimer.Tick += (s, e) => UpdateMaxHoverByCursor();
             Loaded += OnLoadedCore;
-            Closed += (s, e) => _hoverTimer.Stop();
+            Closed += (s, e) => { _hoverTimer.Stop(); _iconDescriptor?.RemoveValueChanged(this, OnIconChanged); };
+            DpiChanged += (s, e) => UpdateTitleIcon();
+            _iconDescriptor = DependencyPropertyDescriptor.FromProperty(IconProperty, typeof(ChromeWindow));
+            _iconDescriptor?.AddValueChanged(this, OnIconChanged);
             InputFocusDismissBehavior.Attach(this);
         }
 
@@ -111,12 +118,14 @@ namespace Absentia.App.Chrome
             _maxBtn = GetTemplateChild(PartMaxButton) as Button;
             _closeBtn = GetTemplateChild(PartCloseButton) as Button;
             _maxGlyph = GetTemplateChild(PartMaxGlyph) as TextBlock;
+            _titleIcon = GetTemplateChild("TitleIcon") as Image;
 
             if (_minBtn != null) _minBtn.Click += OnMinimize;
             if (_maxBtn != null) _maxBtn.Click += OnToggleMaximize;
             if (_closeBtn != null) _closeBtn.Click += OnClose;
             UpdateMaxGlyph();
             UpdateRootState();
+            UpdateTitleIcon();
         }
 
         private void DetachParts()
@@ -126,11 +135,53 @@ namespace Absentia.App.Chrome
             if (_closeBtn != null) _closeBtn.Click -= OnClose;
             _minBtn = _maxBtn = _closeBtn = null;
             _maxGlyph = null;
+            _titleIcon = null;
         }
 
         private void OnLoadedCore(object sender, RoutedEventArgs e)
         {
             if (IsWindows11) _hoverTimer.Start();
+        }
+
+        private void OnIconChanged(object sender, EventArgs e) => UpdateTitleIcon();
+
+        /// <summary>
+        /// 标题栏 icon 在模板里是 18 DIP，但 Window.Icon 默认取 ICO 的 16px 帧，
+        /// 放到 18 DIP（150% DPI 下 27px）会发虚。这里从同一个多帧 ICO 的解码器里
+        /// 挑一张不小于目标物理像素的帧来画；Window.Icon 本身不动（任务栏小图标仍取 16px）。
+        /// </summary>
+        private void UpdateTitleIcon()
+        {
+            if (_titleIcon == null) return;
+            var icon = Icon;
+            if (icon == null)
+            {
+                _titleIcon.Source = null;
+                return;
+            }
+
+            var dipWidth = _titleIcon.Width > 0 && !double.IsNaN(_titleIcon.Width) ? _titleIcon.Width : 18.0;
+            _titleIcon.Source = PickTitleIcon(icon, dipWidth, VisualTreeHelper.GetDpi(this).DpiScaleX);
+        }
+
+        private static ImageSource PickTitleIcon(ImageSource icon, double dipWidth, double dpiScale)
+        {
+            if (icon is not BitmapFrame frame) return icon;
+            var decoder = frame.Decoder;
+            if (decoder == null || decoder.Frames.Count <= 1) return icon;
+
+            var target = dipWidth * dpiScale;
+            BitmapFrame smallestLarger = null;
+            BitmapFrame largest = null;
+            foreach (var candidate in decoder.Frames)
+            {
+                if (largest == null || candidate.PixelWidth > largest.PixelWidth) largest = candidate;
+                if (candidate.PixelWidth >= target &&
+                    (smallestLarger == null || candidate.PixelWidth < smallestLarger.PixelWidth))
+                    smallestLarger = candidate;
+            }
+
+            return (ImageSource)smallestLarger ?? largest ?? icon;
         }
 
         // ---------- 三大金刚键：全部交给系统命令，动画由 DWM 播 ----------

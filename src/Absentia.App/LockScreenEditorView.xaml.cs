@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using Absentia.App.Localization;
 using Absentia.App.Services;
 using Absentia.App.ViewModels;
 using Absentia.Core;
@@ -563,8 +564,8 @@ public partial class LockScreenEditorView : UserControl
         if (!item.CanDragVideoCrop)
         {
             var reason = item.IsVideoCropAvailable
-                ? "拖动没有生效：视频尺寸未知，算不出画面能移动多少（详见日志）。"
-                : "拖动没有生效：当前填充方式不裁切画面，没有可移动的余量 —— 点下面的「改用「铺满并裁切」后拖动」。";
+                ? Loc.Get("editor.cropBlocked.sizeUnknown")
+                : Loc.Get("editor.cropBlocked.noTravel");
             item.ReportVideoCropBlocked(reason);
             ViewModel?.ReportVideoCropBlocked(reason);
         }

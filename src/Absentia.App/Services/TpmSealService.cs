@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Principal;
 using System.Text;
+using Absentia.App.Localization;
 using Absentia.Core;
 
 namespace Absentia.App.Services;
@@ -156,20 +157,20 @@ public sealed class TpmSealService : ITpmSealService
     public string DescribeAvailability() => CheckAvailability() switch
     {
         TpmSealAvailability.Available =>
-            "TpmSeal 已就绪，封装时会弹一次管理员授权。",
+            Loc.Get("tpm.available"),
         TpmSealAvailability.NeedsElevation =>
-            "当前不是管理员：点「封装到 TPM」会弹 UAC 授权，同意后继续（密码只以 TPM 密文落盘）。",
+            Loc.Get("tpm.needsElevation"),
         _ =>
-            $"未找到 TpmSeal.exe（查找位置：{_toolPath}）。可改用安装包自带的 cp\\TpmSeal.exe，或设置环境变量 {PathOverrideVariable}。",
+            Loc.Format("tpm.toolMissingFormat", _toolPath, PathOverrideVariable),
     };
 
     public async Task<TpmSealResult> SealAsync(string password, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(password))
-            return new TpmSealResult(TpmSealOutcome.Failed, "密码不能为空。");
+            return new TpmSealResult(TpmSealOutcome.Failed, Loc.Get("tpm.passwordEmpty"));
 
         if (!File.Exists(_toolPath))
-            return new TpmSealResult(TpmSealOutcome.ToolMissing, "找不到 TpmSeal.exe，无法封装。");
+            return new TpmSealResult(TpmSealOutcome.ToolMissing, Loc.Get("tpm.toolMissingShort"));
 
         if (!IsElevated)
         {
@@ -195,18 +196,18 @@ public sealed class TpmSealService : ITpmSealService
                 : await RunElevatedAsync(WindowlessArgs("create", null), cancellationToken);
 
             if (first.Cancelled)
-                return new TpmSealResult(TpmSealOutcome.Cancelled, "已取消管理员授权，密码没有封装。");
+                return new TpmSealResult(TpmSealOutcome.Cancelled, Loc.Get("tpm.cancelled"));
 
             if (mode != "seal")
             {
                 // 兜底路径：先建密钥（可能已存在，忽略失败）再加密
                 var second = await RunElevatedAsync(WindowlessArgs("encrypt", temp), cancellationToken);
                 if (second.Cancelled)
-                    return new TpmSealResult(TpmSealOutcome.Cancelled, "已取消管理员授权，密码没有封装。");
+                    return new TpmSealResult(TpmSealOutcome.Cancelled, Loc.Get("tpm.cancelled"));
             }
 
             if (IsFreshlyWritten(before))
-                return new TpmSealResult(TpmSealOutcome.Sealed, $"已用 TPM 封装本机账户密码 → {OutputPath}");
+                return new TpmSealResult(TpmSealOutcome.Sealed, Loc.Format("tpm.sealedFormat", OutputPath));
 
             // 无窗口路径失败时，回退成直接提权调用（多一次 UAC，但能拿到真实退出码）
             var directArgs = mode == "seal" ? DirectArgs("seal", temp) : DirectArgs("encrypt", temp);
@@ -215,20 +216,20 @@ public sealed class TpmSealService : ITpmSealService
 
             var fallback = await RunElevatedAsync(directArgs, cancellationToken);
             if (fallback.Cancelled)
-                return new TpmSealResult(TpmSealOutcome.Cancelled, "已取消管理员授权，密码没有封装。");
+                return new TpmSealResult(TpmSealOutcome.Cancelled, Loc.Get("tpm.cancelled"));
 
             if (IsFreshlyWritten(before))
-                return new TpmSealResult(TpmSealOutcome.Sealed, $"已用 TPM 封装本机账户密码 → {OutputPath}");
+                return new TpmSealResult(TpmSealOutcome.Sealed, Loc.Format("tpm.sealedFormat", OutputPath));
 
             return new TpmSealResult(TpmSealOutcome.Failed,
                 fallback.Error is { Length: > 0 }
-                    ? "TPM 封装失败：" + fallback.Error
-                    : "TPM 封装失败：没有生成 " + OutputPath);
+                    ? Loc.Get("tpm.failedPrefix") + fallback.Error
+                    : Loc.Format("tpm.failedNoOutputFormat", OutputPath));
         }
         catch (Exception ex)
         {
             Log.Error("TPM 封装异常：" + ex);
-            return new TpmSealResult(TpmSealOutcome.Failed, "TPM 封装异常：" + ex.Message);
+            return new TpmSealResult(TpmSealOutcome.Failed, Loc.Get("tpm.exceptionPrefix") + ex.Message);
         }
         finally
         {
@@ -367,23 +368,23 @@ public sealed class TpmSealService : ITpmSealService
         {
             using var process = Process.Start(psi);
             if (process is null)
-                return new RunResult(false, false, "无法启动 " + exe);
+                return new RunResult(false, false, Loc.Get("tpm.error.launchFailedPrefix") + exe);
 
             var finished = WaitForExit(process, cancellationToken);
             if (!finished)
-                return new RunResult(true, true, "等待已取消");
+                return new RunResult(true, true, Loc.Get("tpm.error.waitCancelled"));
 
             return process.ExitCode == 0
                 ? new RunResult(false, true, string.Empty)
-                : new RunResult(false, true, "退出码 " + process.ExitCode);
+                : new RunResult(false, true, Loc.Get("tpm.error.exitCodePrefix") + process.ExitCode);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
-            return new RunResult(true, false, "用户取消了 UAC 授权");
+            return new RunResult(true, false, Loc.Get("tpm.error.userCancelled"));
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1260)
         {
-            return new RunResult(false, false, "被组策略拦截：" + ex.Message);
+            return new RunResult(false, false, Loc.Get("tpm.error.groupPolicyPrefix") + ex.Message);
         }
         catch (Exception ex)
         {

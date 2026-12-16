@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.Core;
 
@@ -39,95 +40,79 @@ public sealed record VideoStretchOption(string Value, string Label);
 /// </summary>
 public sealed class ComponentItemViewModel : ObservableObject
 {
-    private static readonly CultureInfo Zh = CultureInfo.GetCultureInfo("zh-CN");
-
     private static readonly string[] AlignValues = ["Left", "Center", "Right"];
 
-    private static readonly AlignOption[] AlignChoiceList =
+    private static AlignOption[] AlignChoiceList =>
     [
-        new("Left", "左对齐"),
-        new("Center", "居中"),
-        new("Right", "右对齐"),
+        new("Left", Loc.Get("align.left")),
+        new("Center", Loc.Get("align.center")),
+        new("Right", Loc.Get("align.right")),
     ];
 
     /// <summary>对齐候选项：所有组件共用一套，属性面板与多选共有属性都从这里取。</summary>
     public static IReadOnlyList<AlignOption> AlignChoices => AlignChoiceList;
 
     /// <summary>Clock / Date 的常用格式；属性面板的下拉只是快捷方式，输入框仍可自由填写。</summary>
-    private static readonly string[] FormatPresetValues =
+    private static string[] FormatPresetValues =>
     [
         "HH:mm",
         "HH:mm:ss",
-        "yyyy年M月d日 dddd",
-        "M月d日",
+        Loc.Get("format.date.long"),
+        Loc.Get("format.date.short"),
         "dddd",
     ];
 
-    private static readonly FontOption[] CommonFonts =
+    private static FontOption[] CommonFonts =>
     [
-        new(LockScreenComponentFactory.UiFont, "默认（微软雅黑 UI + Segoe UI）"),
-        new("Microsoft YaHei UI", "微软雅黑 UI"),
-        new("Microsoft YaHei", "微软雅黑"),
+        new(LockScreenComponentFactory.UiFont, Loc.Get("editor.font.default")),
+        new("Microsoft YaHei UI", Loc.Get("editor.font.yaheiUi")),
+        new("Microsoft YaHei", Loc.Get("editor.font.yahei")),
         new("Segoe UI", "Segoe UI"),
-        new("SimSun", "宋体"),
-        new("SimHei", "黑体"),
-        new("KaiTi", "楷体"),
-        new("FangSong", "仿宋"),
-        new("DengXian", "等线"),
-        new("Microsoft JhengHei", "微软正黑"),
+        new("SimSun", Loc.Get("editor.font.simsun")),
+        new("SimHei", Loc.Get("editor.font.simhei")),
+        new("KaiTi", Loc.Get("editor.font.kaiti")),
+        new("FangSong", Loc.Get("editor.font.fangsong")),
+        new("DengXian", Loc.Get("editor.font.dengxian")),
+        new("Microsoft JhengHei", Loc.Get("editor.font.jhenghei")),
     ];
 
-    private static readonly ColorPreset[] CommonColors =
+    private static ColorPreset[] CommonColors =>
     [
-        new(LockScreenComponentFactory.ForegroundColor, "Fg 主文字 #E7E9EC"),
-        new(LockScreenComponentFactory.MutedColor, "Muted 次文字 #8B949E"),
-        new(LockScreenComponentFactory.AccentColor, "Accent 强调 #5AA0FF"),
+        new(LockScreenComponentFactory.ForegroundColor, Loc.Get("editor.color.fg")),
+        new(LockScreenComponentFactory.MutedColor, Loc.Get("editor.color.muted")),
+        new(LockScreenComponentFactory.AccentColor, Loc.Get("editor.color.accent")),
     ];
 
     /// <summary>背景常用的几个底色（遮罩底色 + 深靛 + 近黑），点一下就能换。</summary>
-    private static readonly ColorPreset[] BackgroundColorPresetList =
+    private static ColorPreset[] BackgroundColorPresetList =>
     [
-        new(LockScreenBackground.DefaultColor, "遮罩底色 #0B0D10"),
-        new("#10151C", "深灰蓝 #10151C"),
-        new("#1A0F24", "深紫 #1A0F24"),
-        new("#000000", "纯黑 #000000"),
+        new(LockScreenBackground.DefaultColor, Loc.Get("editor.bgcolor.default")),
+        new("#10151C", Loc.Get("editor.bgcolor.slate")),
+        new("#1A0F24", Loc.Get("editor.bgcolor.indigo")),
+        new("#000000", Loc.Get("editor.bgcolor.black")),
     ];
 
-    private static readonly BackgroundModeOption[] BackgroundModeChoiceList =
+    private static BackgroundModeOption[] BackgroundModeChoiceList =>
     [
-        new(BackgroundMode.None, "不画背景（遮罩底色）"),
-        new(BackgroundMode.Color, "纯色"),
-        new(BackgroundMode.Image, "静态图片"),
-        new(BackgroundMode.WallpaperEngine, "Wallpaper Engine 动态壁纸（自抓帧）"),
-        new(BackgroundMode.WallpaperEngineVideo, "Wallpaper Engine 视频壁纸（直接播放）"),
-        new(BackgroundMode.Transparent, "透明（用系统的锁屏壁纸）"),
+        new(BackgroundMode.None, Loc.Get("editor.bgmode.none")),
+        new(BackgroundMode.Color, Loc.Get("editor.bgmode.color")),
+        new(BackgroundMode.Image, Loc.Get("editor.bgmode.image")),
+        new(BackgroundMode.WallpaperEngine, Loc.Get("editor.bgmode.wallpaperEngine")),
+        new(BackgroundMode.WallpaperEngineVideo, Loc.Get("editor.bgmode.wallpaperEngineVideo")),
+        new(BackgroundMode.Transparent, Loc.Get("editor.bgmode.transparent")),
     ];
 
     /// <summary>
     /// Wallpaper Engine 视频壁纸的填充方式。顺序与 WPF <c>Stretch</c> 的枚举值一致，
     /// 第一项就是默认值（与加这个选项之前写死的 UniformToFill 相同）。
     /// </summary>
-    private static readonly VideoStretchOption[] VideoStretchChoiceList =
+    private static VideoStretchOption[] VideoStretchChoiceList =>
     [
-        new("UniformToFill", "铺满并裁切（默认）"),
-        new("Uniform", "完整显示，留黑边"),
-        new("Fill", "拉伸铺满（不保持比例）"),
-        new("None", "原始尺寸居中"),
+        new("UniformToFill", Loc.Get("editor.stretch.uniformToFill")),
+        new("Uniform", Loc.Get("editor.stretch.uniform")),
+        new("Fill", Loc.Get("editor.stretch.fill")),
+        new("None", Loc.Get("editor.stretch.none")),
     ];
-
-    private static readonly IReadOnlyDictionary<ComponentKind, string> KindLabels =
-        new Dictionary<ComponentKind, string>
-        {
-            [ComponentKind.Brand] = "品牌字",
-            [ComponentKind.Clock] = "时钟",
-            [ComponentKind.Date] = "日期",
-            [ComponentKind.Status] = "状态标题",
-            [ComponentKind.Subtitle] = "状态说明",
-            [ComponentKind.Hint] = "提示卡片",
-            [ComponentKind.ModeLabel] = "锁屏形态小字",
-            [ComponentKind.Text] = "静态文本",
-            [ComponentKind.Background] = "背景",
-        };
 
     private readonly LockScreenComponent _component;
     private readonly List<FontOption> _fontOptions;
@@ -167,7 +152,7 @@ public sealed class ComponentItemViewModel : ObservableObject
 
         _fontOptions = [.. CommonFonts];
         if (!_fontOptions.Any(o => string.Equals(o.Value, _component.FontFamily, StringComparison.Ordinal)))
-            _fontOptions.Insert(0, new FontOption(_component.FontFamily, _component.FontFamily + "（当前）"));
+            _fontOptions.Insert(0, new FontOption(_component.FontFamily, Loc.Format("editor.font.currentSuffixFormat", _component.FontFamily)));
 
         _xText = FormatNumber(_component.X);
         _yText = FormatNumber(_component.Y);
@@ -221,7 +206,19 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     public ComponentKind Kind => _component.Kind;
 
-    public string KindLabel => KindLabels.TryGetValue(Kind, out var label) ? label : Kind.ToString();
+    public string KindLabel => Kind switch
+    {
+        ComponentKind.Brand => Loc.Get("component.kind.brand"),
+        ComponentKind.Clock => Loc.Get("component.kind.clock"),
+        ComponentKind.Date => Loc.Get("component.kind.date"),
+        ComponentKind.Status => Loc.Get("component.kind.status"),
+        ComponentKind.Subtitle => Loc.Get("component.kind.subtitle"),
+        ComponentKind.Hint => Loc.Get("component.kind.hint"),
+        ComponentKind.ModeLabel => Loc.Get("component.kind.modelabel"),
+        ComponentKind.Text => Loc.Get("editor.prop.text"),
+        ComponentKind.Background => Loc.Get("common.background"),
+        _ => Kind.ToString(),
+    };
 
     public string Id => _component.Id;
 
@@ -564,8 +561,8 @@ public sealed class ComponentItemViewModel : ObservableObject
                 return string.Empty;
 
             return Mp4VideoSize.TryRead(BackgroundWeVideoPath, out var width, out var height)
-                ? "视频尺寸：" + VideoAspectRatio.ToLabel(width, height)
-                : "视频尺寸：尺寸未知（webm / mkv 或文件头不可读，画布按画布比例预览）";
+                ? Loc.Get("editor.video.sizePrefix") + VideoAspectRatio.ToLabel(width, height)
+                : Loc.Get("editor.video.sizePrefix") + Loc.Get("editor.video.sizeUnknown");
         }
     }
 
@@ -719,7 +716,7 @@ public sealed class ComponentItemViewModel : ObservableObject
 
     /// <summary>视频真实像素宽高的可读形式（日志 / 提示用；未知时「未知」）。</summary>
     public string VideoPixelSizeText =>
-        _videoPixelWidth > 0 && _videoPixelHeight > 0 ? _videoPixelWidth + "×" + _videoPixelHeight : "未知";
+        _videoPixelWidth > 0 && _videoPixelHeight > 0 ? _videoPixelWidth + "×" + _videoPixelHeight : Loc.Get("common.unknown");
 
     private VideoCropGeometry.CropFrame CropFrame => VideoCropGeometry.Compute(
         CropThumbnailWidth,
@@ -750,10 +747,10 @@ public sealed class ComponentItemViewModel : ObservableObject
     public double CropTravelY => CropFrame.TravelY;
 
     /// <summary>横向百分比文案（「水平 50%」）。</summary>
-    public string VideoOffsetXText => "水平 " + VideoOffset.ToPercentText(BackgroundVideoOffsetX);
+    public string VideoOffsetXText => Loc.Format("editor.video.offsetXFormat", VideoOffset.ToPercentText(BackgroundVideoOffsetX));
 
     /// <summary>纵向百分比文案（「垂直 35%」）。</summary>
-    public string VideoOffsetYText => "垂直 " + VideoOffset.ToPercentText(BackgroundVideoOffsetY);
+    public string VideoOffsetYText => Loc.Format("editor.video.offsetYFormat", VideoOffset.ToPercentText(BackgroundVideoOffsetY));
 
     /// <summary>缩略图下面的说明：可用时讲清白框的语义，不可用时说明为什么拖不动。</summary>
     public string VideoCropHint
@@ -761,24 +758,24 @@ public sealed class ComponentItemViewModel : ObservableObject
         get
         {
             if (!IsVideoCropAvailable)
-                return $"画面位置只在「铺满并裁切」下起作用。当前是「{VideoStretchLabel}」，画面不会被裁掉、没有可移动的余量 —— 白框拖不动，点上面的按钮改成「铺满并裁切」再来拖。";
+                return Loc.Format("editor.video.cropHint.wrongStretchFormat", VideoStretchLabel);
 
             if (_videoPixelWidth <= 0 || _videoPixelHeight <= 0)
-                return "视频尺寸未知（文件头不可读），算不出画面会溢出多少，白框暂时拖不动；锁屏上仍按居中铺满。";
+                return Loc.Get("editor.video.cropHint.sizeUnknown");
 
             if (CropTravelX < 0.5 && CropTravelY < 0.5)
-                return "视频比例与画布一致，画面没有溢出，白框已铺满缩略图 —— 拖动不会改变可见范围。";
+                return Loc.Get("editor.video.cropHint.noOverflow");
 
-            return "白框就是锁屏上真正看得见的那一块：按住白框拖动，画面比例不变，只是改变裁掉哪一边。";
+            return Loc.Get("editor.video.cropHint.default");
         }
     }
 
     private string VideoStretchLabel => LockScreenBackground.NormalizeVideoStretch(_component.BackgroundVideoStretch) switch
     {
-        "Uniform" => "完整显示，留黑边",
-        "Fill" => "拉伸铺满（不保持比例）",
-        "None" => "原始尺寸居中",
-        _ => "铺满并裁切",
+        "Uniform" => Loc.Get("editor.stretch.uniform"),
+        "Fill" => Loc.Get("editor.stretch.fill"),
+        "None" => Loc.Get("editor.stretch.none"),
+        _ => Loc.Get("editor.stretch.uniformToFillShort"),
     };
 
     /// <summary>
@@ -933,13 +930,13 @@ public sealed class ComponentItemViewModel : ObservableObject
     /// <summary>画布上的背景标记文字（背景本身铺在最底层，标记只是为了能点中它）。</summary>
     public string BackgroundChipText => SelectedMode switch
     {
-        BackgroundMode.Color => "背景 · 纯色 " + BackgroundColor,
-        BackgroundMode.Image => "背景 · 图片" + (string.IsNullOrEmpty(BackgroundImagePath) ? "（未选）" : " · " + Path.GetFileName(BackgroundImagePath)),
-        BackgroundMode.WallpaperEngine => "背景 · Wallpaper Engine",
-        BackgroundMode.WallpaperEngineVideo => "背景 · WE 视频壁纸"
-            + (string.IsNullOrEmpty(BackgroundWeVideoPath) ? "（未选）" : " · " + BackgroundWeVideoFileName),
-        BackgroundMode.Transparent => "背景 · 透明",
-        _ => "背景 · 未启用",
+        BackgroundMode.Color => Loc.Get("editor.bgChip.colorPrefix") + BackgroundColor,
+        BackgroundMode.Image => Loc.Get("editor.bgChip.image") + (string.IsNullOrEmpty(BackgroundImagePath) ? Loc.Get("editor.bgChip.unselected") : " · " + Path.GetFileName(BackgroundImagePath)),
+        BackgroundMode.WallpaperEngine => Loc.Get("editor.bgChip.we"),
+        BackgroundMode.WallpaperEngineVideo => Loc.Get("editor.bgChip.weVideo")
+            + (string.IsNullOrEmpty(BackgroundWeVideoPath) ? Loc.Get("editor.bgChip.unselected") : " · " + BackgroundWeVideoFileName),
+        BackgroundMode.Transparent => Loc.Get("editor.bgChip.transparent"),
+        _ => Loc.Get("editor.bgChip.disabled"),
     };
 
     /// <summary>背景字段变了：刷新属性面板里的显隐、状态说明与画布标记。</summary>
@@ -967,8 +964,8 @@ public sealed class ComponentItemViewModel : ObservableObject
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "选择锁屏背景图片",
-            Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|所有文件|*.*",
+            Title = Loc.Get("editor.dialog.pickBackgroundTitle"),
+            Filter = Loc.Get("editor.dialog.imageFilter"),
             CheckFileExists = true,
         };
 
@@ -1138,11 +1135,11 @@ public sealed class ComponentItemViewModel : ObservableObject
     {
         ComponentKind.Brand => "ABSENTIA",
         ComponentKind.Clock => FormatNow(_component.Format is { Length: > 0 } clock ? clock : "HH:mm", CultureInfo.InvariantCulture),
-        ComponentKind.Date => FormatNow(_component.Format is { Length: > 0 } date ? date : "yyyy年M月d日 dddd", Zh),
-        ComponentKind.Status => "主人不在",
-        ComponentKind.Subtitle => "检测到人脸后自动恢复",
-        ComponentKind.ModeLabel => "Topmost 遮罩",
-        ComponentKind.Text => string.IsNullOrEmpty(_component.Text) ? "（空文本）" : _component.Text,
+        ComponentKind.Date => FormatNow(_component.Format is { Length: > 0 } date ? date : Loc.Get("format.date.long"), CultureInfo.CurrentUICulture),
+        ComponentKind.Status => Loc.Get("overlay.absent.title"),
+        ComponentKind.Subtitle => Loc.Get("overlay.absent.subtitle"),
+        ComponentKind.ModeLabel => Loc.Get("mode.topmost.label"),
+        ComponentKind.Text => string.IsNullOrEmpty(_component.Text) ? Loc.Get("editor.text.emptyPlaceholder") : _component.Text,
         _ => string.Empty,
     };
 

@@ -1,4 +1,5 @@
 using System.IO;
+using Absentia.App.Localization;
 using Absentia.Core;
 using OpenCvSharp;
 
@@ -89,7 +90,7 @@ public sealed class CaptureInference : IDisposable
 
         if (!File.Exists(yunetPath) || !File.Exists(sfacePath))
         {
-            LastError = "模型文件缺失：" + (File.Exists(yunetPath) ? sfacePath : yunetPath);
+            LastError = Loc.Get("camera.error.modelsMissingPrefix") + (File.Exists(yunetPath) ? sfacePath : yunetPath);
             Log.Error(LastError);
             IsAvailable = false;
             return false;
@@ -106,7 +107,7 @@ public sealed class CaptureInference : IDisposable
             using var probe = new Mat();
             if (_cap is null || !_cap.Read(probe) || probe.Empty())
             {
-                LastError = "摄像头没有画面输出";
+                LastError = Loc.Get("camera.error.noFrames");
                 Log.Error(LastError);
                 IsAvailable = false;
                 return false;
@@ -124,7 +125,7 @@ public sealed class CaptureInference : IDisposable
         }
         catch (Exception ex)
         {
-            LastError = "模型/检测器初始化失败：" + ex.Message;
+            LastError = Loc.Get("camera.error.modelInitFailedPrefix") + ex.Message;
             Log.Error(LastError);
             _cap?.Dispose();
             _cap = null;
@@ -244,7 +245,7 @@ public sealed class CaptureInference : IDisposable
                 {
                     _cap.Dispose();
                     _cap = null;
-                    LastError = "摄像头打开失败（可能被其它程序占用）";
+                    LastError = Loc.Get("camera.error.openFailedBusy");
                     Log.Warn(LastError);
                     return false;
                 }
@@ -259,7 +260,7 @@ public sealed class CaptureInference : IDisposable
         }
         catch (Exception ex)
         {
-            LastError = "摄像头打开异常：" + ex.Message;
+            LastError = Loc.Get("camera.error.openExceptionPrefix") + ex.Message;
             Log.Warn(LastError);
             return false;
         }
@@ -278,7 +279,7 @@ public sealed class CaptureInference : IDisposable
             if (!cap.Open(_cameraUrl!, VideoCaptureAPIs.FFMPEG) || !cap.IsOpened())
             {
                 cap.Dispose();
-                LastError = "摄像头流打开失败：" + _cameraUrl;
+                LastError = Loc.Get("camera.error.streamOpenFailedPrefix") + _cameraUrl;
                 Log.Warn(LastError);
                 return false;
             }
@@ -293,7 +294,7 @@ public sealed class CaptureInference : IDisposable
         }
         catch (Exception ex)
         {
-            LastError = "摄像头流打开异常：" + ex.Message;
+            LastError = Loc.Get("camera.error.streamOpenExceptionPrefix") + ex.Message;
             Log.Warn(LastError);
             return false;
         }

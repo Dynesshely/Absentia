@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Input;
 using Absentia.App.Chrome;
+using Absentia.App.Localization;
 using Absentia.App.ViewModels;
 using Absentia.Core;
 
@@ -78,8 +79,8 @@ public partial class WallpaperEngineVideoPickerWindow : ChromeWindow
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "选择 Wallpaper Engine 导出的 .mpkg",
-            Filter = "Wallpaper Engine 壁纸包 (*.mpkg)|*.mpkg|所有文件 (*.*)|*.*",
+            Title = Loc.Get("wePicker.dialog.title"),
+            Filter = Loc.Get("wePicker.dialog.filter"),
             CheckFileExists = true,
             Multiselect = false,
         };

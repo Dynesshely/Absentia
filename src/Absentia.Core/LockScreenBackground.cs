@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -282,21 +284,21 @@ public static class LockScreenBackground
     public static string Describe(LockScreenComponent? component)
     {
         if (component is null || component.Kind != ComponentKind.Background)
-            return "没有背景组件";
+            return CoreLoc.Get("background.describe.noComponent", "没有背景组件");
 
         return component.BackgroundMode switch
         {
-            BackgroundMode.None => "不画背景",
-            BackgroundMode.Color => "纯色 " + NormalizeColor(component.BackgroundColor),
+            BackgroundMode.None => CoreLoc.Get("background.describe.none", "不画背景"),
+            BackgroundMode.Color => CoreLoc.Get("background.describe.colorPrefix", "纯色 ") + NormalizeColor(component.BackgroundColor),
             BackgroundMode.Image => ResolveImagePath(component) is { } path
-                ? "图片 " + Path.GetFileName(path)
-                : "图片（路径不可用，退回纯色）",
-            BackgroundMode.WallpaperEngine => "Wallpaper Engine 动态壁纸",
+                ? CoreLoc.Get("background.describe.imagePrefix", "图片 ") + Path.GetFileName(path)
+                : CoreLoc.Get("background.describe.imageUnavailable", "图片（路径不可用，退回纯色）"),
+            BackgroundMode.WallpaperEngine => CoreLoc.Get("background.describe.wallpaperEngine", "Wallpaper Engine 动态壁纸"),
             BackgroundMode.WallpaperEngineVideo => ResolveVideoPath(component) is { } video
-                ? "Wallpaper Engine 视频壁纸 " + Path.GetFileName(video)
-                : "Wallpaper Engine 视频壁纸（路径不可用，退回纯色）",
-            BackgroundMode.Transparent => "透明（透出系统锁屏壁纸 / Wallpaper Engine）",
-            _ => "不画背景",
+                ? CoreLoc.Get("background.describe.videoPrefix", "Wallpaper Engine 视频壁纸 ") + Path.GetFileName(video)
+                : CoreLoc.Get("background.describe.videoUnavailable", "Wallpaper Engine 视频壁纸（路径不可用，退回纯色）"),
+            BackgroundMode.Transparent => CoreLoc.Get("background.describe.transparent", "透明（透出系统锁屏壁纸 / Wallpaper Engine）"),
+            _ => CoreLoc.Get("background.describe.none", "不画背景"),
         };
     }
 }

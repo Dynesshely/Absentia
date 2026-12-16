@@ -1,5 +1,6 @@
 using System.Windows.Media;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.App.Services;
 using Absentia.Core;
@@ -74,7 +75,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     private ICameraPreviewService? _camera;
     private DispatcherTimer? _probeTimer;
     private ImageSource? _previewImage;
-    private string _cameraStatusText = "尚未检查摄像头。";
+    private string _cameraStatusText = Loc.Get("setup.camera.notChecked");
     private bool _faceDetected;
     private bool _cameraAvailable;
     private bool _cameraCheckPassed;
@@ -106,10 +107,10 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         _steps =
         [
-            new(1, "欢迎", "它做什么、不做什么"),
-            new(2, "账户密码", "可选 · TPM 封装"),
-            new(3, "摄像头检查", "确认能开到画面"),
-            new(4, "完成", "检查结果并启动"),
+            new(1, Loc.Get("setup.step.welcome.title"), Loc.Get("setup.step.welcome.desc")),
+            new(2, Loc.Get("setup.step.password.title"), Loc.Get("setup.step.password.desc")),
+            new(3, Loc.Get("setup.step.camera.title"), Loc.Get("setup.step.camera.desc")),
+            new(4, Loc.Get("setup.step.done.title"), Loc.Get("setup.step.done.desc")),
         ];
 
         var availability = _tpm.CheckAvailability();
@@ -145,13 +146,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     public string StepHeader => _step switch
     {
-        SetupStep.Welcome => "欢迎",
-        SetupStep.Password => "账户密码",
-        SetupStep.Camera => "摄像头检查",
-        _ => "完成",
+        SetupStep.Welcome => Loc.Get("setup.step.welcome.title"),
+        SetupStep.Password => Loc.Get("setup.step.password.title"),
+        SetupStep.Camera => Loc.Get("setup.step.camera.title"),
+        _ => Loc.Get("setup.step.done.title"),
     };
 
-    public string StepIndicator => $"第 {StepNumber} 步 / 共 {TotalSteps} 步 · {StepHeader}";
+    public string StepIndicator => Loc.Format("setup.stepIndicatorFormat", StepNumber, TotalSteps, StepHeader);
 
     public double StepProgress => StepNumber * 100.0 / TotalSteps;
 
@@ -165,9 +166,9 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     public string PrimaryActionText => _step switch
     {
-        SetupStep.Welcome => "开始",
-        SetupStep.Done => "启动 Absentia",
-        _ => "下一步",
+        SetupStep.Welcome => Loc.Get("setup.action.start"),
+        SetupStep.Done => Loc.Get("setup.action.launch"),
+        _ => Loc.Get("setup.action.next"),
     };
 
     public bool CanGoBack => _step is SetupStep.Password or SetupStep.Camera;
@@ -178,7 +179,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         _ => true,
     };
 
-    public string BackButtonHint => CanGoBack ? string.Empty : "已是第一步";
+    public string BackButtonHint => CanGoBack ? string.Empty : Loc.Get("setup.back.firstStep");
 
     // ---------------- 只读展示文案（给新引导界面的徽标 / 键值卡片） ----------------
 
@@ -186,30 +187,30 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     public string TpmBadgeText => _tpmAvailability switch
     {
-        TpmSealAvailability.Available => "可用",
-        TpmSealAvailability.NeedsElevation => "需授权",
-        _ => "不可用",
+        TpmSealAvailability.Available => Loc.Get("setup.tpm.available"),
+        TpmSealAvailability.NeedsElevation => Loc.Get("setup.tpm.needsElevation"),
+        _ => Loc.Get("setup.tpm.unavailable"),
     };
 
     public string SealStateText => PasswordSealed
-        ? "已封装到本机 · 换机器需重新封装"
-        : "尚未封装";
+        ? Loc.Get("setup.tpm.sealedLocal")
+        : Loc.Get("setup.tpm.notSealed");
 
-    public string PasswordBadgeText => PasswordSealed ? "已封装" : "已跳过";
+    public string PasswordBadgeText => PasswordSealed ? Loc.Get("setup.password.sealed") : Loc.Get("setup.password.skipped");
 
     public bool CameraCheckPassed => _cameraCheckPassed;
 
-    public string CameraBadgeText => _cameraCheckPassed ? "通过" : "未就绪";
+    public string CameraBadgeText => _cameraCheckPassed ? Loc.Get("setup.camera.passed") : Loc.Get("setup.camera.notReady");
 
     public bool HasFaceTemplate => _hasFaceTemplate;
 
-    public string FaceBadgeText => _hasFaceTemplate ? "已有" : "待补";
+    public string FaceBadgeText => _hasFaceTemplate ? Loc.Get("setup.face.exists") : Loc.Get("setup.face.missing");
 
     public string LockModeSummary => _settings.Lock.Mode switch
     {
-        LockScreenMode.Topmost => "仅 Topmost 遮罩",
-        LockScreenMode.WinlogonOverlay => "系统锁屏 + Winlogon overlay",
-        _ => $"先遮罩，{_settings.Lock.OverlaySwitchSec} 秒后转系统锁屏",
+        LockScreenMode.Topmost => Loc.Get("setup.lockmode.topmostOnly"),
+        LockScreenMode.WinlogonOverlay => Loc.Get("setup.lockmode.winlogon"),
+        _ => Loc.Format("setup.lockmode.hybridFormat", _settings.Lock.OverlaySwitchSec),
     };
 
     // ---------------- 密码页 ----------------
@@ -329,7 +330,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _cameraAvailable, value);
     }
 
-    public string FaceStatusText => !CameraAvailable ? "摄像头未就绪" : FaceDetected ? "检测到人脸" : "画面中没有人脸";
+    public string FaceStatusText => !CameraAvailable ? Loc.Get("setup.faceStatus.cameraNotReady") : FaceDetected ? Loc.Get("setup.faceStatus.detected") : Loc.Get("setup.faceStatus.none");
 
     // ---------------- 完成页 ----------------
 
@@ -401,12 +402,12 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         // 先验证密码，避免把错密码封进 TPM（那会让自动解锁永远失败且难排查）
         if (!Services.CredentialValidator.Validate(Password, out var validationError))
         {
-            TpmStatusText = "密码校验失败：" + validationError;
+            TpmStatusText = Loc.Get("setup.password.validationFailedPrefix") + validationError;
             return;
         }
 
         IsSealing = true;
-        TpmStatusText = "正在唤起管理员授权…（请在 UAC 弹窗里选择「是」）";
+        TpmStatusText = Loc.Get("setup.password.elevating");
 
         try
         {
@@ -428,7 +429,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             Log.Error("TPM 封装失败：" + ex);
-            TpmStatusText = "TPM 封装失败：" + ex.Message;
+            TpmStatusText = Loc.Get("setup.tpm.failedPrefix") + ex.Message;
             PasswordSealed = false;
         }
         finally
@@ -492,7 +493,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         if (_camera is not null)
             return;
 
-        CameraStatusText = "正在打开摄像头…";
+        CameraStatusText = Loc.Get("setup.camera.opening");
         _camera = _cameraFactory();
         _camera.FrameReady += OnFrameReady;
 
@@ -500,13 +501,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         {
             CameraAvailable = false;
             FaceDetected = false;
-            CameraStatusText = "摄像头不可用：" + (_camera.LastError ?? "未知原因")
-                               + "。如果是常驻检测正在占用摄像头，引导里就只能看到这个提示；可以先继续，完成后再从托盘菜单确认。";
+            CameraStatusText = Loc.Get("setup.camera.unavailablePrefix") + (_camera.LastError ?? Loc.Get("common.unknownReason"))
+                               + Loc.Get("setup.camera.unavailableSuffix");
             return;
         }
 
         CameraAvailable = true;
-        CameraStatusText = "摄像头已打开，正在检测人脸…";
+        CameraStatusText = Loc.Get("setup.camera.opened");
 
         _probeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _probeTimer.Tick += (_, _) => ProbeFaces();
@@ -524,8 +525,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         FaceDetected = probe.FaceCount > 0;
         CameraStatusText = FaceDetected
-            ? $"检测到人脸（{probe.FaceCount} 张），可以用它作为在场依据。"
-            : "画面中没有检测到人脸，请确认人和镜头的位置。";
+            ? Loc.Format("setup.camera.facesDetectedFormat", probe.FaceCount)
+            : Loc.Get("setup.camera.noFace");
     }
 
     private void OnFrameReady(ImageSource frame) => PreviewImage = frame;
@@ -561,18 +562,18 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     private void BuildSummary()
     {
         PasswordSummary = PasswordSealed
-            ? "已用 TPM 封装：识别到主人后由凭据提供程序自动解锁，密文在 " + _tpm.OutputPath
-            : "已跳过：锁屏后需要手动输入本机账户密码才能解锁。";
+            ? Loc.Format("setup.summary.passwordSealedFormat", _tpm.OutputPath)
+            : Loc.Get("setup.summary.passwordSkipped");
 
         CameraSummary = string.IsNullOrWhiteSpace(_settings.Camera.Url)
-            ? $"本地摄像头，设备序号 {_settings.Camera.Index}"
-            : "网络摄像头流：" + _settings.Camera.Url;
+            ? Loc.Format("setup.summary.cameraLocalFormat", _settings.Camera.Index)
+            : Loc.Get("setup.summary.cameraUrlPrefix") + _settings.Camera.Url;
 
         var template = _templateStore.Load();
         _hasFaceTemplate = template is { SampleCount: > 0 };
         FaceSummary = _hasFaceTemplate
-            ? $"已有人脸模板（{template!.SampleCount} 张样本）"
-            : "尚未录入人脸，可以从托盘菜单「重新录入人脸」开始。";
+            ? Loc.Format("setup.summary.faceTemplateFormat", template!.SampleCount)
+            : Loc.Get("setup.summary.faceMissing");
         OnPropertyChanged(nameof(HasFaceTemplate));
         OnPropertyChanged(nameof(FaceBadgeText));
     }

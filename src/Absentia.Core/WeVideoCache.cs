@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -118,7 +120,7 @@ public static class WeVideoCache
 
         if (string.IsNullOrWhiteSpace(mpkgPath))
         {
-            error = "没有指定 mpkg 路径";
+            error = CoreLoc.Get("mpkgReader.noPath", "没有指定 mpkg 路径");
             return false;
         }
 
@@ -129,7 +131,7 @@ public static class WeVideoCache
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "mpkg 路径不合法：" + ex.Message;
+            error = CoreLoc.Get("mpkgReader.invalidPathPrefix", "mpkg 路径不合法：") + ex.Message + ex.Message;
             return false;
         }
 
@@ -138,7 +140,7 @@ public static class WeVideoCache
             var info = new FileInfo(fullPath);
             if (!info.Exists)
             {
-                error = "找不到这个 mpkg 文件：" + fullPath;
+                error = CoreLoc.Get("mpkgReader.fileNotFoundPrefix", "找不到这个 mpkg 文件：") + fullPath + fullPath;
                 return false;
             }
 
@@ -147,7 +149,7 @@ public static class WeVideoCache
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "读取 mpkg 文件信息失败：" + ex.Message;
+            error = CoreLoc.Get("weCache.fileInfoFailedPrefix", "读取 mpkg 文件信息失败：") + ex.Message + ex.Message;
             return false;
         }
     }

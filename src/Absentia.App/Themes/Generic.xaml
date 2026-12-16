@@ -1,6 +1,7 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:chrome="clr-namespace:Absentia.App.Chrome">
+                    xmlns:chrome="clr-namespace:Absentia.App.Chrome"
+                     xmlns:loc="clr-namespace:Absentia.App.Localization">
 
     <!-- 标题栏按钮在应用级样式字典里（ChromeCaptionButton / ChromeCaptionCloseButton），
          这里合并进来让主题字典也能解析到。 -->
@@ -45,7 +46,9 @@
                                                 Visibility="{Binding HeaderContent, RelativeSource={RelativeSource TemplatedParent},
                                                                      Converter={StaticResource NullToVis}, ConverterParameter=invert}">
                                         <Image x:Name="TitleIcon" Source="{TemplateBinding Icon}" Width="18" Height="18"
-                                               Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                               Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"
+                                               Visibility="{Binding Icon, RelativeSource={RelativeSource TemplatedParent},
+                                                                    Converter={StaticResource NullToVis}}"/>
                                         <TextBlock Text="{TemplateBinding Title}" VerticalAlignment="Center"
                                                    Foreground="{TemplateBinding TitleBarForeground}"
                                                    FontSize="{StaticResource FontSizeSmall}"/>
@@ -60,16 +63,16 @@
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                                 WindowChrome.IsHitTestVisibleInChrome="True">
                                         <Button x:Name="PART_MinButton" Style="{StaticResource ChromeCaptionButton}"
-                                                ToolTip="最小化">
+                                                ToolTip="{loc:Loc chrome.minimize}">
                                             <TextBlock Text="&#xE921;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
                                         </Button>
                                         <Button x:Name="PART_MaxButton" Style="{StaticResource ChromeCaptionButton}"
-                                                ToolTip="最大化">
+                                                ToolTip="{loc:Loc chrome.maximize}">
                                             <TextBlock x:Name="PART_MaxGlyph" Text="&#xE922;"
                                                        FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
                                         </Button>
                                         <Button x:Name="PART_CloseButton" Style="{StaticResource ChromeCaptionCloseButton}"
-                                                ToolTip="关闭">
+                                                ToolTip="{loc:Loc common.close}">
                                             <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlyphFont}" FontSize="10"/>
                                         </Button>
                                     </StackPanel>
@@ -84,9 +87,6 @@
                         <Trigger Property="WindowState" Value="Maximized">
                             <Setter TargetName="PART_RootBorder" Property="BorderThickness" Value="0"/>
                         </Trigger>
-                        <DataTrigger Binding="{Binding Icon, RelativeSource={RelativeSource TemplatedParent}}" Value="{x:Null}">
-                            <Setter TargetName="TitleIcon" Property="Visibility" Value="Collapsed"/>
-                        </DataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

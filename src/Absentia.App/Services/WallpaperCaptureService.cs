@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.Core;
 using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
@@ -72,7 +74,7 @@ public sealed class WallpaperCaptureService
 
     private int _referenceCount;
     private bool _running;
-    private string _status = "未启动";
+    private string _status = Loc.Get("wallpaperCapture.status.idle");
 
     private GraphicsCaptureItem? _item;
     private Direct3D11CaptureFramePool? _pool;
@@ -184,7 +186,7 @@ public sealed class WallpaperCaptureService
 
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
         {
-            Status = "系统不支持 Windows.Graphics.Capture（需要 Windows 10 1803+）";
+            Status = Loc.Get("wallpaperCapture.unsupported");
             Log.Warn("壁纸捕获：" + Status);
             return;
         }
@@ -193,14 +195,14 @@ public sealed class WallpaperCaptureService
         {
             if (!GraphicsCaptureSession.IsSupported())
             {
-                Status = "系统报告不支持 Windows.Graphics.Capture（可能被组策略或虚拟化环境禁用）";
+                Status = Loc.Get("wallpaperCapture.reportedUnsupported");
                 Log.Warn("壁纸捕获：" + Status);
                 return;
             }
         }
         catch (Exception ex)
         {
-            Status = "Windows.Graphics.Capture 不可用：" + ex.Message;
+            Status = Loc.Get("wallpaperCapture.unavailablePrefix") + ex.Message;
             Log.Warn("壁纸捕获：" + Status);
             return;
         }
@@ -210,7 +212,7 @@ public sealed class WallpaperCaptureService
             var device = EnsureDevice();
             if (device is null)
             {
-                Status = _deviceError ?? "创建 Direct3D 设备失败";
+                Status = _deviceError ?? Loc.Get("wallpaperCapture.deviceCreateFailed");
                 Log.Warn("壁纸捕获：" + Status);
                 return;
             }
@@ -218,7 +220,7 @@ public sealed class WallpaperCaptureService
             var interop = EnsureItemInterop();
             if (interop is null)
             {
-                Status = "无法取得 GraphicsCaptureItem 的互操作工厂";
+                Status = Loc.Get("wallpaperCapture.noInteropFactory");
                 Log.Warn("壁纸捕获：" + Status);
                 return;
             }
@@ -226,7 +228,7 @@ public sealed class WallpaperCaptureService
             var target = FindDesktopRenderTarget();
             if (target.Handle == IntPtr.Zero)
             {
-                Status = "找不到桌面壁纸窗口（Progman / WorkerW）";
+                Status = Loc.Get("wallpaperCapture.noDesktopWindow");
                 Log.Warn("壁纸捕获：" + Status);
                 return;
             }
@@ -235,7 +237,7 @@ public sealed class WallpaperCaptureService
             var hr = interop.CreateForWindow(target.Handle, ref iid, out var itemPtr);
             if (hr < 0 || itemPtr == IntPtr.Zero)
             {
-                Status = $"CreateForWindow 失败（0x{hr:X8}，窗口 {target.Description}）";
+                Status = Loc.Format("wallpaperCapture.createForWindowFailedFormat", hr.ToString("X8", CultureInfo.InvariantCulture), target.Description);
                 Log.Warn("壁纸捕获：" + Status);
                 return;
             }
@@ -252,7 +254,7 @@ public sealed class WallpaperCaptureService
 
             if (item.Size.Width <= 0 || item.Size.Height <= 0)
             {
-                Status = "桌面壁纸窗口尺寸为 0";
+                Status = Loc.Get("wallpaperCapture.zeroSize");
                 Log.Warn("壁纸捕获：" + Status);
                 return;
             }
@@ -289,14 +291,14 @@ public sealed class WallpaperCaptureService
             _running = true;
 
             Status = target.IsWallpaperEngine
-                ? $"已连接 Wallpaper Engine 渲染层（{target.Description}，{_sourceWidth}×{_sourceHeight} → {_targetWidth}×{_targetHeight} @ {TargetFps:0}fps）"
-                : $"已连接桌面壁纸窗口（{target.Description}，未检测到 Wallpaper Engine 渲染层，画面为当前 Windows 壁纸）";
+                ? Loc.Format("wallpaperCapture.connectedWeFormat", target.Description, _sourceWidth, _sourceHeight, _targetWidth, _targetHeight, TargetFps)
+                : Loc.Format("wallpaperCapture.connectedDesktopFormat", target.Description);
 
             Log.Info("壁纸捕获：" + Status);
         }
         catch (Exception ex)
         {
-            Status = "启动壁纸捕获失败：" + ex.Message;
+            Status = Loc.Get("wallpaperCapture.startFailedPrefix") + ex.Message;
             Log.Error("壁纸捕获：" + ex);
             StopCapture();
         }
@@ -361,9 +363,9 @@ public sealed class WallpaperCaptureService
         Frame = null;
 
         if (_referenceCount > 0)
-            Status = "壁纸捕获已停止（等待重试）";
+            Status = Loc.Get("wallpaperCapture.stoppedWaiting");
         else
-            Status = "未启动";
+            Status = Loc.Get("wallpaperCapture.status.idle");
     }
 
     private void OnTargetClosed(GraphicsCaptureItem sender, object args)
@@ -619,7 +621,7 @@ public sealed class WallpaperCaptureService
         {
             var renderWorker = FindWindowEx(IntPtr.Zero, defViewOwner, "WorkerW", null);
             if (renderWorker != IntPtr.Zero && renderWorker != progman)
-                return new CaptureTarget(renderWorker, "WorkerW（经典 Wallpaper Engine 渲染层）", true);
+                return new CaptureTarget(renderWorker, Loc.Get("wallpaperCapture.target.workerW"), true);
         }
 
         var root = progman != IntPtr.Zero ? progman : defViewOwner;
@@ -639,7 +641,7 @@ public sealed class WallpaperCaptureService
                 return true;
             }, IntPtr.Zero);
 
-            return new CaptureTarget(root, hasWpe ? "Progman（含 Wallpaper Engine 的 WPEDesktopDX11Window）" : "Progman", hasWpe);
+            return new CaptureTarget(root, hasWpe ? Loc.Get("wallpaperCapture.target.progmanWpe") : "Progman", hasWpe);
         }
 
         return default;
@@ -670,7 +672,7 @@ public sealed class WallpaperCaptureService
                 out var d3dDevice, out _, out _);
             if (hr < 0)
             {
-                _deviceError = $"D3D11CreateDevice 失败（0x{hr:X8}）";
+                _deviceError = Loc.Format("wallpaperCapture.d3d11CreateDeviceFailedFormat", hr.ToString("X8", CultureInfo.InvariantCulture));
                 return null;
             }
 
@@ -680,7 +682,7 @@ public sealed class WallpaperCaptureService
                 hr = Marshal.QueryInterface(d3dDevice, in iid, out var dxgiDevice);
                 if (hr < 0)
                 {
-                    _deviceError = $"IDXGIDevice 查询失败（0x{hr:X8}）";
+                    _deviceError = Loc.Format("wallpaperCapture.dxgiQueryFailedFormat", hr.ToString("X8", CultureInfo.InvariantCulture));
                     return null;
                 }
 
@@ -689,7 +691,7 @@ public sealed class WallpaperCaptureService
                     hr = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice, out var inspectable);
                     if (hr < 0)
                     {
-                        _deviceError = $"CreateDirect3D11DeviceFromDXGIDevice 失败（0x{hr:X8}）";
+                        _deviceError = Loc.Format("wallpaperCapture.createDeviceFromDxgiFailedFormat", hr.ToString("X8", CultureInfo.InvariantCulture));
                         return null;
                     }
 
@@ -716,7 +718,7 @@ public sealed class WallpaperCaptureService
         }
         catch (Exception ex)
         {
-            _deviceError = "创建 Direct3D 设备失败：" + ex.Message;
+            _deviceError = Loc.Get("wallpaperCapture.deviceCreateExceptionPrefix") + ex.Message;
             return null;
         }
     }

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.Core;
 using OpenCvSharp;
 
@@ -113,7 +114,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
 
         if (!File.Exists(_yunetPath) || !File.Exists(_sfacePath))
         {
-            LastError = "模型文件缺失：" + (File.Exists(_yunetPath) ? _sfacePath : _yunetPath);
+            LastError = Loc.Get("camera.error.modelsMissingPrefix") + (File.Exists(_yunetPath) ? _sfacePath : _yunetPath);
             Log.Error("摄像头预览：" + LastError);
             return false;
         }
@@ -221,7 +222,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
         }
         catch (Exception ex)
         {
-            LastError = "预览转码失败：" + ex.Message;
+            LastError = Loc.Get("camera.error.transcodePrefix") + ex.Message;
             Log.Error("预览：共享帧处理失败 - " + ex.Message);
             frame.Dispose();
             return;
@@ -266,7 +267,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
         if (!StartOwnCapture())
         {
             IsRunning = false;
-            LastError ??= "摄像头不可用";
+            LastError ??= Loc.Get("camera.unavailable");
             Log.Error("预览：退回自开摄像头也失败 - " + LastError);
         }
     }
@@ -300,7 +301,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
             {
                 if (!_cap.Open(_settings.Camera.Url, VideoCaptureAPIs.FFMPEG) || !_cap.IsOpened())
                 {
-                    LastError = "摄像头流打开失败：" + _settings.Camera.Url;
+                    LastError = Loc.Get("camera.error.streamOpenFailedPrefix") + _settings.Camera.Url;
                     CleanupCapture();
                     return false;
                 }
@@ -316,7 +317,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
                     _cap = new VideoCapture();
                     if (!_cap.Open(_settings.Camera.Index, VideoCaptureAPIs.MSMF) || !_cap.IsOpened())
                     {
-                        LastError = "摄像头打开失败（可能被其它程序占用）";
+                        LastError = Loc.Get("camera.error.openFailedBusy");
                         Log.Warn("摄像头预览：DSHOW 与 MSMF 都打不开 index=" + _settings.Camera.Index);
                         CleanupCapture();
                         return false;
@@ -330,7 +331,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
             using var probe = new Mat();
             if (!_cap.Read(probe) || probe.Empty())
             {
-                LastError = "摄像头没有画面输出";
+                LastError = Loc.Get("camera.error.noFrames");
                 CleanupCapture();
                 return false;
             }
@@ -340,7 +341,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
         }
         catch (Exception ex)
         {
-            LastError = "摄像头/模型初始化失败：" + ex.Message;
+            LastError = Loc.Get("camera.error.initFailedPrefix") + ex.Message;
             Log.Error("摄像头预览初始化失败：" + ex.Message);
             CleanupCapture();
             return false;
@@ -391,7 +392,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
         }
         catch (Exception ex)
         {
-            LastError = "预览转码失败：" + ex.Message;
+            LastError = Loc.Get("camera.error.transcodePrefix") + ex.Message;
             return;
         }
 
@@ -431,7 +432,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
         }
         catch (Exception ex)
         {
-            LastError = "人脸检测失败：" + ex.Message;
+            LastError = Loc.Get("camera.error.faceDetectionFailedPrefix") + ex.Message;
             return new FaceProbe(false, 0);
         }
     }
@@ -440,7 +441,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
     {
         var snapshot = SnapshotFrame();
         if (snapshot is null)
-            return new FeatureCapture(false, null, "还没有画面，稍等一秒。");
+            return new FeatureCapture(false, null, Loc.Get("enroll.capture.wait"));
 
         try
         {
@@ -449,7 +450,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
                 lock (_modelGate)
                 {
                     if (_detector is null || _recognizer is null)
-                        return new FeatureCapture(false, null, "摄像头未就绪。");
+                        return new FeatureCapture(false, null, Loc.Get("enroll.capture.notReady"));
 
                     using var resized = new Mat();
                     using var faces = new Mat();
@@ -458,7 +459,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
 
                     var rows = faces.Cols == 15 ? faces.Rows : 0;
                     if (rows == 0)
-                        return new FeatureCapture(false, null, "没有检测到人脸，正对摄像头再试。");
+                        return new FeatureCapture(false, null, Loc.Get("enroll.capture.noFace"));
 
                     // 多张人脸时取面积最大的那张
                     var bestIdx = 0;
@@ -483,7 +484,7 @@ public sealed class CameraPreviewService : ICameraPreviewService
         catch (Exception ex)
         {
             Log.Error("采集失败：" + ex.Message);
-            return new FeatureCapture(false, null, "采集失败：" + ex.Message);
+            return new FeatureCapture(false, null, Loc.Get("enroll.capture.failedPrefix") + ex.Message);
         }
     }
 

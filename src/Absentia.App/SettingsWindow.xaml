@@ -5,12 +5,13 @@
                      xmlns:vm="clr-namespace:Absentia.App.ViewModels"
                      xmlns:core="clr-namespace:Absentia.Core;assembly=Absentia.Core"
                      xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
-                     Title="Absentia 设置"
+                     Title="{loc:Loc settings.window.title}"
                      Height="760" Width="1120"
                      MinHeight="640" MinWidth="960"
                      WindowStartupLocation="CenterScreen"
                      Background="{StaticResource Bg}"
-                     Icon="pack://application:,,,/assets/app.ico">
+                     Icon="pack://application:,,,/assets/app.ico"
+                     xmlns:loc="clr-namespace:Absentia.App.Localization">
     <!--
         静默守夜 / 青瓷 · 设置主窗口（对应设计 demo ①）
         左侧固定六组导航（默认「概览」），右侧页头 + 设置行 + 常驻页脚。
@@ -153,49 +154,49 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Text="设置" Style="{StaticResource EyebrowTextStyle}" Margin="10,0,10,8"/>
+                <TextBlock Grid.Row="0" Text="{loc:Loc settings.nav.eyebrow}" Style="{StaticResource EyebrowTextStyle}" Margin="10,0,10,8"/>
 
                 <StackPanel Grid.Row="1">
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
                                  IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.Overview}}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE83D;" Style="{StaticResource NavGlyphStyle}"/>
-                            <TextBlock Text="概览" Style="{StaticResource NavTextStyle}"/>
+                            <TextBlock Text="{loc:Loc settings.nav.overview}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
                                  IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.Detection}}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE722;" Style="{StaticResource NavGlyphStyle}"/>
-                            <TextBlock Text="在场判定" Style="{StaticResource NavTextStyle}"/>
+                            <TextBlock Text="{loc:Loc settings.nav.detection}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
                                  IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.Lock}}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE72E;" Style="{StaticResource NavGlyphStyle}"/>
-                            <TextBlock Text="锁屏与遮罩" Style="{StaticResource NavTextStyle}"/>
+                            <TextBlock Text="{loc:Loc settings.nav.lock}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
                                  IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.Layout}}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE8A9;" Style="{StaticResource NavGlyphStyle}"/>
-                            <TextBlock Text="锁屏布局" Style="{StaticResource NavTextStyle}"/>
+                            <TextBlock Text="{loc:Loc common.lockScreenLayout}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
                                  IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.General}}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE713;" Style="{StaticResource NavGlyphStyle}"/>
-                            <TextBlock Text="通用" Style="{StaticResource NavTextStyle}"/>
+                            <TextBlock Text="{loc:Loc settings.nav.general}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
                                  IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.About}}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE946;" Style="{StaticResource NavGlyphStyle}"/>
-                            <TextBlock Text="关于" Style="{StaticResource NavTextStyle}"/>
+                            <TextBlock Text="{loc:Loc settings.nav.about}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                 </StackPanel>
@@ -269,7 +270,7 @@
                                         </Grid.ColumnDefinitions>
 
                                         <StackPanel Grid.Column="0" Margin="0,0,26,0">
-                                            <TextBlock Text="当前状态" Style="{StaticResource EyebrowTextStyle}"/>
+                                            <TextBlock Text="{loc:Loc settings.overview.status.title}" Style="{StaticResource EyebrowTextStyle}"/>
                                             <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                                 <Border Style="{StaticResource StatusDotLiveStyle}" Margin="0,0,12,0"/>
                                                 <TextBlock Text="{Binding LiveStateTitle}"
@@ -279,9 +280,9 @@
                                             <TextBlock Text="{Binding LiveStateDetail}" Style="{StaticResource HintText}"
                                                        Margin="0,7,0,0" HorizontalAlignment="Left" MaxWidth="430"/>
                                             <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                                                <Button Content="调整锁屏布局" Style="{StaticResource SecondaryButton}"
+                                                <Button Content="{loc:Loc settings.overview.quick.layout}" Style="{StaticResource SecondaryButton}"
                                                         Command="{Binding OpenLockScreenEditorCommand}" Margin="0,0,8,0"/>
-                                                <Button Content="重新运行引导" Style="{StaticResource SecondaryButton}"
+                                                <Button Content="{loc:Loc settings.overview.quick.setup}" Style="{StaticResource SecondaryButton}"
                                                         Command="{Binding OpenSetupCommand}"/>
                                             </StackPanel>
                                         </StackPanel>
@@ -294,7 +295,7 @@
                                             <StackPanel>
                                                 <StackPanel Orientation="Horizontal">
                                                     <TextBlock Text="&#xE722;" Style="{StaticResource NavGlyphStyle}" FontSize="12"/>
-                                                    <TextBlock Text="摄像头" Style="{StaticResource EyebrowTextStyle}"
+                                                    <TextBlock Text="{loc:Loc common.camera}" Style="{StaticResource EyebrowTextStyle}"
                                                                Margin="6,0,0,0" VerticalAlignment="Center"/>
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding CameraSummaryTitle}"
@@ -319,7 +320,7 @@
                                 <UniformGrid Columns="4" Rows="1">
                                     <Border Padding="16,14">
                                         <StackPanel>
-                                            <TextBlock Text="锁屏形态" Style="{StaticResource EyebrowTextStyle}"/>
+                                            <TextBlock Text="{loc:Loc common.lockMode}" Style="{StaticResource EyebrowTextStyle}"/>
                                             <TextBlock Text="{Binding LockModeSummary}" FontFamily="{StaticResource UiFont}" FontSize="14"
                                                        Foreground="{StaticResource Fg}" Margin="0,7,0,0"
                                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -330,7 +331,7 @@
                                     </Border>
                                     <Border Padding="16,14" BorderBrush="{StaticResource Line1}" BorderThickness="1,0,0,0">
                                         <StackPanel>
-                                            <TextBlock Text="离开判定" Style="{StaticResource EyebrowTextStyle}"/>
+                                            <TextBlock Text="{loc:Loc settings.detection.leave.title}" Style="{StaticResource EyebrowTextStyle}"/>
                                             <TextBlock Text="{Binding LeaveTimeoutSummary}" FontFamily="{StaticResource UiFont}" FontSize="14"
                                                        Foreground="{StaticResource Fg}" Margin="0,7,0,0"
                                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -341,7 +342,7 @@
                                     </Border>
                                     <Border Padding="16,14" BorderBrush="{StaticResource Line1}" BorderThickness="1,0,0,0">
                                         <StackPanel>
-                                            <TextBlock Text="身份判定" Style="{StaticResource EyebrowTextStyle}"/>
+                                            <TextBlock Text="{loc:Loc settings.detection.identity.title}" Style="{StaticResource EyebrowTextStyle}"/>
                                             <TextBlock Text="{Binding IdentitySummary}" FontFamily="{StaticResource UiFont}" FontSize="14"
                                                        Foreground="{StaticResource Fg}" Margin="0,7,0,0"
                                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -352,7 +353,7 @@
                                     </Border>
                                     <Border Padding="16,14" BorderBrush="{StaticResource Line1}" BorderThickness="1,0,0,0">
                                         <StackPanel>
-                                            <TextBlock Text="升级系统锁屏" Style="{StaticResource EyebrowTextStyle}"/>
+                                            <TextBlock Text="{loc:Loc settings.overview.card.upgrade}" Style="{StaticResource EyebrowTextStyle}"/>
                                             <TextBlock Text="{Binding UpgradeLockSummary}" FontFamily="{StaticResource UiFont}" FontSize="14"
                                                        Foreground="{StaticResource Fg}" Margin="0,7,0,0"
                                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -372,8 +373,8 @@
                                  <StackPanel>
                                      <!-- 快捷操作 -->
                                      <Border Style="{StaticResource HairlineStyle}" Margin="0,26,0,0"/>
-                                     <TextBlock Text="快捷操作" Style="{StaticResource SectionTitle}" Margin="0,20,0,4" HorizontalAlignment="Left"/>
-                                     <TextBlock Text="日常真正会点的三个入口。" Style="{StaticResource HintText}" Margin="0,0,0,2" HorizontalAlignment="Left"/>
+                                     <TextBlock Text="{loc:Loc settings.overview.quick.title}" Style="{StaticResource SectionTitle}" Margin="0,20,0,4" HorizontalAlignment="Left"/>
+                                     <TextBlock Text="{loc:Loc settings.overview.quick.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,2" HorizontalAlignment="Left"/>
                             <!-- 标题行与第一张 tile 之间要留出明确间距（之前 hint 与第一行只差 2px，几乎贴在一起） -->
                             <!-- 三张 tile 的模板各只有顶线，这里在外层补一条底部发丝线，形成闭合边框；
                                  线在 Button 之外，悬停背景不会压到线上，也不会出现双线。 -->
@@ -395,10 +396,10 @@
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="调整锁屏布局" FontFamily="{StaticResource UiFont}"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.layout}" FontFamily="{StaticResource UiFont}"
                                                    FontSize="{StaticResource FontSizeSmall}" FontWeight="Medium"
                                                    Foreground="{StaticResource Fg}"/>
-                                        <TextBlock Text="拖动时钟、状态与提示卡片的位置" Style="{StaticResource HintText}"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.layout.desc}" Style="{StaticResource HintText}"
                                                    FontSize="{StaticResource FontSizeMicro}" Margin="0,2,0,0"/>
                                     </StackPanel>
                                     <TextBlock Grid.Column="2" Text="&#x203A;" FontFamily="{StaticResource UiFont}" FontSize="15"
@@ -420,10 +421,10 @@
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="重新运行首次引导" FontFamily="{StaticResource UiFont}"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.setup.title}" FontFamily="{StaticResource UiFont}"
                                                    FontSize="{StaticResource FontSizeSmall}" FontWeight="Medium"
                                                    Foreground="{StaticResource Fg}"/>
-                                        <TextBlock Text="重走账户密码（TPM 封装）与摄像头检查" Style="{StaticResource HintText}"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.setup.desc}" Style="{StaticResource HintText}"
                                                    FontSize="{StaticResource FontSizeMicro}" Margin="0,2,0,0"/>
                                     </StackPanel>
                                     <TextBlock Grid.Column="2" Text="&#x203A;" FontFamily="{StaticResource UiFont}" FontSize="15"
@@ -445,10 +446,10 @@
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="打开数据目录" FontFamily="{StaticResource UiFont}"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.data.title}" FontFamily="{StaticResource UiFont}"
                                                    FontSize="{StaticResource FontSizeSmall}" FontWeight="Medium"
                                                    Foreground="{StaticResource Fg}"/>
-                                        <TextBlock Text="settings.json、人脸模板与日志都在这里" Style="{StaticResource HintText}"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.data.desc}" Style="{StaticResource HintText}"
                                                    FontSize="{StaticResource FontSizeMicro}" Margin="0,2,0,0"/>
                                     </StackPanel>
                                     <TextBlock Grid.Column="2" Text="&#x203A;" FontFamily="{StaticResource UiFont}" FontSize="15"
@@ -468,7 +469,7 @@
                                     <TextBlock Grid.Column="0" Text="&#xE946;" Style="{StaticResource NavGlyphStyle}" FontSize="12"
                                                VerticalAlignment="Top" Margin="0,1,8,0"/>
                                     <TextBlock Grid.Column="1" Style="{StaticResource HintText}"
-                                               Text="这一页的数值跟着当前编辑实时变化；点页脚「保存」才会写入 settings.json。"/>
+                                               Text="{loc:Loc settings.overview.footerHint}"/>
                                 </Grid>
                             </Border>
                                 </StackPanel>
@@ -522,9 +523,9 @@
                                         <StackPanel Orientation="Horizontal">
                                             <Border Width="6" Height="6" CornerRadius="3" Background="{StaticResource Accent}"
                                                     VerticalAlignment="Center" Margin="0,0,7,0"/>
-                                            <TextBlock Text="实时预览" Style="{StaticResource EyebrowTextStyle}"/>
+                                            <TextBlock Text="{loc:Loc common.livePreview}" Style="{StaticResource EyebrowTextStyle}"/>
                                         </StackPanel>
-                                        <TextBlock Text="共享主程序的常驻抓帧，不额外占用摄像头。" Style="{StaticResource HintText}"
+                                        <TextBlock Text="{loc:Loc settings.detection.preview.desc}" Style="{StaticResource HintText}"
                                                    Margin="0,8,0,0" HorizontalAlignment="Left"/>
                                         <TextBlock Text="{Binding PreviewStatusText}" Style="{StaticResource HintText}"
                                                    Margin="0,10,0,0" HorizontalAlignment="Left"
@@ -533,15 +534,15 @@
                                 </Grid>
                             </Border>
 
-                            <TextBlock Text="摄像头" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="选择设备，或改用网络流。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc common.camera}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.detection.camera.desc}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="摄像头设备" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.camera.device}" Style="{StaticResource RowLabelStyle}"/>
                                     <TextBlock Text="{Binding CameraSelectionNote}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
@@ -552,7 +553,7 @@
                                                   SelectedItem="{Binding SelectedCameraDevice, Mode=TwoWay}"
                                                   ItemTemplate="{StaticResource DisplayNameItemTemplate}"/>
                                         <TextBox MinWidth="96" HorizontalAlignment="Left"
-                                                 Tag="设备序号"
+                                                 Tag="{loc:Loc settings.detection.camera.deviceIndex}"
                                                  Visibility="{Binding CameraFallbackVisible, Converter={StaticResource BoolToVis}}"
                                                  Text="{Binding CameraIndexText, UpdateSourceTrigger=PropertyChanged}"/>
                                     </Grid>
@@ -566,18 +567,18 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="摄像头流地址（可选）" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="留空则用本地设备；填 http / rtsp 则改用网络流。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.camera.url}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.camera.url.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
-                                    <TextBox Tag="留空则用本地设备；填 http / rtsp 则改用网络流"
+                                    <TextBox Tag="{loc:Loc settings.detection.camera.url.placeholder}"
                                              Text="{Binding CameraUrl, UpdateSourceTrigger=PropertyChanged}"/>
                                 </Grid>
                             </Grid>
 
                             <Border Style="{StaticResource HairlineStyle}" Margin="0,30,0,24"/>
-                            <TextBlock Text="在场判定" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="两个阈值：多久算离开，谁算主人。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.nav.detection}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.detection.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Border Style="{StaticResource HairlineStyle}"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
@@ -585,14 +586,14 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="离开判定" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="连续这么多秒检测不到人脸，才认为你离开了；太短会被转头误触。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.leave.title}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.leave.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                             <TextBox MinWidth="64" Tag="20" Text="{Binding LeaveTimeoutText, UpdateSourceTrigger=PropertyChanged}"/>
-                                            <TextBlock Text="秒" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                            <TextBlock Text="{loc:Loc unit.seconds}" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                         </StackPanel>
                                         <Slider Margin="0,6,0,0" Minimum="3" Maximum="{Binding LeaveTimeoutSliderMaximum}" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding LeaveTimeoutValue, Mode=TwoWay}"/>
                                         <Grid Margin="0,2,0,0">
@@ -600,8 +601,8 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="3 秒（最少）" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding LeaveTimeoutSliderMaximum, StringFormat={}{0:0} 秒 上限}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
+                                            <TextBlock Grid.Column="0" Text="{loc:Loc settings.detection.leave.min}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding LeaveTimeoutSliderLabel}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
                                         </Grid>
                                     </StackPanel>
                                 </Grid>
@@ -614,8 +615,8 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="身份判定" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="只把已录入的人脸算作在场，其他面孔一律按离开处理。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.identity.title}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.identity.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <CheckBox HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding IdentityEnabled}"/>
@@ -629,8 +630,8 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="匹配阈值" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="SFace 余弦相似度，0.10 ~ 0.95；常用 0.30 ~ 0.60，越低越宽松。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.identity.threshold}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.detection.identity.threshold.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
@@ -644,8 +645,8 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="0.10 宽松" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
-                                            <TextBlock Grid.Column="1" Text="0.95 严格" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
+                                            <TextBlock Grid.Column="0" Text="{loc:Loc settings.detection.identity.threshold.loose}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
+                                            <TextBlock Grid.Column="1" Text="{loc:Loc settings.detection.identity.threshold.strict}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
                                         </Grid>
                                     </StackPanel>
                                 </Grid>
@@ -655,34 +656,34 @@
 
                         <!-- ==================== ③ 锁屏与遮罩 ==================== -->
                         <StackPanel Visibility="{Binding IsLock, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="锁屏形态" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="缺席时锁到什么程度。三种模式互斥。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc common.lockMode}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.lock.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <!-- 三张卡片同处一行：只允许水平 gap（右 8），上下 Margin 必须一致且为 0；否则拉伸后的高度会差一截 -->
                             <UniformGrid Rows="1" Margin="0,6,0,10">
                                         <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,8,0" VerticalAlignment="Stretch"
                                                      IsChecked="{Binding SelectedLockMode, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static core:LockScreenMode.Topmost}}">
                                             <StackPanel>
-                                                <TextBlock Text="轻量遮罩" Style="{StaticResource RadioCardTitleStyle}"/>
-                                                <TextBlock Text="在桌面上盖一层全屏界面，拦截键盘鼠标；系统不会真的锁屏。" Style="{StaticResource RadioCardDescStyle}"/>
+                                                <TextBlock Text="{loc:Loc lockmode.topmost.short}" Style="{StaticResource RadioCardTitleStyle}"/>
+                                                <TextBlock Text="{loc:Loc settings.lock.topmost.desc}" Style="{StaticResource RadioCardDescStyle}"/>
                                             </StackPanel>
                                         </RadioButton>
                                         <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,8,0" VerticalAlignment="Stretch"
                                                      IsChecked="{Binding SelectedLockMode, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static core:LockScreenMode.WinlogonOverlay}}">
                                             <StackPanel>
-                                                <TextBlock Text="系统锁屏" Style="{StaticResource RadioCardTitleStyle}"/>
-                                                <TextBlock Text="立刻锁定电脑，用 Absentia 的界面替换系统锁屏画面。" Style="{StaticResource RadioCardDescStyle}"/>
+                                                <TextBlock Text="{loc:Loc lockmode.winlogon.short}" Style="{StaticResource RadioCardTitleStyle}"/>
+                                                <TextBlock Text="{loc:Loc settings.lock.winlogon.desc}" Style="{StaticResource RadioCardDescStyle}"/>
                                             </StackPanel>
                                         </RadioButton>
                                         <RadioButton Style="{StaticResource RadioCardStyle}" GroupName="LockModeCards" Margin="0,0,0,0" VerticalAlignment="Stretch"
                                                      IsChecked="{Binding SelectedLockMode, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static core:LockScreenMode.TopmostThenOverlay}}">
                                             <StackPanel>
                                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                                    <TextBlock Text="先遮罩，稍后锁定" Style="{StaticResource RadioCardTitleStyle}" Margin="0"/>
+                                                    <TextBlock Text="{loc:Loc lockmode.hybrid.short}" Style="{StaticResource RadioCardTitleStyle}" Margin="0"/>
                                                     <Border Style="{StaticResource BadgeAccentStyle}" Margin="7,0,0,0">
-                                                        <TextBlock Text="推荐" Style="{StaticResource BadgeTextStyle}"/>
+                                                        <TextBlock Text="{loc:Loc common.recommended}" Style="{StaticResource BadgeTextStyle}"/>
                                                     </Border>
                                                 </StackPanel>
-                                                <TextBlock Text="先显示遮罩让你察觉，若干秒后自动升级为系统锁屏。" Style="{StaticResource RadioCardDescStyle}"/>
+                                                <TextBlock Text="{loc:Loc settings.lock.hybrid.desc}" Style="{StaticResource RadioCardDescStyle}"/>
                                             </StackPanel>
                                         </RadioButton>
                             </UniformGrid>
@@ -694,14 +695,14 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="切换延时" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="Topmost 遮罩显示多少秒后升级为系统锁屏；仅「先遮罩，稍后锁定」可调。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.switchDelay}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.switchDelay.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel IsEnabled="{Binding SwitchSecondsEnabled}">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                             <TextBox MinWidth="64" Tag="8" Text="{Binding OverlaySwitchText, UpdateSourceTrigger=PropertyChanged}"/>
-                                            <TextBlock Text="秒" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                            <TextBlock Text="{loc:Loc unit.seconds}" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                         </StackPanel>
                                         <Slider Margin="0,6,0,0" Minimum="1" Maximum="{Binding OverlaySwitchSliderMaximum}" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding OverlaySwitchValue, Mode=TwoWay}"/>
                                         <Grid Margin="0,2,0,0">
@@ -709,24 +710,24 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="1 秒（最少）" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding OverlaySwitchSliderMaximum, StringFormat={}{0:0} 秒 上限}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
+                                            <TextBlock Grid.Column="0" Text="{loc:Loc settings.lock.switchDelay.min}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding OverlaySwitchSliderLabel}" Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeMicro}"/>
                                         </Grid>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
 
                             <Border Style="{StaticResource HairlineStyle}" Margin="0,30,0,24"/>
-                            <TextBlock Text="逃生与回退" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="遮罩挡住键鼠，所以必须留一条能回到系统登录的路。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.lock.escape.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.lock.escape.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="escape 序列" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="在遮罩上依次按下即退出，进入系统锁屏；Ctrl+Alt+Del 始终可用。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.escape.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.escape.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
@@ -758,13 +759,13 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="识别失败 N 次转系统锁屏" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="连续认不出主人时不再硬扛遮罩，交给系统。0 = 关闭。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.failTimes.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.failTimes.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <TextBox MinWidth="86" Tag="0 = 关闭" Text="{Binding FailTimesText, UpdateSourceTrigger=PropertyChanged}"/>
-                                        <TextBlock Text="次" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        <TextBox MinWidth="86" Tag="{loc:Loc settings.lock.failTimes.placeholder}" Text="{Binding FailTimesText, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBlock Text="{loc:Loc unit.times}" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
@@ -776,13 +777,13 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="离开多久升级系统锁屏" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="遮罩一直没人解锁时，多久之后强制走系统锁定。0 = 关闭。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.upgrade.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.upgrade.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                         <TextBox MinWidth="72" Tag="10" Text="{Binding UpgradeMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
-                                        <TextBlock Text="分钟" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        <TextBlock Text="{loc:Loc unit.minutes}" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
@@ -794,8 +795,8 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="锁定时关闭显示器" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="省电，但键盘会点亮屏幕（输入仍然无效）。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.turnOffDisplay.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.turnOffDisplay.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <CheckBox HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding TurnOffDisplay}"/>
@@ -803,16 +804,16 @@
                             </Grid>
 
                             <Border Style="{StaticResource HairlineStyle}" Margin="0,30,0,24"/>
-                            <TextBlock Text="虚拟 HID 设备" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="锁屏点击用的 HIDMaestro 鼠标 profile 与导出目录。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.lock.hid.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.lock.hid.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="虚拟鼠标" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="锁屏点击时注入的 HID 鼠标 profile；保存时把这一个导出到下面的目录。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.hid.mouse}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.hid.mouse.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
@@ -833,13 +834,13 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="导出目录" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="锁屏点击只从这个目录加载，不再每次解析 DLL 内嵌的全部 profile；目录里没有可用 profile 时自动回退到内嵌目录。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.hid.exportDir}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.lock.hid.exportDir.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel>
                                         <TextBlock Text="{Binding HidProfilesDirectory}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="340"/>
-                                        <Button Content="打开目录" Style="{StaticResource LinkButton}" HorizontalAlignment="Right" Margin="0,4,0,0" Command="{Binding OpenHidProfilesDirectoryCommand}"/>
+                                        <Button Content="{loc:Loc settings.lock.hid.openDir}" Style="{StaticResource LinkButton}" HorizontalAlignment="Right" Margin="0,4,0,0" Command="{Binding OpenHidProfilesDirectoryCommand}"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
@@ -848,16 +849,16 @@
 
                         <!-- ==================== ④ 锁屏布局 ==================== -->
                         <StackPanel Visibility="{Binding IsLayout, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="画布" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="遮罩与编辑器共用同一份组件模型，所见即所得。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc common.canvas}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.layout.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="设计稿坐标" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="按 3413 × 1440 排版，运行时用 Viewbox 等比铺满任意分辨率；多显示器会各自铺满。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.layout.designCoords}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.layout.designCoords.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <Border Style="{StaticResource BadgeStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -873,12 +874,12 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="编辑方式" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="拖动 / 缩放组件，右键改属性，工具条上可做六向对齐与等间距分布。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.layout.editing}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.layout.editing.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <Border Style="{StaticResource BadgeStyle}" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <TextBlock Text="全屏工作区" Style="{StaticResource BadgeTextStyle}"/>
+                                        <TextBlock Text="{loc:Loc settings.layout.fullscreenBadge}" Style="{StaticResource BadgeTextStyle}"/>
                                     </Border>
                                 </Grid>
                             </Grid>
@@ -907,37 +908,57 @@
                                         </Canvas>
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="18,0,18,0" VerticalAlignment="Center">
-                                        <TextBlock Text="锁屏布局编辑器"
+                                        <TextBlock Text="{loc:Loc settings.layout.editor.title}"
                                                    FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"
                                                    FontWeight="Medium" Foreground="{StaticResource Fg}"/>
                                         <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0" HorizontalAlignment="Left" MaxWidth="460"
-                                                   Text="独立全屏工作区：左侧图层、中间画布、右侧属性。点「保存」才写入 settings.json。"/>
+                                                   Text="{loc:Loc settings.layout.editor.desc}"/>
                                     </StackPanel>
-                                    <Button Grid.Column="2" Content="打开编辑器" Style="{StaticResource PrimaryButton}"
+                                    <Button Grid.Column="2" Content="{loc:Loc settings.layout.editor.open}" Style="{StaticResource PrimaryButton}"
                                             VerticalAlignment="Center" Command="{Binding OpenLockScreenEditorCommand}"/>
                                 </Grid>
                             </Border>
                             <TextBlock Style="{StaticResource HintText}" Margin="0,12,0,0" HorizontalAlignment="Left" MaxWidth="560"
-                                       Text="设置页的「保存」也会一并写入编辑器里拖过但还没点保存的布局改动。"/>
+                                       Text="{loc:Loc settings.layout.editor.footerHint}"/>
                         </StackPanel>
 
                         <!-- ==================== ⑤ 通用 ==================== -->
                         <StackPanel Visibility="{Binding IsGeneral, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="暂停与安全模式" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="临时让它什么都不做 —— 开会、演示、录屏时会用到。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.general.language.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.general.language.hint}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="暂停时长" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="托盘的「暂停」默认用这个时长，到点自动恢复。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.language.label}" Style="{StaticResource RowLabelStyle}"/>
+                                </StackPanel>
+                                <Grid Grid.Column="1" VerticalAlignment="Top">
+                                    <ComboBox HorizontalAlignment="Right" MinWidth="220"
+                                              ItemsSource="{Binding UiLanguageOptions}"
+                                              ItemTemplate="{StaticResource LabelItemTemplate}"
+                                              SelectedValuePath="Code"
+                                              SelectedValue="{Binding UiLanguage, Mode=TwoWay}"/>
+                                </Grid>
+                            </Grid>
+
+                            <Border Style="{StaticResource HairlineStyle}" Margin="0,30,0,24"/>
+                            <TextBlock Text="{loc:Loc settings.general.pause.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.general.pause.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <Grid Margin="0,15,0,15">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="388"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
+                                    <TextBlock Text="{loc:Loc settings.general.pause.duration}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.pause.duration.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                         <TextBox MinWidth="72" Tag="30" Text="{Binding PauseMinutesText, UpdateSourceTrigger=PropertyChanged}"/>
-                                        <TextBlock Text="分钟" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        <TextBlock Text="{loc:Loc unit.minutes}" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
@@ -949,8 +970,8 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="安全模式" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="只记录状态，不显示遮罩、不拦截输入（排查用）。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.safeMode.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.safeMode.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <CheckBox HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding SafeMode}"/>
@@ -958,16 +979,16 @@
                             </Grid>
 
                             <Border Style="{StaticResource HairlineStyle}" Margin="0,30,0,24"/>
-                            <TextBlock Text="启动与日志" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="只记录状态变化与错误，不保存摄像头画面。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.general.startup.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.general.startup.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="登录时自动启动" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="实际注册由安装包的注册表 Run 项写入，这里只记录偏好。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.runAtLogin.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.runAtLogin.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <CheckBox HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding RunAtLogin}"/>
@@ -981,8 +1002,8 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="日志等级" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="排查锁屏链路时用 info；长期挂机用 warn。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.logLevel.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.logLevel.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <Border Style="{StaticResource SegmentedBarStyle}" HorizontalAlignment="Right">
@@ -1005,13 +1026,13 @@
                                     <ColumnDefinition Width="388"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
-                                    <TextBlock Text="日志保留" Style="{StaticResource RowLabelStyle}"/>
-                                    <TextBlock Text="超过天数的日志自动清理，避免数据目录无限增长。" Style="{StaticResource RowHintStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.logKeep.label}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.general.logKeep.hint}" Style="{StaticResource RowHintStyle}"/>
                                 </StackPanel>
                                 <Grid Grid.Column="1" VerticalAlignment="Top">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                         <TextBox MinWidth="72" Tag="7" Text="{Binding LogKeepDaysText, UpdateSourceTrigger=PropertyChanged}"/>
-                                        <TextBlock Text="天" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        <TextBlock Text="{loc:Loc unit.days}" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
@@ -1020,14 +1041,14 @@
 
                         <!-- ==================== ⑥ 关于 ==================== -->
                         <StackPanel Visibility="{Binding IsAbout, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="版本信息" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="排障时把这一段截图就够了。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.about.version.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.about.version.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,11,0,11">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="132"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="版本" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.about.version}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
                                 <Grid Grid.Column="1">
                                     <TextBlock Text="{Binding AppVersion}" FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}" Foreground="{StaticResource Fg}" VerticalAlignment="Center"/>
                                 </Grid>
@@ -1039,7 +1060,7 @@
                                     <ColumnDefinition Width="132"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="运行时" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.about.runtime}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
                                 <Grid Grid.Column="1">
                                     <TextBlock Text="{Binding RuntimeDescription}" Style="{StaticResource HintText}" VerticalAlignment="Center"/>
                                 </Grid>
@@ -1051,12 +1072,12 @@
                                     <ColumnDefinition Width="132"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="数据目录" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.about.dataDir}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
                                 <Grid Grid.Column="1">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="{Binding DataDirectory}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="520"/>
-                                        <Button Content="打开" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                                        <Button Content="{loc:Loc common.open}" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
                                                 Command="{Binding OpenDataDirectoryCommand}"/>
                                     </StackPanel>
                                 </Grid>
@@ -1068,20 +1089,20 @@
                                     <ColumnDefinition Width="132"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="项目链接" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.about.projectLink}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
                                 <Grid Grid.Column="1">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="{Binding ProjectLinkText}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="520"/>
-                                        <Button Content="打开" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                                        <Button Content="{loc:Loc common.open}" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
                                                 Command="{Binding OpenProjectLinkCommand}"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
 
                             <Border Style="{StaticResource HairlineStyle}" Margin="0,30,0,24"/>
-                            <TextBlock Text="引导与许可" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="换机器或重装后，密码需要重新封装到本机 TPM。" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.about.setup.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.about.setup.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Border Style="{StaticResource PanelBorderStyle}" Padding="16">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -1097,17 +1118,17 @@
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="16,0,16,0" VerticalAlignment="Center">
-                                        <TextBlock Text="重新运行引导"
+                                        <TextBlock Text="{loc:Loc settings.overview.quick.setup}"
                                                    FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeSmall}"
                                                    FontWeight="Medium" Foreground="{StaticResource Fg}"/>
-                                        <TextBlock Text="重新走一遍账户密码（TPM 封装）与摄像头检查。" Style="{StaticResource HintText}" Margin="0,4,0,0"/>
+                                        <TextBlock Text="{loc:Loc settings.about.setup.desc}" Style="{StaticResource HintText}" Margin="0,4,0,0"/>
                                     </StackPanel>
-                                    <Button Grid.Column="2" Content="重新运行" Style="{StaticResource SecondaryButton}"
+                                    <Button Grid.Column="2" Content="{loc:Loc settings.about.setup.rerun}" Style="{StaticResource SecondaryButton}"
                                             VerticalAlignment="Center" Command="{Binding OpenSetupCommand}"/>
                                 </Grid>
                             </Border>
                             <TextBlock Style="{StaticResource HintText}" Margin="0,14,0,0" HorizontalAlignment="Left" MaxWidth="620"
-                                       Text="Apache-2.0 许可 · 第三方依赖（OpenCV、libVLC、HIDMaestro 等）清单见仓库里的 THIRD-PARTY-NOTICES.md。"/>
+                                       Text="{loc:Loc settings.about.license}"/>
                         </StackPanel>
                             </Grid>
                         </ScrollViewer>
@@ -1141,9 +1162,9 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                        <Button Content="取消" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                        <Button Content="{loc:Loc common.cancel}" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
                                 Command="{Binding CancelCommand}"/>
-                        <Button Content="保存" Style="{StaticResource PrimaryButton}"
+                        <Button Content="{loc:Loc common.save}" Style="{StaticResource PrimaryButton}"
                                 Command="{Binding SaveCommand}"/>
                     </StackPanel>
                 </Grid>

@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -132,7 +134,7 @@ public static class VideoFrameCache
 
         if (string.IsNullOrWhiteSpace(videoPath))
         {
-            error = "没有指定视频路径";
+            error = CoreLoc.Get("videoFrameCache.noPath", "没有指定视频路径");
             return false;
         }
 
@@ -143,7 +145,7 @@ public static class VideoFrameCache
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "视频路径不合法：" + ex.Message;
+            error = CoreLoc.Get("videoFrameCache.invalidPathPrefix", "视频路径不合法：") + ex.Message;
             return false;
         }
 
@@ -152,7 +154,7 @@ public static class VideoFrameCache
             var info = new FileInfo(fullPath);
             if (!info.Exists)
             {
-                error = "找不到这个视频文件：" + fullPath;
+                error = CoreLoc.Get("videoFrameCache.fileNotFoundPrefix", "找不到这个视频文件：") + fullPath;
                 return false;
             }
 
@@ -161,7 +163,7 @@ public static class VideoFrameCache
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "读取视频文件信息失败：" + ex.Message;
+            error = CoreLoc.Get("videoFrameCache.readInfoFailedPrefix", "读取视频文件信息失败：") + ex.Message;
             return false;
         }
     }

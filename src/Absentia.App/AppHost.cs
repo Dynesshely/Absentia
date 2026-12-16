@@ -2,6 +2,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Services;
 using Absentia.App.ViewModels;
 using Absentia.Core;
@@ -79,7 +80,10 @@ public sealed class AppHost : IDisposable, ISettingsApplier
 
         _settingsStore = new SettingsStore(dataDir);
         _templateStore = new TemplateStore(dataDir);
+        // 直接构造 AppHost（例如测试 / 未来别的宿主）时先让系统语言兜底，再按设置覆盖。
+        Loc.Initialize();
         _settings = _settingsStore.Load();
+        Loc.Initialize(_settings.UiLanguage);
 
         _safeState = new SafeStateStore(dataDir);
         var safety = _safeState.Load();
@@ -118,12 +122,12 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         SubscribePowerNotifications();
 
         if (ProtectionDisabled)
-            _ui.ShowToast("Absentia 安全模式", "当前只记录状态，不启用遮罩与输入拦截。");
+            _ui.ShowToast(Loc.Get("toast.safeMode.title"), Loc.Get("toast.safeMode.body"));
 
         // 首次运行：身份判定开启但没有模板
         if (_settings.Identity.Enabled && _templateStore.Load() is null)
         {
-            _ui.ShowToast("尚未录入人脸", "打开托盘菜单 → 重新录入人脸，否则身份判定不会生效。");
+            _ui.ShowToast(Loc.Get("toast.noFace.title"), Loc.Get("toast.noFace.body"));
         }
     }
 
@@ -183,7 +187,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         {
             Log.Warn("抓帧启动失败：" + _capture.LastError);
             _state.MarkDegraded();
-            _ui.ShowToast("摄像头不可用", (_capture.LastError ?? "无法打开摄像头") + "，已暂停保护（不会自动锁屏）。", 10);
+            _ui.ShowToast(Loc.Get("camera.unavailable"), Loc.Format("toast.cameraUnavailable.bodyFormat", _capture.LastError ?? Loc.Get("toast.cameraOpenFailed")), 10);
             return;
         }
 
@@ -289,12 +293,12 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             case PresenceState.Absent:
                 if (ProtectionDisabled)
                 {
-                    _ui.ShowToast("安全模式", "检测到缺席，但安全模式下不显示遮罩。");
+                    _ui.ShowToast(Loc.Get("settings.general.safeMode.label"), Loc.Get("toast.safeModeAbsent.body"));
                     return;
                 }
 
                 ApplyLockMode();
-                _tray?.SetState("Absentia · 主人不在");
+                _tray?.SetState(Loc.Get("tray.state.absent"));
                 if (_settings.Lock.TurnOffDisplay)
                     ScreenPower.TurnOff();
                 StartUpgradeTimer();
@@ -305,17 +309,17 @@ public sealed class AppHost : IDisposable, ISettingsApplier
                 StopOverlaySwitchTimer();
                 _ui.HideOverlay();
                 _blocker.Deactivate();
-                _tray?.SetState("Absentia · 在场");
+                _tray?.SetState(Loc.Get("tray.state.present"));
                 if (_settings.Lock.TurnOffDisplay)
                     ScreenPower.TurnOn();
                 break;
 
             case PresenceState.Paused:
-                _ui.ShowToast("已暂停", $"暂停期间不会锁屏，{_settings.Pause.DefaultMinutes} 分钟后自动恢复。");
+                _ui.ShowToast(Loc.Get("common.paused"), Loc.Format("toast.paused.bodyFormat", _settings.Pause.DefaultMinutes));
                 break;
 
             case PresenceState.Degraded:
-                _tray?.SetState("Absentia · 摄像头不可用");
+                _tray?.SetState(Loc.Get("tray.state.cameraUnavailable"));
                 break;
 
             case PresenceState.SafeLocked:
@@ -341,7 +345,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     private string FormatEscapeHint()
     {
         var names = string.Join(" ", _settings.Lock.EscapeSequence);
-        return $"按 {names} 进入系统锁屏";
+        return Loc.Format("overlay.escape.hintFormat", names, Loc.Get("overlay.escape.toSystemLock"));
     }
 
     private void ApplyLockMode()
@@ -354,7 +358,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         {
             case LockScreenMode.Topmost:
                 Log.Info("锁屏模式：Topmost 遮罩");
-                _ui.ShowOverlay(FormatEscapeHint(), "Topmost 遮罩");
+                _ui.ShowOverlay(FormatEscapeHint(), Loc.Get("mode.topmost.label"));
                 _blocker.Activate(ParseEscapeSequence(), _settings.Lock.InputMode == InputMode.BlockInput);
                 break;
 
@@ -716,7 +720,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             try { _dispatcher.BeginInvoke(() => { try { _ui?.HideOverlay(); } catch { } }); } catch { }
         }
 
-        try { _tray?.SetState("Absentia · 已紧急停止"); } catch { }
+        try { _tray?.SetState(Loc.Get("tray.state.emergency")); } catch { }
         EnterSafeState(reason);
     }
 
@@ -957,7 +961,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _dispatcher.BeginInvoke(() =>
         {
             _state.Pause(DateTime.UtcNow);
-            _ui.ShowToast("已暂停", $"{_settings.Pause.DefaultMinutes} 分钟内不会锁屏。");
+            _ui.ShowToast(Loc.Get("common.paused"), Loc.Format("toast.pauseShortFormat", _settings.Pause.DefaultMinutes));
         });
     }
 
@@ -966,7 +970,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _dispatcher.BeginInvoke(() =>
         {
             _state.Resume(DateTime.UtcNow);
-            _ui.ShowToast("已恢复", "在场判定已重新启用。");
+            _ui.ShowToast(Loc.Get("toast.resumed.title"), Loc.Get("toast.resumed.body"));
         });
     }
 

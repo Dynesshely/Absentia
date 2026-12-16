@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -88,8 +90,8 @@ public static class WallpaperEngineLocator
         {
             Found = false,
             Problem = searched.Count == 0
-                ? "没有找到 Wallpaper Engine：没能枚举到任何可探测的安装位置。"
-                : $"没有找到 Wallpaper Engine：已检查 {searched.Count} 个常见安装位置（见下方列表）。",
+                ? CoreLoc.Get("weLocator.notFoundNoCandidates", "没有找到 Wallpaper Engine：没能枚举到任何可探测的安装位置。")
+                : CoreLoc.Format("weLocator.notFoundWithCountFormat", "没有找到 Wallpaper Engine：已检查 {0} 个常见安装位置（见下方列表）。", searched.Count),
             SearchedDirectories = searched,
         };
     }
@@ -284,8 +286,8 @@ public static class WallpaperEngineLocator
             if (!workshopExists)
             {
                 problem = installDirectory is null
-                    ? "找到了 Wallpaper Engine 的 config.json，但推不出 workshop 内容目录。"
-                    : $"找到了 Wallpaper Engine 安装目录（{installDirectory}），但同级没有 workshop 内容目录。";
+                    ? CoreLoc.Get("weLocator.foundNoWorkshop", "找到了 Wallpaper Engine 的 config.json，但推不出 workshop 内容目录。")
+                    : CoreLoc.Format("weLocator.foundNoWorkshopAtFormat", "找到了 Wallpaper Engine 安装目录（{0}），但同级没有 workshop 内容目录。", installDirectory);
             }
 
             return new WallpaperEngineLocation

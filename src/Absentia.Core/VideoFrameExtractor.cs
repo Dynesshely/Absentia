@@ -1,4 +1,5 @@
 using System.IO;
+using Absentia.Core.Localization;
 
 namespace Absentia.Core;
 
@@ -94,7 +95,7 @@ public static class VideoFrameExtractor
                     VideoFrameOrigin.Cache,
                     cached?.Width ?? 0,
                     cached?.Height ?? 0,
-                    SizeText("已使用缓存的视频真实帧", cached?.Width ?? 0, cached?.Height ?? 0));
+                    SizeText(CoreLoc.Get("videoFrameExtractor.cached", "已使用缓存的视频真实帧"), cached?.Width ?? 0, cached?.Height ?? 0));
             }
 
             var framePath = VideoFrameCache.FramePathFor(key.VideoPath, options.CacheRoot);
@@ -104,7 +105,7 @@ public static class VideoFrameExtractor
             // 输出目录先建好：ffmpeg 自己也会建，但注入的抓帧实现（单测 / 未来别的后端）不一定建
             if (!TryEnsureDirectory(Path.GetDirectoryName(framePath)))
             {
-                ffmpegError = "无法创建抓帧缓存目录";
+                ffmpegError = CoreLoc.Get("videoFrameExtractor.noCacheDir", "无法创建抓帧缓存目录");
             }
 
             if (ffmpegPath is not null && string.IsNullOrEmpty(ffmpegError))
@@ -122,17 +123,17 @@ public static class VideoFrameExtractor
                         VideoFrameOrigin.Ffmpeg,
                         videoSize.Width,
                         videoSize.Height,
-                        SizeText("已用 ffmpeg 提取视频真实帧", videoSize.Width, videoSize.Height));
+                        SizeText(CoreLoc.Get("videoFrameExtractor.ffmpeg", "已用 ffmpeg 提取视频真实帧"), videoSize.Width, videoSize.Height));
                 }
 
                 if (string.IsNullOrWhiteSpace(ffmpegError))
-                    ffmpegError = "ffmpeg 没有产出有效的帧文件";
+                    ffmpegError = CoreLoc.Get("videoFrameExtractor.ffmpegNoFrame", "ffmpeg 没有产出有效的帧文件");
 
                 Log.Warn($"ffmpeg 抓帧失败，改用 MediaPlayer 兜底：{key.VideoPath} - {ffmpegError}");
             }
             else
             {
-                ffmpegError = "PATH 里没有 ffmpeg";
+                ffmpegError = CoreLoc.Get("videoFrameExtractor.ffmpegMissing", "PATH 里没有 ffmpeg");
             }
 
             var fallbackError = string.Empty;
@@ -157,24 +158,24 @@ public static class VideoFrameExtractor
                             VideoFrameOrigin.MediaPlayer,
                             decoded.Width,
                             decoded.Height,
-                            SizeText("已用 MediaPlayer 提取视频真实帧", decoded.Width, decoded.Height));
+                            SizeText(CoreLoc.Get("videoFrameExtractor.mediaPlayer", "已用 MediaPlayer 提取视频真实帧"), decoded.Width, decoded.Height));
                     }
                     catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
                     {
-                        fallbackError = "写入帧文件失败：" + ex.Message;
+                        fallbackError = CoreLoc.Get("videoFrameExtractor.writeFrameFailedPrefix", "写入帧文件失败：") + ex.Message;
                     }
                 }
                 else if (string.IsNullOrWhiteSpace(fallbackError))
                 {
-                    fallbackError = "MediaPlayer 没有抓到画面";
+                    fallbackError = CoreLoc.Get("videoFrameExtractor.mediaPlayerNoFrame", "MediaPlayer 没有抓到画面");
                 }
             }
             else
             {
-                fallbackError = "没有可用的 MediaPlayer 兜底";
+                fallbackError = CoreLoc.Get("videoFrameExtractor.mediaPlayerMissing", "没有可用的 MediaPlayer 兜底");
             }
 
-            var message = "无法提取视频帧（" + ffmpegError + "；" + fallbackError + "）";
+            var message = CoreLoc.Format("videoFrameExtractor.unableFormat", "无法提取视频帧（{0}；{1}）", ffmpegError, fallbackError);
             Log.Warn(message + "：" + key.VideoPath);
             return Fail(message, 0, 0);
         }
@@ -218,7 +219,7 @@ public static class VideoFrameExtractor
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "运行 ffmpeg 失败：" + ex.Message;
+            error = CoreLoc.Get("videoFrameExtractor.runFfmpegFailedPrefix", "运行 ffmpeg 失败：") + ex.Message;
             return false;
         }
     }
@@ -236,7 +237,7 @@ public static class VideoFrameExtractor
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            error = "MediaPlayer 抓帧失败：" + ex.Message;
+            error = CoreLoc.Get("videoFrameExtractor.mediaPlayerGrabFailedPrefix", "MediaPlayer 抓帧失败：") + ex.Message;
             return null;
         }
     }
@@ -286,6 +287,6 @@ public static class VideoFrameExtractor
 
     private static string SizeText(string prefix, int width, int height) =>
         VideoAspectRatio.IsKnown(width, height)
-            ? prefix + "（" + VideoAspectRatio.ToSizeText(width, height) + "）"
+            ? CoreLoc.Format("videoFrameExtractor.sizeFormat", "{0}（{1}）", prefix, VideoAspectRatio.ToSizeText(width, height))
             : prefix;
 }

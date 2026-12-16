@@ -3,12 +3,13 @@
                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
                      xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
-                     Title="选择 Wallpaper Engine 视频壁纸"
+                     Title="{loc:Loc wePicker.window.title}"
                      Width="1080" Height="720"
                      MinWidth="840" MinHeight="520"
                      WindowStartupLocation="CenterOwner"
                      Background="{StaticResource BgWindow}"
-                     Icon="pack://application:,,,/assets/app.ico">
+                     Icon="pack://application:,,,/assets/app.ico"
+                     xmlns:loc="clr-namespace:Absentia.App.Localization">
     <!--
         壁纸选择对话框（静默守夜 / 青瓷）：4 列缩略图网格 + 顶部搜索框 + 底部「使用选中 / 取消」。
         双击缩略图等价于点「使用选中」，Esc 等于取消（见 code-behind）。
@@ -52,10 +53,10 @@
 
         <!-- 顶部：标题 + 一句解释 + 扫描状态 + 发丝线 -->
         <StackPanel Grid.Row="0">
-            <TextBlock Text="选择 Wallpaper Engine 视频壁纸"
+            <TextBlock Text="{loc:Loc wePicker.window.title}"
                        Style="{StaticResource TitleTextStyle}"/>
             <TextBlock Style="{StaticResource HintText}" Margin="0,8,0,0"
-                       Text="只列出 project.json 里 type = &quot;video&quot; 的壁纸：内容就是一个视频文件，锁屏时能直接播放。Scene 类型由 WE 自己的引擎渲染（shader + 3D 模型），外部无法复现，所以不会出现在这里。场景壁纸可以在 WE 移动端「预渲染为视频」后导出成 .mpkg，再用右上角的「从 .mpkg 导入…」导入。"/>
+                       Text="{loc:Loc wePicker.description}"/>
             <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0" Foreground="{StaticResource Fg2}"
                        Text="{Binding StatusText}"
                        Visibility="{Binding StatusText, Converter={StaticResource NonEmptyToVis}}"/>
@@ -75,27 +76,27 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
-                <TextBlock Text="搜索标题（留空显示全部）" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
+                <TextBlock Text="{loc:Loc wePicker.search.label}" Style="{StaticResource FieldLabel}" Margin="0,0,0,4"/>
                 <TextBox Style="{StaticResource FieldBox}"
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=120}"
-                         ToolTip="按壁纸标题过滤，大小写不敏感"/>
+                         ToolTip="{loc:Loc wePicker.search.tip}"/>
             </StackPanel>
-            <Button Grid.Column="1" Content="重新扫描"
+            <Button Grid.Column="1" Content="{loc:Loc common.rescan}"
                     Style="{StaticResource SecondaryButton}"
                     VerticalAlignment="Bottom" Margin="10,0,0,0"
                     Command="{Binding RefreshCommand}"
-                    ToolTip="重新读一遍 workshop 目录（装了新壁纸之后点这里）"/>
+                    ToolTip="{loc:Loc wePicker.rescan.tip}"/>
             <!--
                 场景壁纸（type = Scene，占库里 85%）WE 不能自动导出，只能用户在移动端
                 「预渲染为视频」后导出 .mpkg 再手动导入。解包（几十 MB 的 mp4）在后台线程做，
                 按钮在忙碌时禁用，进度 / 失败都显示在顶部状态行。
             -->
-            <Button Grid.Column="2" Content="从 .mpkg 导入…"
+            <Button Grid.Column="2" Content="{loc:Loc wePicker.import}"
                     Style="{StaticResource SecondaryButton}"
                     VerticalAlignment="Bottom" Margin="10,0,0,0"
                     IsEnabled="{Binding IsImportEnabled}"
                     Click="ImportMpkg_Click"
-                    ToolTip="选择 Wallpaper Engine 移动端导出的 .mpkg：解包出 wallpaper.mp4 缓存到 %ProgramData%\Absentia\we-video-cache，并加入列表"/>
+                    ToolTip="{loc:Loc wePicker.import.tip}"/>
         </Grid>
 
         <!-- 列表 / 空状态 / 扫描中，三者互斥 -->
@@ -132,7 +133,7 @@
                                         <Grid>
                                             <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
                                                    RenderOptions.BitmapScalingMode="HighQuality"/>
-                                            <TextBlock Text="无预览图"
+                                            <TextBlock Text="{loc:Loc common.noPreview}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                                        Foreground="{StaticResource Fg3}"
                                                        FontSize="{StaticResource FontSizeCaption}"
@@ -152,7 +153,7 @@
                                                     Padding="8,2" CornerRadius="{StaticResource RadiusPill}"
                                                     Background="{StaticResource Accent}"
                                                     Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVis}}">
-                                                <TextBlock Text="当前" Foreground="{StaticResource AccentInk}"
+                                                <TextBlock Text="{loc:Loc common.current}" Foreground="{StaticResource AccentInk}"
                                                            FontWeight="SemiBold"
                                                            FontSize="{StaticResource FontSizeCaption}"/>
                                             </Border>
@@ -242,13 +243,13 @@
                        VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal">
-                <Button Content="使用选中"
+                <Button Content="{loc:Loc common.useSelected}"
                         Style="{StaticResource PrimaryButton}"
                         Padding="18,7"
                         IsEnabled="{Binding HasSelection}"
                         IsDefault="True"
                         Click="UseSelected_Click"/>
-                <Button Content="取消"
+                <Button Content="{loc:Loc common.cancel}"
                         Style="{StaticResource GhostButton}"
                         Padding="18,7" Margin="8,0,0,0"
                         Click="Cancel_Click"/>

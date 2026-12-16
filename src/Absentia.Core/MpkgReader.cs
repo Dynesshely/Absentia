@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>mpkg 里的一个条目：名称 + 在数据区里的偏移 / 大小（偏移相对于数据区起点，不是文件开头）。</summary>
@@ -145,10 +147,10 @@ public sealed class MpkgArchive
     {
         var entry = Find(name);
         if (entry is null)
-            return MpkgOperationResult.Fail($"mpkg 里没有 {name}");
+            return MpkgOperationResult.Fail(CoreLoc.Format("mpkgReader.entryMissingFormat", "mpkg 里没有 {0}", name));
 
         if (string.IsNullOrWhiteSpace(destPath))
-            return MpkgOperationResult.Fail("没有指定解包目标路径");
+            return MpkgOperationResult.Fail(CoreLoc.Get("mpkgReader.noDestPath", "没有指定解包目标路径"));
 
         string fullPath;
         try
@@ -157,7 +159,7 @@ public sealed class MpkgArchive
         }
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
-            return MpkgOperationResult.Fail("解包目标路径不合法：" + ex.Message);
+            return MpkgOperationResult.Fail(CoreLoc.Get("mpkgReader.invalidDestPathPrefix", "解包目标路径不合法：") + ex.Message + ex.Message);
         }
 
         var directory = System.IO.Path.GetDirectoryName(fullPath);
@@ -167,7 +169,7 @@ public sealed class MpkgArchive
         {
             // 先按文件当前长度确认数据完整：不完整就一个字节都不写，免得留下半截 .part
             if (new FileInfo(Path).Length < DataOffset + entry.Offset + entry.Size)
-                return MpkgOperationResult.Fail($"mpkg 被截断：条目 {entry.Name} 超出了文件末尾");
+                return MpkgOperationResult.Fail(CoreLoc.Format("mpkgReader.truncatedEntryFormat", "mpkg 被截断：条目 {0} 超出了文件末尾", entry.Name));
 
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
@@ -184,7 +186,7 @@ public sealed class MpkgArchive
                     var want = (int)Math.Min(buffer.Length, remaining);
                     var read = source.Read(buffer, 0, want);
                     if (read <= 0)
-                        throw new IOException($"mpkg 被截断：条目 {entry.Name} 的数据提前结束");
+                        throw new IOException(CoreLoc.Format("mpkgReader.truncatedEntryDataFormat", "mpkg 被截断：条目 {0} 的数据提前结束", entry.Name));
 
                     target.Write(buffer, 0, read);
                     remaining -= read;
@@ -199,7 +201,7 @@ public sealed class MpkgArchive
         catch (Exception ex) when (MpkgReader.IsRecoverable(ex))
         {
             TryDelete(tempPath);
-            return MpkgOperationResult.Fail($"解包 {entry.Name} 失败：{ex.Message}");
+            return MpkgOperationResult.Fail(CoreLoc.Format("mpkgReader.extractEntryFailedFormat", "解包 {0} 失败：{1}", entry.Name, ex.Message));
         }
     }
 
@@ -264,7 +266,7 @@ public static class MpkgReader
     public static MpkgReadResult Open(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
-            return MpkgReadResult.Fail("没有指定 mpkg 路径");
+            return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.noPath", "没有指定 mpkg 路径"));
 
         string fullPath;
         try
@@ -273,20 +275,20 @@ public static class MpkgReader
         }
         catch (Exception ex) when (IsRecoverable(ex))
         {
-            return MpkgReadResult.Fail("mpkg 路径不合法：" + ex.Message);
+            return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.invalidPathPrefix", "mpkg 路径不合法：") + ex.Message + ex.Message);
         }
 
         try
         {
             if (!File.Exists(fullPath))
-                return MpkgReadResult.Fail("找不到这个 mpkg 文件：" + fullPath);
+                return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.fileNotFoundPrefix", "找不到这个 mpkg 文件：") + fullPath + fullPath);
 
             using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             return Parse(stream, fullPath);
         }
         catch (Exception ex) when (IsRecoverable(ex))
         {
-            return MpkgReadResult.Fail("读取 mpkg 失败：" + ex.Message);
+            return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.readFailedPrefix", "读取 mpkg 失败：") + ex.Message + ex.Message);
         }
     }
 
@@ -298,28 +300,28 @@ public static class MpkgReader
         try
         {
             if (!stream.CanRead || !stream.CanSeek)
-                return MpkgReadResult.Fail("mpkg 必须能按位置读取（流不支持 Seek）");
+                return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.seekRequired", "mpkg 必须能按位置读取（流不支持 Seek）"));
 
             var length = stream.Length;
             if (length < HeaderSize)
-                return MpkgReadResult.Fail($"mpkg 文件太小（{length} 字节），不是有效的壁纸包");
+                return MpkgReadResult.Fail(CoreLoc.Format("mpkgReader.tooSmallFormat", "mpkg 文件太小（{0} 字节），不是有效的壁纸包", length));
 
             Span<byte> header = stackalloc byte[HeaderSize];
             stream.Position = 0;
             if (stream.ReadAtLeast(header, HeaderSize, throwOnEndOfStream: false) < HeaderSize)
-                return MpkgReadResult.Fail("mpkg 头不完整");
+                return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.headerIncomplete", "mpkg 头不完整"));
 
             var magic = Encoding.ASCII.GetString(header.Slice(MagicOffset, 4));
             if (!string.Equals(magic, Magic, StringComparison.Ordinal))
-                return MpkgReadResult.Fail("不是 Wallpaper Engine 的 mpkg（文件头里没有 PKGM）");
+                return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.badMagic", "不是 Wallpaper Engine 的 mpkg（文件头里没有 PKGM）"));
 
             var version = Encoding.ASCII.GetString(header.Slice(VersionOffset, 4));
             if (!string.Equals(version, SupportedVersion, StringComparison.Ordinal))
-                return MpkgReadResult.Fail($"不支持的 mpkg 版本：{version}（目前只认识 {SupportedVersion}）");
+                return MpkgReadResult.Fail(CoreLoc.Format("mpkgReader.unsupportedVersionFormat", "不支持的 mpkg 版本：{0}（目前只认识 {1}）", version, SupportedVersion));
 
             var declared = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(EntryCountOffset, 4));
             if (declared > MaxEntryCount)
-                return MpkgReadResult.Fail($"mpkg 的条目数异常：{declared}");
+                return MpkgReadResult.Fail(CoreLoc.Format("mpkgReader.badEntryCountFormat", "mpkg 的条目数异常：{0}", declared));
 
             var count = (int)declared;
             var entries = new List<MpkgEntry>(count);
@@ -329,15 +331,15 @@ public static class MpkgReader
             for (var index = 0; index < count; index++)
             {
                 if (stream.ReadAtLeast(nameLengthBuffer, 4, throwOnEndOfStream: false) < 4)
-                    return MpkgReadResult.Fail("mpkg 的条目表被截断（读名称长度时到了文件末尾）");
+                    return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.truncatedNameLength", "mpkg 的条目表被截断（读名称长度时到了文件末尾）"));
 
                 var nameLength = BinaryPrimitives.ReadUInt32LittleEndian(nameLengthBuffer);
                 if (nameLength == 0 || nameLength > MaxNameBytes)
-                    return MpkgReadResult.Fail($"mpkg 第 {index + 1} 个条目的名称长度异常：{nameLength}");
+                    return MpkgReadResult.Fail(CoreLoc.Format("mpkgReader.badNameLengthFormat", "mpkg 第 {0} 个条目的名称长度异常：{1}", index + 1, nameLength));
 
                 var nameBytes = new byte[(int)nameLength];
                 if (stream.ReadAtLeast(nameBytes, nameBytes.Length, throwOnEndOfStream: false) < nameBytes.Length)
-                    return MpkgReadResult.Fail("mpkg 的条目表被截断（读名称时到了文件末尾）");
+                    return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.truncatedName", "mpkg 的条目表被截断（读名称时到了文件末尾）"));
 
                 string name;
                 try
@@ -346,14 +348,14 @@ public static class MpkgReader
                 }
                 catch (DecoderFallbackException)
                 {
-                    return MpkgReadResult.Fail($"mpkg 第 {index + 1} 个条目的名称不是合法的 UTF-8");
+                    return MpkgReadResult.Fail(CoreLoc.Format("mpkgReader.invalidUtf8Format", "mpkg 第 {0} 个条目的名称不是合法的 UTF-8", index + 1));
                 }
 
                 if (name.Trim().Length == 0)
-                    return MpkgReadResult.Fail($"mpkg 第 {index + 1} 个条目的名称为空");
+                    return MpkgReadResult.Fail(CoreLoc.Format("mpkgReader.emptyNameFormat", "mpkg 第 {0} 个条目的名称为空", index + 1));
 
                 if (stream.ReadAtLeast(offsetBuffer, 8, throwOnEndOfStream: false) < 8)
-                    return MpkgReadResult.Fail("mpkg 的条目表被截断（读偏移 / 大小时到了文件末尾）");
+                    return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.truncatedEntryTable", "mpkg 的条目表被截断（读偏移 / 大小时到了文件末尾）"));
 
                 var offset = BinaryPrimitives.ReadUInt32LittleEndian(offsetBuffer.AsSpan(0, 4));
                 var size = BinaryPrimitives.ReadUInt32LittleEndian(offsetBuffer.AsSpan(4, 4));
@@ -363,14 +365,14 @@ public static class MpkgReader
             var dataOffset = stream.Position;
             var dataAvailable = length - dataOffset;
             if (dataAvailable < 0)
-                return MpkgReadResult.Fail("mpkg 的条目表超出了文件末尾");
+                return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.entryTableBeyondEnd", "mpkg 的条目表超出了文件末尾"));
 
             foreach (var entry in entries)
             {
                 if (entry.End > dataAvailable)
                 {
                     return MpkgReadResult.Fail(
-                        $"mpkg 被截断：条目 {entry.Name} 需要 {entry.End} 字节，数据区只有 {dataAvailable} 字节");
+                        CoreLoc.Format("mpkgReader.truncatedDataFormat", "mpkg 被截断：条目 {0} 需要 {1} 字节，数据区只有 {2} 字节", entry.Name, entry.End, dataAvailable));
                 }
             }
 
@@ -378,7 +380,7 @@ public static class MpkgReader
         }
         catch (Exception ex) when (IsRecoverable(ex))
         {
-            return MpkgReadResult.Fail("解析 mpkg 失败：" + ex.Message);
+            return MpkgReadResult.Fail(CoreLoc.Get("mpkgReader.parseFailedPrefix", "解析 mpkg 失败：") + ex.Message + ex.Message);
         }
     }
 

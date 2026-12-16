@@ -1,3 +1,5 @@
+using Absentia.App.Localization;
+
 namespace Absentia.App.ViewModels;
 
 /// <summary>
@@ -16,11 +18,12 @@ namespace Absentia.App.ViewModels;
 public static class LockScreenHintTexts
 {
     /// <summary>第一行：卡片的标题（问句，引导用户往下读）。</summary>
-    public const string HelpTitle = "无法恢复？";
+    public static string HelpTitle => Loc.Get("hint.help.title");
 
     /// <summary>第二行（高亮）：逃生按键序列的说明句式，与 <c>AppHost.FormatEscapeHint()</c> 一致。</summary>
-    public const string CommandSample = "按 右Shift 右Shift Esc Esc Esc 进入系统锁屏";
+    public static string CommandSample =>
+        Loc.Format("overlay.escape.hintFormat", Loc.Get("hint.sampleKeys"), Loc.Get("overlay.escape.toSystemLock"));
 
     /// <summary>第三行：兜底手段，独立成句，不再用括号包裹。</summary>
-    public const string Footnote = "或 Ctrl+Alt+Del 后用系统密码解锁";
+    public static string Footnote => Loc.Get("hint.footnote");
 }

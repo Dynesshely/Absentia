@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -43,8 +45,8 @@ public sealed class WallpaperEngineVideo
 
     /// <summary>列表卡片上区分来源的标签：「WE 视频」/「预渲染（mpkg）」。</summary>
     public string SourceLabel => Source == WallpaperEngineVideoSource.PrerenderedMpkg
-        ? "预渲染（mpkg）"
-        : "WE 视频";
+        ? CoreLoc.Get("weScanner.source.prerendered", "预渲染（mpkg）")
+        : CoreLoc.Get("weScanner.source.workshop", "WE 视频");
 
     /// <summary>显示标题：优先 <c>project.json</c> 的 <c>title</c>，为空时退到视频文件名。</summary>
     public string Title { get; init; } = string.Empty;

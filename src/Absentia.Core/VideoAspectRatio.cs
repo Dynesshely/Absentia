@@ -1,3 +1,5 @@
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -11,7 +13,7 @@ namespace Absentia.Core;
 public static class VideoAspectRatio
 {
     /// <summary>读不到宽高（webm / 文件损坏 / 预览图缺失等）时的统一文案。</summary>
-    public const string UnknownText = "尺寸未知";
+    public static string UnknownText => CoreLoc.Get("video.aspect.unknown", "尺寸未知");
 
     /// <summary>宽高都是正数才算「知道尺寸」。</summary>
     public static bool IsKnown(int width, int height) => width > 0 && height > 0;

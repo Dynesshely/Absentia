@@ -27,14 +27,35 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\Absentia.ico
 SetupIconFile=..\src\Absentia.App\assets\app.ico
 DisableWelcomePage=no
+; ---- 多语言 ----
+; ShowLanguageDialog 默认值就是 yes，这里显式写出来：只要 [Languages] 条目多于 1 个，
+; 安装程序启动时就会弹「选择语言」对话框，向导文案与安装过程文案一起切换。
+ShowLanguageDialog=yes
+; 默认选中的语言按 Windows 界面语言匹配各 .isl 里的 LanguageID；
+; 匹配不到时回落到 [Languages] 的第一条（简体中文）。上次装过则沿用上次选择。
+LanguageDetectionMethod=uilanguage
+UsePreviousLanguage=yes
+
+[Languages]
+; 顺序即回退顺序：第一条 = 默认语言。
+; 内置语言用 compiler: 前缀直接读编译器自带的 Languages\*.isl（不改 Inno Setup 安装目录）；
+; 中文不在本地 Inno 里，用官方 issrc 仓库的 Files\Languages\*.isl 复制到 installer\languages\。
+Name: "zhcn"; MessagesFile: "languages\ChineseSimplified.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
+Name: "zhtw"; MessagesFile: "languages\ChineseTraditional.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
-Name: "autostart"; Description: "开机自动启动 Absentia"; GroupDescription: "启动选项:"
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标:"
+Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:StartupGroup}"
+Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:IconsGroup}"
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Absentia.ico"; IconIndex: 0; Comment: "在场检测 · 缺席锁屏"
-Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\Absentia.ico"; IconIndex: 0
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Absentia.ico"; IconIndex: 0; Comment: "{cm:IconComment}"
+Name: "{group}\{cm:UninstallShortcut}"; Filename: "{uninstallexe}"; IconFilename: "{app}\Absentia.ico"; IconIndex: 0
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Absentia.ico"; IconIndex: 0; Tasks: desktopicon
 
 [Files]
@@ -77,7 +98,7 @@ Filename: "{sys}\sc.exe"; Parameters: "start {#TaskName}"; Flags: runhidden wait
 ; 安装收尾刷新 shell 图标缓存：ie4uinit -show 让 Explorer 重新读取图标，SHChangeNotify 在 [Code] 里再广播一次。
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden waituntilterminated
 ; 向导模式：完成页勾选启动
-Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:RunApp}"; Flags: nowait postinstall
 ; 静默模式：直接启动（postinstall 在静默下不会触发，需要单独一条）
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: WizardSilent
 
@@ -87,6 +108,83 @@ Filename: "{sys}\sc.exe"; Parameters: "delete {#TaskName}"; Flags: runhidden
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[CustomMessages]
+; 用户可见文案按语言分列；前缀就是上面 [Languages] 里定的 Name。
+; 注意：.iss 里的文字不会按 LanguageCodePage 转码，本文件必须保持 UTF-8。
+; {#MyAppName} 是编译期常量，会在这里就替换成 Absentia。
+
+; ---- 简体中文 ----
+zhcn.AutoStart=开机自动启动 {#MyAppName}
+zhcn.StartupGroup=启动选项:
+zhcn.DesktopIcon=创建桌面快捷方式
+zhcn.IconsGroup=附加图标:
+zhcn.IconComment=在场检测 · 缺席锁屏
+zhcn.UninstallShortcut=卸载 {#MyAppName}
+zhcn.RunApp=启动 {#MyAppName}
+
+; ---- English ----
+en.AutoStart=Start {#MyAppName} automatically
+en.StartupGroup=Startup options:
+en.DesktopIcon=Create a desktop shortcut
+en.IconsGroup=Additional icons:
+en.IconComment=Presence detection · lock when absent
+en.UninstallShortcut=Uninstall {#MyAppName}
+en.RunApp=Launch {#MyAppName}
+
+; ---- 日本語 ----
+ja.AutoStart={#MyAppName} を自動的に起動する
+ja.StartupGroup=スタートアップ オプション:
+ja.DesktopIcon=デスクトップにショートカットを作成する
+ja.IconsGroup=追加のアイコン:
+ja.IconComment=在席検知 · 不在時にロック
+ja.UninstallShortcut={#MyAppName} のアンインストール
+ja.RunApp={#MyAppName} を起動
+
+; ---- 한국어 ----
+ko.AutoStart={#MyAppName} 자동 시작
+ko.StartupGroup=시작 옵션:
+ko.DesktopIcon=바탕 화면에 바로 가기 만들기
+ko.IconsGroup=추가 아이콘:
+ko.IconComment=재실 감지 · 부재 시 잠금
+ko.UninstallShortcut={#MyAppName} 제거
+ko.RunApp={#MyAppName} 실행
+
+; ---- 繁體中文 ----
+zhtw.AutoStart=開機自動啟動 {#MyAppName}
+zhtw.StartupGroup=啟動選項:
+zhtw.DesktopIcon=建立桌面捷徑
+zhtw.IconsGroup=附加圖示:
+zhtw.IconComment=在場偵測 · 缺席鎖定
+zhtw.UninstallShortcut=解除安裝 {#MyAppName}
+zhtw.RunApp=啟動 {#MyAppName}
+
+; ---- Français ----
+fr.AutoStart=Démarrer {#MyAppName} automatiquement
+fr.StartupGroup=Options de démarrage :
+fr.DesktopIcon=Créer un raccourci sur le Bureau
+fr.IconsGroup=Icônes supplémentaires :
+fr.IconComment=Détection de présence · verrouillage en cas d'absence
+fr.UninstallShortcut=Désinstaller {#MyAppName}
+fr.RunApp=Lancer {#MyAppName}
+
+; ---- Deutsch ----
+de.AutoStart={#MyAppName} automatisch starten
+de.StartupGroup=Startoptionen:
+de.DesktopIcon=Desktop-Verknüpfung erstellen
+de.IconsGroup=Zusätzliche Symbole:
+de.IconComment=Anwesenheitserkennung · Sperren bei Abwesenheit
+de.UninstallShortcut={#MyAppName} deinstallieren
+de.RunApp={#MyAppName} starten
+
+; ---- Español ----
+es.AutoStart=Iniciar {#MyAppName} automáticamente
+es.StartupGroup=Opciones de inicio:
+es.DesktopIcon=Crear un acceso directo en el escritorio
+es.IconsGroup=Iconos adicionales:
+es.IconComment=Detección de presencia · bloqueo en ausencia
+es.UninstallShortcut=Desinstalar {#MyAppName}
+es.RunApp=Iniciar {#MyAppName}
 
 [Code]
 var

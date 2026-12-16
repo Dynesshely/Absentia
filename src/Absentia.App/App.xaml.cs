@@ -1,7 +1,9 @@
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
+using Absentia.App.Localization;
 using Absentia.App.Services;
 using Absentia.Core;
 using Absentia.Interop;
@@ -59,6 +61,28 @@ public partial class App : Application
         }
 
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+        // 界面语言：默认跟随 Windows 当前 UI 语言，settings.json 的 uiLanguage 可显式覆盖。
+        // 必须在创建任何窗口（包括首次运行引导）之前初始化；失败时退回系统语言。
+        // 这里只读 uiLanguage 一个字段：完整 Load() 会构造带语言默认值的布局，不能抢在 Loc 之前。
+        var uiLanguage = string.Empty;
+        try
+        {
+            var settingsPath = new SettingsStore(FirstRunService.DataDirectory).Path;
+            if (File.Exists(settingsPath))
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(settingsPath));
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty("uiLanguage", out var language)
+                    && language.ValueKind == JsonValueKind.String)
+                    uiLanguage = language.GetString() ?? string.Empty;
+            }
+        }
+        catch
+        {
+            uiLanguage = string.Empty;
+        }
+        Loc.Initialize(uiLanguage);
 
         // 首次运行判定：%LOCALAPPDATA%\Absentia\.configured 不存在 → 先给图形化引导
         var firstRun = new FirstRunService();

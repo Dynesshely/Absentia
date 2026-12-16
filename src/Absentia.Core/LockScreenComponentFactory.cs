@@ -1,3 +1,5 @@
+using Absentia.Core.Localization;
+
 namespace Absentia.Core;
 
 /// <summary>
@@ -38,7 +40,7 @@ public static class LockScreenComponentFactory
         },
         ComponentKind.Date => new LockScreenComponent
         {
-            Kind = kind, Width = 560, Height = 28, FontSize = 13, Color = MutedColor, Format = "yyyy年M月d日 dddd",
+            Kind = kind, Width = 560, Height = 28, FontSize = 13, Color = MutedColor, Format = CoreLoc.Get("format.date.long", "yyyy年M月d日 dddd"),
         },
         ComponentKind.Status => new LockScreenComponent
         {
@@ -58,7 +60,7 @@ public static class LockScreenComponentFactory
         },
         ComponentKind.Text => new LockScreenComponent
         {
-            Kind = kind, Width = 400, Height = 48, FontSize = 24, Color = ForegroundColor, Text = "示例文本",
+            Kind = kind, Width = 400, Height = 48, FontSize = 24, Color = ForegroundColor, Text = CoreLoc.Get("editor.text.sample", "示例文本"),
         },
         // 背景铺满画布，坐标与宽高只用来在编辑器画布上放一个可点中的标记
         ComponentKind.Background => new LockScreenComponent

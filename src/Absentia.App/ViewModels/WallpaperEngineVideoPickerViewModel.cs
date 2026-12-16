@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows.Media;
+using Absentia.App.Localization;
 using Absentia.App.Mvvm;
 using Absentia.Core;
 
@@ -70,13 +71,13 @@ public sealed class WallpaperEngineVideoItemViewModel
 public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
 {
     /// <summary>空状态主文案（需求里指定的那句话，不随路径变化）。</summary>
-    public const string EmptyTitleText = "没有找到 Wallpaper Engine 视频壁纸";
+    public static string EmptyTitleText => Loc.Get("wePicker.emptyTitle");
 
     /// <summary>扫描中的忙碌文案。</summary>
-    public const string ScanBusyText = "正在扫描 Wallpaper Engine 壁纸目录…";
+    public static string ScanBusyText => Loc.Get("wePicker.scanBusy");
 
     /// <summary>解包 mpkg 时的忙碌文案（文件几十 MB，写盘要几秒，必须让用户知道在动）。</summary>
-    public const string ImportBusyText = "正在解包 mpkg…（大文件要几秒）";
+    public static string ImportBusyText => Loc.Get("wePicker.importBusy");
 
     private readonly List<WallpaperEngineVideoItemViewModel> _all = [];
     private readonly RelayCommand _refreshCommand;
@@ -155,8 +156,8 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
 
     /// <summary>「使用选中」按钮右边的说明行（带尺寸 / 比例，方便确认选的是不是宽屏那款）。</summary>
     public string SelectedDetailText => _selectedItem is null
-        ? "未选择壁纸（双击缩略图也可以直接使用）"
-        : $"已选：{_selectedItem.Title} · {_selectedItem.SourceLabel} · {_selectedItem.FileName} · {_selectedItem.AspectText}";
+        ? Loc.Get("wePicker.noSelection")
+        : Loc.Format("wePicker.selectedFormat", _selectedItem.Title, _selectedItem.SourceLabel, _selectedItem.FileName, _selectedItem.AspectText);
 
     /// <summary>扫描进行中（界面上盖一层「正在扫描…」）。</summary>
     public bool IsBusy
@@ -251,7 +252,7 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
             Log.Warn("扫描 Wallpaper Engine 视频壁纸失败：" + ex.Message);
             _all.Clear();
             StatusText = string.Empty;
-            EmptyDetail = "扫描失败：" + ex.Message;
+            EmptyDetail = Loc.Get("wePicker.scanFailedPrefix") + ex.Message;
         }
         finally
         {
@@ -302,15 +303,15 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
     public async Task<MpkgImportResult> ImportAsync(string? mpkgPath)
     {
         if (string.IsNullOrWhiteSpace(mpkgPath))
-            return MpkgImportResult.Fail("没有选择 mpkg 文件");
+            return MpkgImportResult.Fail(Loc.Get("wePicker.noMpkgSelected"));
 
         if (IsBusy)
-            return MpkgImportResult.Fail("正在处理上一条任务，请稍后再试");
+            return MpkgImportResult.Fail(Loc.Get("wePicker.busyRetry"));
 
         ErrorText = string.Empty;
         IsBusy = true;
         BusyText = ImportBusyText;
-        StatusText = "正在导入 " + Path.GetFileName(mpkgPath) + "…";
+        StatusText = Loc.Format("wePicker.importingFormat", Path.GetFileName(mpkgPath));
 
         ImportOutcome outcome;
         try
@@ -320,7 +321,7 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
                 // 解包在后台线程跑，进度经 SynchronizationContext 回到 UI 线程；
                 // 收尾之后迟到的回调不要再改文案（否则会残留一个「99%」）
                 if (IsBusy)
-                    BusyText = $"正在解包 wallpaper.mp4：{value * 100:0}%";
+                    BusyText = Loc.Format("wePicker.unpackProgressFormat", value * 100);
             });
 
             outcome = await Task.Run(() => ImportOnWorker(mpkgPath, progress));
@@ -328,7 +329,7 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
         catch (Exception ex)
         {
             Log.Warn("从 mpkg 导入视频失败：" + ex.Message);
-            outcome = new ImportOutcome(MpkgImportResult.Fail("导入失败：" + ex.Message), null);
+            outcome = new ImportOutcome(MpkgImportResult.Fail(Loc.Get("wePicker.importFailedPrefix") + ex.Message), null);
         }
         finally
         {
@@ -339,7 +340,7 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
         if (!outcome.Result.Success || outcome.Item is null)
         {
             ErrorText = outcome.Result.Error;
-            StatusText = "导入失败";
+            StatusText = Loc.Get("wePicker.importFailed");
             return outcome.Result;
         }
 
@@ -358,8 +359,8 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
         SelectedItem = Items.FirstOrDefault(item => ReferenceEquals(item, target)) ?? target;
 
         StatusText = outcome.Result.FromCache
-            ? $"已导入「{target.Title}」（命中解包缓存，没有重新解包）· {target.FileName}"
-            : $"已导入「{target.Title}」→ {target.FileName}";
+            ? Loc.Format("wePicker.importedFromCacheFormat", target.Title, target.FileName)
+            : Loc.Format("wePicker.importedFormat", target.Title, target.FileName);
 
         OnPropertyChanged(nameof(ShowEmpty));
         OnPropertyChanged(nameof(ShowList));
@@ -443,9 +444,9 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
         var suffix = location.WorkshopContentRoot is { Length: > 0 } root
             ? " · " + root
             : string.Empty;
-        var importedSuffix = imported > 0 ? $" · 其中 {imported} 个来自 mpkg" : string.Empty;
+        var importedSuffix = imported > 0 ? Loc.Format("wePicker.importedCountSuffixFormat", imported) : string.Empty;
 
-        return $"共 {items.Count} 个视频壁纸（{withPreview} 个有预览图）{importedSuffix}{suffix}";
+        return Loc.Format("wePicker.statusFormat", items.Count, withPreview, importedSuffix, suffix);
     }
 
     private static string BuildEmptyDetail(
@@ -461,24 +462,23 @@ public sealed class WallpaperEngineVideoPickerViewModel : ObservableObject
 
             if (location.SearchedDirectories.Count > 0)
             {
-                lines.Add("检查过的位置：");
+                lines.Add(Loc.Get("wePicker.checkedLocations"));
                 lines.AddRange(location.SearchedDirectories
                     .Take(6)
                     .Select(directory => "· " + directory));
                 if (location.SearchedDirectories.Count > 6)
-                    lines.Add($"· …（共 {location.SearchedDirectories.Count} 个）");
+                    lines.Add(Loc.Format("wePicker.moreLocationsFormat", location.SearchedDirectories.Count));
             }
 
-            lines.Add("确认 Wallpaper Engine 已在 Steam 里启动过一次；如果装在非默认目录，可以在下次扫描前把路径填进设置。");
+            lines.Add(Loc.Get("wePicker.launchOnceHint"));
             return string.Join(Environment.NewLine, lines);
         }
 
         if (location.WorkshopContentRoot is null)
             return location.Problem;
 
-        return $"已扫描 {location.WorkshopContentRoot}，里面没有 type = \"video\" 的壁纸。{Environment.NewLine}"
-            + "Scene 类型的壁纸由 Wallpaper Engine 自己的引擎渲染（shader + 3D 模型），外部无法复现，"
-            + "所以只能在 workshop 里换一款视频类型的壁纸。";
+        return Loc.Format("wePicker.emptyScannedFormat", location.WorkshopContentRoot) + Environment.NewLine
+            + Loc.Get("wePicker.emptyScannedDetail");
     }
 
     private sealed record ScanSnapshot(
