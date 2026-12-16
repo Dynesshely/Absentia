@@ -109,7 +109,47 @@ static bool OverlayReceivedClick()
 static HANDLE g_instanceMutex = nullptr;
 
 static void RestoreLogonUI();
+static void RestoreLogonUIForCrash();
 static void ForceForeground(HWND hwnd);
+
+// ---- z-order 观测：最近一次相关 Win32 调用的返回值 -------------------------------
+// GetLastError 只有紧跟调用时才有效，所以每次调用后立刻把 (ok, err) 存下来。
+// 这些只用于 zorder-lost / still-lost / zorder-recovered 快照，不改变任何行为。
+struct Win32CallResult
+{
+    bool called = false;
+    BOOL ok = FALSE;
+    DWORD err = 0;
+    ULONGLONG at = 0;
+};
+
+static Win32CallResult MakeCallResult(BOOL ok)
+{
+    Win32CallResult r;
+    r.called = true;
+    r.ok = ok;
+    r.err = GetLastError();   // 调用前已 SetLastError(0)
+    r.at = GetTickCount64();
+    return r;
+}
+
+// 统一入口：调用前清 last-error，调用后立刻取错误码。
+template <typename Fn>
+static Win32CallResult CallWin32(Fn&& fn)
+{
+    SetLastError(0);
+    return MakeCallResult(fn());
+}
+
+static Win32CallResult g_lastOverlaySetPos;     // 对 overlay 本身 SetWindowPos 的最后结果
+static Win32CallResult g_lastBlockerSetPos;     // 把遮挡窗口压到 overlay 下面的最后结果
+static Win32CallResult g_lastAttachThreadInput;
+static Win32CallResult g_lastSetForeground;
+static Win32CallResult g_lastBringWindowToTop;
+static Win32CallResult g_lastSetFocus;
+static Win32CallResult g_lastDetachThreadInput;
+static ULONGLONG g_lastPokeSentAt = 0;          // 上次把合成点击交出去的时刻（0 = 还没点过）
+static ULONGLONG g_overlayStartTick = 0;        // wWinMain 入口赋值，快照里的 t= 用
 
 // ---- HidPoke（HIDMaestro 虚拟鼠标）-------------------------------------------------
 // 安全桌面上，用户真实交互之前的 SendInput 会被系统丢弃（UIPI + 安全桌面门控）。
@@ -184,6 +224,7 @@ static bool SendPokeClickOnce(int hidPokeTimeoutMs)
     if (PokeWithHidPoke(hidPokeTimeoutMs))
     {
         Log("poke: virtual HID click sent via HidPoke");
+        g_lastPokeSentAt = GetTickCount64();
         return true;
     }
 
@@ -199,6 +240,7 @@ static bool SendPokeClickOnce(int hidPokeTimeoutMs)
     up.type = INPUT_MOUSE;
     up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
     SendInput(1, &up, sizeof(INPUT));
+    g_lastPokeSentAt = GetTickCount64();
     return true;
 }
 
@@ -273,27 +315,32 @@ static void LeaveLockDesktop()
 
 // 单纯 SetForegroundWindow 会被系统拒绝（前台锁定）。
 // AttachThreadInput 把我们的输入队列挂到前台线程上，之后抢前台才会生效。
+// 每个调用的返回值与 GetLastError 都存进 g_last...：zorder 快照靠它们回答
+// 「到底是 z-order 输了、前台被拒了，还是切了桌面」。
 static void ForceForeground(HWND hwnd)
 {
     if (!hwnd) return;
     if (GetForegroundWindow() == hwnd) return;
 
-    const DWORD fgThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const HWND fg = GetForegroundWindow();
+    const DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
     const DWORD myThread = GetCurrentThreadId();
 
     if (fgThread != 0 && fgThread != myThread)
     {
-        AttachThreadInput(myThread, fgThread, TRUE);
-        SetForegroundWindow(hwnd);
-        BringWindowToTop(hwnd);
-        SetFocus(hwnd);
-        AttachThreadInput(myThread, fgThread, FALSE);
+        g_lastAttachThreadInput = CallWin32([&]() { return AttachThreadInput(myThread, fgThread, TRUE); });
+        g_lastSetForeground = CallWin32([&]() { return SetForegroundWindow(hwnd); });
+        g_lastBringWindowToTop = CallWin32([&]() { return BringWindowToTop(hwnd); });
+        g_lastSetFocus = CallWin32([&]() { return SetFocus(hwnd) != nullptr; });
+        g_lastDetachThreadInput = CallWin32([&]() { return AttachThreadInput(myThread, fgThread, FALSE); });
     }
     else
     {
-        SetForegroundWindow(hwnd);
-        BringWindowToTop(hwnd);
-        SetFocus(hwnd);
+        g_lastAttachThreadInput = Win32CallResult{};
+        g_lastDetachThreadInput = Win32CallResult{};
+        g_lastSetForeground = CallWin32([&]() { return SetForegroundWindow(hwnd); });
+        g_lastBringWindowToTop = CallWin32([&]() { return BringWindowToTop(hwnd); });
+        g_lastSetFocus = CallWin32([&]() { return SetFocus(hwnd) != nullptr; });
     }
     Log("force foreground: fg=%d", (int)(GetForegroundWindow() == hwnd));
 }
@@ -396,6 +443,9 @@ static void LogCrashStack(const char* tag, EXCEPTION_POINTERS* info);
 
 static LONG WINAPI OverlayUnhandledException(EXCEPTION_POINTERS* info)
 {
+    // 先 best-effort 把被压下去的 LogonUI 放回最前，再写栈。崩溃上下文：只用栈缓冲的
+    // Win32 调用，不分配、不取锁、不加载 DLL、不写日志（见 RestoreLogonUIForCrash）。
+    RestoreLogonUIForCrash();
     const EXCEPTION_RECORD* rec = info != nullptr ? info->ExceptionRecord : nullptr;
     LogCrashStack("unhandled", info);
     return EXCEPTION_EXECUTE_HANDLER;
@@ -5148,6 +5198,67 @@ static int RenderLayerToBmp(const std::wstring& path, int width, int height)
     return (okLayer && okChecker) ? 0 : 1;
 }
 
+// ---- 窗口 / 进程 / 桌面名的只读小工具（探针与 in-overlay 快照共用）----------------
+static std::wstring BaseNameOfPath(const std::wstring& path)
+{
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+static std::wstring ProcessImagePath(DWORD pid)
+{
+    if (!pid) return std::wstring();
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return std::wstring();
+    wchar_t image[MAX_PATH * 2] = {};
+    DWORD size = (DWORD)(sizeof(image) / sizeof(image[0]));
+    std::wstring result;
+    if (QueryFullProcessImageNameW(proc, 0, image, &size))
+        result.assign(image, size);
+    CloseHandle(proc);
+    return result;
+}
+
+static std::wstring DesktopObjectName(HDESK desk)
+{
+    if (!desk) return std::wstring();
+    wchar_t name[256] = {};
+    DWORD needed = 0;
+    if (!GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &needed))
+        return std::wstring();
+    return std::wstring(name);
+}
+
+static std::wstring CurrentThreadDesktopName()
+{
+    return DesktopObjectName(GetThreadDesktop(GetCurrentThreadId()));
+}
+
+// 当前输入桌面名（OpenInputDesktop + UOI_NAME）。失败时 outErr 给 Win32 错误码。
+static std::wstring InputDesktopName(DWORD* outErr)
+{
+    if (outErr) *outErr = 0;
+    HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk)
+    {
+        if (outErr) *outErr = GetLastError();
+        return std::wstring();
+    }
+    std::wstring name = DesktopObjectName(desk);
+    if (name.empty() && outErr)
+        *outErr = GetLastError();
+    CloseDesktop(desk);
+    return name;
+}
+
+static std::string WindowClassUtf8(HWND h)
+{
+    wchar_t cls[256] = {};
+    if (!h || GetClassNameW(h, cls, 256) <= 0)
+        return std::string();
+    return Utf8Of(cls);
+}
+
 // 安全桌面的窗口树探针（不建窗口、不切桌面、不注入输入）：
 //   Overlay.exe --probe-desktop [输出.txt]
 // 用来回答「LogonUI / Wallpaper Engine 到底把画面画在哪一层」这类问题：
@@ -5227,7 +5338,31 @@ static int ProbeDesktop(const std::wstring& outPath)
     EnumWindows(CollectDesktopWindow, (LPARAM)&rows);
     Log("desktop-probe: Winlogon 桌面顶层窗口 %zu 个（按 z-order 从上到下）", rows.size());
 
+    // 总览两行：活跃输入桌面名 + 当前前台窗口（与上面的 Winlogon 桌面窗口表分开看）。
+    DWORD inputDeskErr = 0;
+    const std::wstring inputDeskName = InputDesktopName(&inputDeskErr);
+    const HWND fg = GetForegroundWindow();
+    DWORD fgPid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &fgPid);
+    wchar_t fgClass[256] = {};
+    if (fg) GetClassNameW(fg, fgClass, 256);
+    const std::wstring fgImage = fgPid ? ProcessImagePath(fgPid) : std::wstring();
+    const std::wstring inputValue = (inputDeskErr != 0 || inputDeskName.empty())
+        ? (L"<unavailable err=" + std::to_wstring((unsigned long)inputDeskErr) + L">")
+        : inputDeskName;
+
     std::wstring text;
+    text += L"probe-input-desktop=" + inputValue + L"\r\n";
+    {
+        wchar_t fgLine[2048] = {};
+        swprintf_s(fgLine, L"probe-foreground=hwnd=%p class=\"%ls\" pid=%lu image=\"%ls\"\r\n",
+            fg, fgClass, (unsigned long)fgPid, fgImage.c_str());
+        text += fgLine;
+    }
+    Log("probe-input-desktop=%ls", inputValue.c_str());
+    Log("probe-foreground=hwnd=%p class=\"%ls\" pid=%lu image=\"%ls\"",
+        fg, fgClass, (unsigned long)fgPid, fgImage.c_str());
+
     for (const auto& row : rows)
     {
         wchar_t line[1024] = {};
@@ -5456,39 +5591,133 @@ static bool SaveWindowBmp(HWND hwnd, const wchar_t* path)
 // LogonUI 把壁纸/第一屏/凭据界面全画在同一个窗口（类名 "LogonUI Logon Window"）里，
 // 没有可单独隐藏的子层。所以 overlay 显示时直接把 LogonUI 主窗口藏起来，
 // 用户按 escape 退出 overlay 时再恢复它（否则就没人能看到登录界面了）。
+// 另：LockApp.exe 的锁屏窗口类名不是这个（第三方资料为 Windows.UI.Core.CoreWindow），
+// 这里只按「进程名 + 可见 + 全屏 + topmost」做保守兜底，不按类名硬猜，也不乱压别的窗口。
 static HWND g_logonUiHwnd = nullptr;
+
+// Z 序里 a 是否在 b 上面（GW_HWNDPREV 是紧挨着上面的那个窗口）。
+static bool WindowIsAbove(HWND a, HWND b)
+{
+    if (!a || !b) return false;
+    for (HWND w = GetWindow(b, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+        if (w == a) return true;
+    return false;
+}
+
+static bool IsLogonUiClassName(const wchar_t* cls)
+{
+    return cls != nullptr && _wcsicmp(cls, L"LogonUI Logon Window") == 0;
+}
+
+// g_logonUiHwnd 是单值、可能被系统销毁/复用：用之前必须复验（IsWindow + 类名）。
+static bool IsValidLogonUiHwnd(HWND h)
+{
+    if (!h || !IsWindow(h)) return false;
+    wchar_t cls[256] = {};
+    if (GetClassNameW(h, cls, 256) <= 0) return false;
+    return IsLogonUiClassName(cls);
+}
+
+// 可见 + 全屏 + topmost：按进程名兜底识别 LogonUI.exe / LockApp.exe 时只认这一形态，
+// 不把这两个进程的普通窗口 / 后台窗口压到 overlay 下面。
+static bool IsVisibleFullscreenTopmost(HWND h)
+{
+    if (!IsWindowVisible(h)) return false;
+    const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if ((ex & WS_EX_TOPMOST) == 0) return false;
+    RECT rc = {};
+    if (!GetWindowRect(h, &rc)) return false;
+    const int sw = GetSystemMetrics(SM_CXSCREEN);
+    const int sh = GetSystemMetrics(SM_CYSCREEN);
+    return rc.left <= 0 && rc.top <= 0 && rc.right >= sw && rc.bottom >= sh;
+}
+
+static bool IsLogonUiProcessWindow(HWND h)
+{
+    if (!h || !IsWindowVisible(h)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (!pid) return false;
+    const std::wstring image = ProcessImagePath(pid);
+    if (image.empty()) return false;
+    const std::wstring base = BaseNameOfPath(image);
+    if (_wcsicmp(base.c_str(), L"LogonUI.exe") != 0 &&
+        _wcsicmp(base.c_str(), L"LockApp.exe") != 0)
+        return false;
+    return IsVisibleFullscreenTopmost(h);
+}
+
+static ULONGLONG g_hideLogonUiFailLogAt = 0;   // 失败日志 5s 一条（避免 500ms 刷屏）
 
 static void HideLogonUI()
 {
     // 注意：不能 ShowWindow(SW_HIDE)——系统会立刻把它重新显示出来。
     // 正确做法是把它压到 overlay 之后（z-order 更低），这样既不会触发系统重建，
     // overlay 也稳定在上面。
+    const HWND overlay = g_hwnd;
+    if (!overlay) return;
+
+    // 每次先复验单值句柄：窗口被销毁 / 句柄被复用就别再拿它做操作或写进快照。
+    if (g_logonUiHwnd && !IsValidLogonUiHwnd(g_logonUiHwnd))
+    {
+        Log("HideLogonUI: g_logonUiHwnd=%p 已失效/被复用，丢弃", g_logonUiHwnd);
+        g_logonUiHwnd = nullptr;
+    }
+
     EnumWindows([](HWND h, LPARAM lParam) -> BOOL
     {
         const HWND overlay = (HWND)lParam;
-
-        if (!IsWindowVisible(h))
+        if (h == overlay || !IsWindowVisible(h))
             return TRUE;
 
         wchar_t cls[256] = {};
-        if (GetClassNameW(h, cls, 256) <= 0)
+        GetClassNameW(h, cls, 256);
+        const bool byClass = IsLogonUiClassName(cls);
+        const bool byProcess = !byClass && IsLogonUiProcessWindow(h);
+        if (!byClass && !byProcess)
             return TRUE;
 
-        if (_wcsicmp(cls, L"LogonUI Logon Window") == 0)
+        if (byClass)
+            g_logonUiHwnd = h;   // 主窗口：给 RestoreLogonUI / 快照用
+
+        // 已在 overlay 下面 → 目标状态已达成，不再每 500ms 一次无意义 SetWindowPos。
+        if (!WindowIsAbove(h, overlay))
+            return TRUE;
+
+        SetLastError(0);
+        const BOOL ok = SetWindowPos(h, overlay, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        g_lastBlockerSetPos = MakeCallResult(ok);
+        const bool stillAbove = WindowIsAbove(h, overlay);
+
+        if (ok)
         {
-            g_logonUiHwnd = h;
-            SetWindowPos(h, overlay, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            Log("pushed LogonUI below overlay hwnd=%p", h);
+            Log("HideLogonUI: pushed below overlay hwnd=%p class=\"%ls\" byProcess=%d setpos=1 aboveAfter=%d",
+                h, cls, (int)byProcess, (int)stillAbove);
+        }
+        else
+        {
+            const DWORD err = g_lastBlockerSetPos.err;
+            const ULONGLONG now = GetTickCount64();
+            if (now - g_hideLogonUiFailLogAt >= 5000)
+            {
+                g_hideLogonUiFailLogAt = now;
+                Log("HideLogonUI: SetWindowPos FAILED hwnd=%p class=\"%ls\" byProcess=%d err=%lu aboveAfter=%d",
+                    h, cls, (int)byProcess, (unsigned long)err, (int)stillAbove);
+            }
         }
         return TRUE;
-    }, (LPARAM)g_hwnd);
+    }, (LPARAM)overlay);
 }
 
 static void RestoreLogonUI()
 {
-    if (!g_logonUiHwnd || !IsWindow(g_logonUiHwnd))
+    if (!IsValidLogonUiHwnd(g_logonUiHwnd))
+    {
+        if (g_logonUiHwnd)
+            Log("RestoreLogonUI: g_logonUiHwnd=%p 已失效/不再是 LogonUI 窗口，忽略", g_logonUiHwnd);
         return;
+    }
 
     // LogonUI 从来没有被真正隐藏，HideLogonUI 只是把它压到 overlay 之后。
     // 但被压下去的这段时间里 DWM 会停止为它合成内容，等 overlay 关掉后屏幕上
@@ -5497,8 +5726,10 @@ static void RestoreLogonUI()
     //   1) 把 z-order 抢回最前（ShowWindow(SW_SHOW) 对本来就可见的窗口是空操作）
     //   2) 强制它整窗重绘（包括子窗口与边框）
     //   3) 刷新一次 DWM，让合成结果真的上屏
-    SetWindowPos(g_logonUiHwnd, HWND_TOP, 0, 0, 0, 0,
+    SetLastError(0);
+    const BOOL placed = SetWindowPos(g_logonUiHwnd, HWND_TOP, 0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    g_lastBlockerSetPos = MakeCallResult(placed);
     ShowWindow(g_logonUiHwnd, SW_SHOW);
     InvalidateRect(g_logonUiHwnd, nullptr, TRUE);
     RedrawWindow(g_logonUiHwnd, nullptr, nullptr,
@@ -5514,7 +5745,107 @@ static void RestoreLogonUI()
             FreeLibrary(dwm);
         }
     }
-    Log("restored LogonUI hwnd=%p（z-order 提到最前 + 整窗重绘 + DwmFlush）", g_logonUiHwnd);
+    Log("restored LogonUI hwnd=%p setpos=%d err=%lu（z-order 提到最前 + 整窗重绘 + DwmFlush）",
+        g_logonUiHwnd, (int)placed, (unsigned long)g_lastBlockerSetPos.err);
+}
+
+// 崩溃处理专用：不分配内存 / 不加锁 / 不动态加载 DLL / 不写日志。
+// 只做最小必需的 Win32 调用：把仍有效的 LogonUI 主窗口放回最前并要求重绘。
+static void RestoreLogonUIForCrash()
+{
+    HWND h = g_logonUiHwnd;
+    if (!h || !IsWindow(h)) return;
+    wchar_t cls[256] = {};
+    if (GetClassNameW(h, cls, 256) <= 0 || !IsLogonUiClassName(cls)) return;
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // 不带 RDW_UPDATENOW：只 invalidate，不在这里同步等另一个进程画完（崩溃上下文不能堵）。
+    RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+// 与屏幕（虚拟屏：多显示器都算）相交？
+static bool WindowRectIntersectsScreen(HWND h)
+{
+    RECT rc = {};
+    if (!GetWindowRect(h, &rc)) return false;
+    RECT screen = {};
+    screen.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    screen.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    RECT hit = {};
+    return IntersectRect(&hit, &rc, &screen) != FALSE;
+}
+
+// overlay 上面是否还有「可见且与屏幕相交」的顶层窗口 = 被遮挡。
+// 从 GetWindow(hwnd, GW_HWNDPREV)（正上方那个）一路往上走，跳过不可见窗口。
+// 比 WindowFromPoint 可靠：不会因分层窗口 alpha=0 的点击穿透而误判。
+static bool HasVisibleWindowAbove(HWND hwnd)
+{
+    if (!hwnd) return false;
+    for (HWND w = GetWindow(hwnd, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+    {
+        if (!IsWindowVisible(w)) continue;
+        if (WindowRectIntersectsScreen(w)) return true;
+    }
+    return false;
+}
+
+// 只信 HWND_TOPMOST 不够：它只保证「所有非 topmost 窗口之上」，不保证在 topmost band
+// 内部排到最前。这里返回真实 SetWindowPos 返回值并记录。
+static BOOL RaiseOverlayTopMost(HWND hwnd)
+{
+    SetLastError(0);
+    const BOOL ok = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    g_lastOverlaySetPos = MakeCallResult(ok);
+    return ok;
+}
+
+static ULONGLONG g_lastZorderFixLogAt = 0;
+
+// 已经验证上面有可见窗口时，真正把 overlay 排到它们前面：
+//   1) SetWindowPos(hwnd, HWND_TOP, ...) —— 放到 Z 序最顶（topmost band 内）；
+//   2) 如果上面仍有 blocker，就逐个 SetWindowPos(blocker, hwnd, ...) 把它插到 overlay 后面。
+// 返回是否仍有可见窗口在上面。
+static bool EnsureOverlayAboveVisible(HWND hwnd)
+{
+    if (!HasVisibleWindowAbove(hwnd)) return false;
+    const ULONGLONG now = GetTickCount64();
+    const bool doLog = g_lastZorderFixLogAt == 0 || now - g_lastZorderFixLogAt >= 5000;
+
+    SetLastError(0);
+    const BOOL topOk = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    g_lastOverlaySetPos = MakeCallResult(topOk);
+    const DWORD topErr = g_lastOverlaySetPos.err;
+
+    int blockers = 0;
+    int pushed = 0;
+    int failed = 0;
+    for (HWND w = GetWindow(hwnd, GW_HWNDPREV); w != nullptr; )
+    {
+        HWND next = GetWindow(w, GW_HWNDPREV);   // 先存：下面 SetWindowPos 会改链
+        if (IsWindowVisible(w) && WindowRectIntersectsScreen(w))
+        {
+            ++blockers;
+            SetLastError(0);
+            const BOOL ok = SetWindowPos(w, hwnd, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            g_lastBlockerSetPos = MakeCallResult(ok);
+            if (ok) ++pushed; else ++failed;
+        }
+        w = next;
+    }
+
+    const bool stillAbove = HasVisibleWindowAbove(hwnd);
+    if (doLog)
+    {
+        g_lastZorderFixLogAt = now;
+        Log("zorder-fix: top=%d err=%lu blockers=%d pushed=%d failed=%d stillAbove=%d",
+            (int)topOk, (unsigned long)topErr, blockers, pushed, failed, (int)stillAbove);
+    }
+    return stillAbove;
 }
 
 // ---- 进入 overlay 的点击循环 ------------------------------------------------
@@ -5552,6 +5883,335 @@ static bool LayerClickPointTransparent()
     return ((const BYTE*)g_layerA.bits)[index * 4 + 3] == 0;
 }
 
+// ---- re-poke 恢复状态机（非阻塞） ------------------------------------------------
+// 系统约 30s 会把 LogonUI 复位回锁屏第一屏，同时把前台抢走；启动时那一次 poke 就作废了。
+// 这里在主循环的 500ms 段里检测「前台丢了 / 被遮挡」，然后分步重跑一次「顶前 → 合成点击 →
+// 等 overlay 自己收到 WM_LBUTTONDOWN（g_overlayReceivedClick）」的流程。
+//
+// 每次调用 RepokeTick 只推进一步（一次 raise + 一次 SendPokeClickOnce），不再像
+// PokeUntilOverlayGetsClick 那样在循环里 Sleep/Peek 8 秒：等待点击期间的 200ms 状态管道
+// 轮询、present 的 WM_PAINT 全部照常运行。消息由主循环自己的 PeekMessage/Dispatch 派发。
+//
+// 触发：GetForegroundWindow() != hwnd 连续 ≥2 个 500ms tick，或 HasVisibleWindowAbove(hwnd)
+//       出现新的遮挡（遮挡 episode 只触发一次；遮挡消失后重新武装）。
+// 排除：g_state == "present"（绝不干扰 CP 解锁）；
+//       距上一轮结束不足 5s（连续失败时按次数退避，最多到 60s）；
+//       自上次成功以来已连续失败 12 轮（成功一次即清零，所以 30s 一次的正常复位可长期自愈）。
+// 每轮：≤10 次尝试 / 8s；透明模式下中心 alpha=0 时按 LayerClickPointTransparent() 提前收手。
+enum RepokePhase
+{
+    REPOKE_IDLE = 0,
+    REPOKE_WAITING_CLICK = 1,
+};
+
+struct RepokeState
+{
+    int phase = REPOKE_IDLE;
+    int attempt = 0;            // 本轮已经发出的点击次数
+    int sentAny = 0;
+    int failStreak = 0;         // 连续失败轮数（退避 + 上限）
+    int sessionRounds = 0;      // 自上次成功以来的轮数（成功清零）
+    int sessionSuccess = 0;
+    int exhaustedLogged = 0;
+    ULONGLONG roundStart = 0;
+    ULONGLONG waitUntil = 0;
+    ULONGLONG lastRoundEnd = 0; // 上一轮结束（主循环开始前初始化为启动 poke 结束时刻）
+    const char* trigger = "";
+};
+
+static RepokeState g_repoke;
+static int g_fgMissStreak = 0;
+static bool g_aboveRepokeArmed = true;
+static bool g_resumeRepokePending = false;
+static bool g_zorderLostActive = false;
+static ULONGLONG g_zorderLastLostLogAt = 0;
+
+static const int kRepokeMaxAttempts = 10;
+static const ULONGLONG kRepokeRoundTimeoutMs = 8000;
+static const ULONGLONG kRepokeAttemptWaitMs = 500;
+static const int kRepokeHidPokeTimeoutMs = 4000;
+static const ULONGLONG kRepokeCooldownMs = 5000;
+static const ULONGLONG kRepokeMaxBackoffMs = 60000;
+static const int kRepokeSessionRoundCap = 12;
+
+static ULONGLONG RepokeBackoffMs(int failStreak)
+{
+    if (failStreak <= 0) return kRepokeCooldownMs;
+    int shift = failStreak - 1;
+    if (shift > 4) shift = 4;   // 5s << 4 = 80s
+    const ULONGLONG ms = kRepokeCooldownMs << shift;
+    return ms > kRepokeMaxBackoffMs ? kRepokeMaxBackoffMs : ms;
+}
+
+static void FinishRepokeRound(bool ok, ULONGLONG now, const char* reason)
+{
+    const int attempt = g_repoke.attempt;
+    const int sentAny = g_repoke.sentAny;
+    const ULONGLONG elapsed = now - g_repoke.roundStart;
+    g_repoke.phase = REPOKE_IDLE;
+    g_repoke.lastRoundEnd = now;
+
+    if (ok)
+    {
+        g_repoke.failStreak = 0;
+        g_repoke.sessionRounds = 0;
+        g_repoke.sessionSuccess++;
+        g_repoke.exhaustedLogged = 0;
+        g_fgMissStreak = 0;
+        Log("repoke: OK attempt=%d/%d sent=%d elapsed=%llums —— overlay 已收到点击，位于最前",
+            attempt, kRepokeMaxAttempts, sentAny, (unsigned long long)elapsed);
+    }
+    else
+    {
+        ++g_repoke.failStreak;
+        Log("repoke: 放弃 reason=%s attempts=%d/%d sentAny=%d elapsed=%llums failStreak=%d sessionRounds=%d/%d nextCooldown=%llums",
+            reason, attempt, kRepokeMaxAttempts, sentAny, (unsigned long long)elapsed,
+            g_repoke.failStreak, g_repoke.sessionRounds, kRepokeSessionRoundCap,
+            (unsigned long long)RepokeBackoffMs(g_repoke.failStreak));
+    }
+}
+
+static void RepokeTick(HWND hwnd, ULONGLONG now)
+{
+    if (!hwnd) return;
+
+    // present 期间一律不 re-poke。等待中的一轮直接作废（不算成功也不算失败）。
+    if (strcmp(g_state, "present") == 0)
+    {
+        g_resumeRepokePending = false;
+        if (g_repoke.phase != REPOKE_IDLE)
+        {
+            Log("repoke: abort reason=present attempt=%d/%d elapsed=%llums",
+                g_repoke.attempt, kRepokeMaxAttempts,
+                (unsigned long long)(now - g_repoke.roundStart));
+            g_repoke.phase = REPOKE_IDLE;
+            g_repoke.lastRoundEnd = now;
+        }
+        return;
+    }
+
+    if (g_repoke.phase == REPOKE_WAITING_CLICK)
+    {
+        if (OverlayReceivedClick())
+        {
+            FinishRepokeRound(true, now, "ok");
+            return;
+        }
+        if (now < g_repoke.waitUntil)
+            return;   // 等待窗口还没到（主循环消息泵照常跑）
+
+        const ULONGLONG elapsed = now - g_repoke.roundStart;
+        Log("repoke: attempt=%d/%d sent=%d elapsed=%llums 尚未收到点击，继续",
+            g_repoke.attempt, kRepokeMaxAttempts, g_repoke.sentAny, (unsigned long long)elapsed);
+
+        // 透明模式提前收手：中心点 alpha=0 → 点击穿透，等不到 WM_LBUTTONDOWN。
+        if (LayerClickPointTransparent())
+        {
+            FinishRepokeRound(false, now, "click-through");
+            return;
+        }
+        if (g_repoke.attempt >= kRepokeMaxAttempts)
+        {
+            FinishRepokeRound(false, now, "max-attempts");
+            return;
+        }
+        if (elapsed >= kRepokeRoundTimeoutMs)
+        {
+            FinishRepokeRound(false, now, "timeout");
+            return;
+        }
+        // 还有额度：本 tick 里直接做下一次 raise + click
+    }
+    else
+    {
+        // 空闲：判断要不要开始新一轮
+        const bool fgOurs = (GetForegroundWindow() == hwnd);
+        const bool blocked = HasVisibleWindowAbove(hwnd);
+
+        if (fgOurs) g_fgMissStreak = 0;
+        else if (g_fgMissStreak < 1000000) ++g_fgMissStreak;
+
+        if (!blocked)
+            g_aboveRepokeArmed = true;
+
+        const bool byFg = g_fgMissStreak >= 2;
+        const bool byAbove = blocked && g_aboveRepokeArmed;
+        const bool byResume = g_resumeRepokePending;
+        if (!byFg && !byAbove && !byResume)
+            return;
+
+        if (!byResume)
+        {
+            if (g_repoke.sessionRounds >= kRepokeSessionRoundCap)
+            {
+                if (!g_repoke.exhaustedLogged)
+                {
+                    g_repoke.exhaustedLogged = 1;
+                    Log("repoke: session round cap reached (%d consecutive failures)，停止 re-poke 直到成功/重启",
+                        kRepokeSessionRoundCap);
+                }
+                return;
+            }
+            const ULONGLONG cooldown = RepokeBackoffMs(g_repoke.failStreak);
+            if (now - g_repoke.lastRoundEnd < cooldown)
+                return;
+        }
+
+        g_resumeRepokePending = false;
+        g_repoke.phase = REPOKE_WAITING_CLICK;
+        g_repoke.attempt = 0;
+        g_repoke.sentAny = 0;
+        g_repoke.roundStart = now;
+        g_repoke.waitUntil = now;
+        g_repoke.trigger = byResume ? "resume" : (byFg ? (byAbove ? "fg+above" : "fg") : "above");
+        ++g_repoke.sessionRounds;
+        if (blocked) g_aboveRepokeArmed = false;
+        InterlockedExchange(&g_overlayReceivedClick, 0);
+
+        Log("repoke: start trigger=%s fgOurs=%d blocked=%d fgMissStreak=%d failStreak=%d sessionRounds=%d/%d",
+            g_repoke.trigger, (int)fgOurs, (int)blocked, g_fgMissStreak,
+            g_repoke.failStreak, g_repoke.sessionRounds, kRepokeSessionRoundCap);
+    }
+
+    // 推进一步：顶到最前（含遮挡验证）→ 抢前台 → 重绘 → 合成一次点击。
+    ++g_repoke.attempt;
+    RaiseOverlayTopMost(hwnd);
+    if (HasVisibleWindowAbove(hwnd))
+        EnsureOverlayAboveVisible(hwnd);
+    ForceForeground(hwnd);
+    UpdateWindow(hwnd);
+
+    const bool sent = SendPokeClickOnce(kRepokeHidPokeTimeoutMs);
+    g_repoke.sentAny = g_repoke.sentAny || (sent ? 1 : 0);
+    g_repoke.waitUntil = GetTickCount64() + kRepokeAttemptWaitMs;
+
+    Log("repoke: attempt=%d/%d sent=%d elapsed=%llums",
+        g_repoke.attempt, kRepokeMaxAttempts, (int)sent,
+        (unsigned long long)(GetTickCount64() - g_repoke.roundStart));
+}
+
+// 一次 Win32 调用结果的文字形式（快照里用）。
+static std::string CallResultText(const Win32CallResult& r)
+{
+    if (!r.called) return "not-called";
+    char buf[128] = {};
+    snprintf(buf, sizeof(buf), "called=1 ok=%d err=%lu age=%llums",
+        (int)r.ok, (unsigned long)r.err,
+        (unsigned long long)(GetTickCount64() - r.at));
+    return std::string(buf);
+}
+
+// P0 观测快照：只在状态转变时调用（第一次 fg 丢失 / 每 5s still-lost / 恢复）。
+// 全部只读 API，不发送输入；只把结果拼成一行写日志。
+static void LogZOrderSnapshot(const char* tag, HWND overlay)
+{
+    const ULONGLONG now = GetTickCount64();
+    const double tSec = g_overlayStartTick ? (double)(now - g_overlayStartTick) / 1000.0 : 0.0;
+    const unsigned long long sincePoke = g_lastPokeSentAt
+        ? (unsigned long long)(now - g_lastPokeSentAt) : 0ull;
+
+    const HWND fg = GetForegroundWindow();
+    DWORD fgPid = 0;
+    const DWORD fgTid = fg ? GetWindowThreadProcessId(fg, &fgPid) : 0;
+    const std::string fgCls = WindowClassUtf8(fg);
+    const std::string fgImg = fgPid
+        ? Utf8Of(BaseNameOfPath(ProcessImagePath(fgPid))) : std::string();
+
+    const std::wstring deskName = CurrentThreadDesktopName();
+    DWORD inputErr = 0;
+    const std::wstring inputName = InputDesktopName(&inputErr);
+    const bool sameDesk = !deskName.empty() && !inputName.empty() &&
+        _wcsicmp(deskName.c_str(), inputName.c_str()) == 0;
+
+    POINT centerPt = { GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2 };
+    HWND center = WindowFromPoint(centerPt);
+    if (center) center = GetAncestor(center, GA_ROOT);
+    DWORD centerPid = 0;
+    if (center) GetWindowThreadProcessId(center, &centerPid);
+    const std::string centerCls = WindowClassUtf8(center);
+
+    std::string aboveText;
+    int aboveCount = 0;
+    for (HWND w = GetWindow(overlay, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+    {
+        if (!IsWindowVisible(w) || !WindowRectIntersectsScreen(w))
+            continue;
+        ++aboveCount;
+        if (aboveCount > 6) continue;
+        wchar_t wcls[256] = {};
+        GetClassNameW(w, wcls, 256);
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(w, &wpid);
+        RECT rc = {};
+        GetWindowRect(w, &rc);
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        char part[512] = {};
+        snprintf(part, sizeof(part),
+            "%s{hwnd=%p class=\"%s\" pid=%lu vis=%d topmost=%d rect=(%ld,%ld %ldx%ld)}",
+            aboveText.empty() ? "" : ",", w, Utf8Of(wcls).c_str(), (unsigned long)wpid,
+            (int)IsWindowVisible(w), (int)((ex & WS_EX_TOPMOST) != 0),
+            rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        aboveText += part;
+    }
+
+    const LONG_PTR overlayEx = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+    const int overlayTopmost = (overlayEx & WS_EX_TOPMOST) != 0;
+
+    const HWND logon = g_logonUiHwnd;
+    const bool logonAlive = logon && IsWindow(logon) != FALSE;
+    const std::string logonCls = logonAlive ? WindowClassUtf8(logon) : std::string();
+    const bool logonVis = logonAlive && IsWindowVisible(logon);
+    const bool logonTop = logonAlive &&
+        (GetWindowLongPtrW(logon, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+
+    Log("zorder-%s: t=%.1fs sincePoke=%llums fg=%p fgNull=%d fgClass=\"%s\" fgTid=%lu fgPid=%lu fgImg=%s "
+        "desk=\"%s\" inputDesk=\"%s\" inputDeskErr=%lu sameDesk=%d "
+        "center=%p centerClass=\"%s\" centerPid=%lu aboveCount=%d above=[%s] "
+        "overlayTopmost=%d logonUi=%p logonUiAlive=%d logonUiClass=\"%s\" logonUiVisible=%d logonUiTopmost=%d "
+        "overlaySetPos={%s} blockerSetPos={%s} attach={%s} setfg={%s} bringtop={%s} setfocus={%s} detach={%s} "
+        "fgMissStreak=%d repokePhase=%d repokeAttempt=%d repokeFailStreak=%d repokeSessionRounds=%d",
+        tag, tSec, sincePoke, fg, (int)(fg == nullptr), fgCls.c_str(), (unsigned long)fgTid,
+        (unsigned long)fgPid, fgImg.c_str(),
+        Utf8Of(deskName).c_str(), Utf8Of(inputName).c_str(), (unsigned long)inputErr, (int)sameDesk,
+        center, centerCls.c_str(), (unsigned long)centerPid, aboveCount, aboveText.c_str(),
+        overlayTopmost, logon, (int)logonAlive, logonCls.c_str(), (int)logonVis, (int)logonTop,
+        CallResultText(g_lastOverlaySetPos).c_str(), CallResultText(g_lastBlockerSetPos).c_str(),
+        CallResultText(g_lastAttachThreadInput).c_str(), CallResultText(g_lastSetForeground).c_str(),
+        CallResultText(g_lastBringWindowToTop).c_str(), CallResultText(g_lastSetFocus).c_str(),
+        CallResultText(g_lastDetachThreadInput).c_str(),
+        g_fgMissStreak, (int)g_repoke.phase, g_repoke.attempt, g_repoke.failStreak, g_repoke.sessionRounds);
+}
+
+// 主循环 500ms 段调一次：先按状态转变写快照，再推进 re-poke 状态机。
+static void ZOrderTick(HWND hwnd, ULONGLONG now)
+{
+    const bool fgOurs = (GetForegroundWindow() == hwnd);
+    if (fgOurs)
+    {
+        if (g_zorderLostActive)
+        {
+            LogZOrderSnapshot("recovered", hwnd);
+            g_zorderLostActive = false;
+        }
+    }
+    else
+    {
+        if (!g_zorderLostActive)
+        {
+            LogZOrderSnapshot("lost", hwnd);
+            g_zorderLostActive = true;
+            g_zorderLastLostLogAt = now;
+        }
+        else if (now - g_zorderLastLostLogAt >= 5000)
+        {
+            LogZOrderSnapshot("still-lost", hwnd);
+            g_zorderLastLostLogAt = now;
+        }
+    }
+
+    RepokeTick(hwnd, now);
+}
+
 static bool PokeUntilOverlayGetsClick(HWND hwnd)
 {
     const int kIntervalMs = 500;          // 两次点击的间隔（400~600ms 内，够 LogonUI 反应）
@@ -5581,8 +6241,9 @@ static bool PokeUntilOverlayGetsClick(HWND hwnd)
 
         // 每轮都重新顶到最前 + 抢前台：我们等待期间 LogonUI 可能又把 z-order / 前台抢回去。
         // 顺序很重要：先让 overlay 在最前，这一击才有可能落在它身上。
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        RaiseOverlayTopMost(hwnd);
+        if (HasVisibleWindowAbove(hwnd))
+            EnsureOverlayAboveVisible(hwnd);
         ForceForeground(hwnd);
         // 空窗口也能接住点击，但用户看到的是"没内容的窗口"；先让它把第一帧画出来。
         UpdateWindow(hwnd);
@@ -5730,6 +6391,7 @@ static void EnableDpiAwareness()
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
 {
+    g_overlayStartTick = GetTickCount64();
     EnableDpiAwareness();
     SetUnhandledExceptionFilter(&OverlayUnhandledException);
     AddVectoredExceptionHandler(1, &OverlayVectoredHandler);
@@ -5852,7 +6514,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     }
 
     HideLogonUI();
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetLastError(0);
+    const BOOL startupPlaced = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h,
+        SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    g_lastOverlaySetPos = MakeCallResult(startupPlaced);
     ShowWindow(hwnd, SW_SHOW);
     ForceForeground(hwnd);
 
@@ -5870,6 +6535,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     // 没真正抢到最前。这里继续按 500ms 间隔合成点击，直到 overlay 自己收到 WM_LBUTTONDOWN
     // （= 那一击落在我们窗口上，它已经在最前）。最多 10 次 / 8s，超时只记日志、照常显示。
     PokeUntilOverlayGetsClick(hwnd);
+
+    // 启动时的这一轮阻塞 poke 也算「上一次 re-poke」：从此刻起至少 5s 后才允许状态机重来。
+    g_repoke.lastRoundEnd = GetTickCount64();
 
     // 兜底刷新定时器：5 秒一次，只在主循环万一被外部长时间拖住时保证画面还会更新。
     // 秒刷新不再依赖它——WM_TIMER 是低优先级消息，系统会把积压的同类消息合并，
@@ -5904,9 +6572,43 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     // WE 帧到货时可能正好撞上 16ms 最小重绘间隔：先记下来，下一拍再画，别把这一帧丢掉
     bool pendingPaint = false;
 
+    // 主循环上次迭代的时刻：resume（GetTickCount64 含睡眠）靠它产生 >5s 的 gap。
+    ULONGLONG lastLoopAt = GetTickCount64();
+    // 500ms 段的节拍（原来 static 在循环体内；resume 时需要把它清零以强制立即重排一次）。
+    ULONGLONG lastRaise = 0;
+
     while (true)
     {
         const ULONGLONG loopAt = GetTickCount64();
+
+        // 0) resume re-arm（02-laptop G3）：主循环两次迭代间隔 > 5s = 进程刚被挂起/系统刚醒
+        //    （GetTickCount64 包含睡眠时间）。等价于刚进入时的流程：这一拍强制把 500ms 段跑一遍
+        //    （HideLogonUI → SetWindowPos → ForceForeground → z-order 验证 → UpdateWindow），
+        //    并让下面的 re-poke 状态机立刻（不等退避）重新开始一轮。首次循环不会触发。
+        if (lastLoopAt != 0 && loopAt - lastLoopAt > 5000)
+        {
+            Log("resume re-arm: gap=%llums（主循环停摆，按刚 resume 处理）",
+                (unsigned long long)(loopAt - lastLoopAt));
+            // 作废睡眠前正在等待点击的那一轮（睡眠里那个标志没有意义了）。
+            if (g_repoke.phase != REPOKE_IDLE)
+            {
+                Log("resume re-arm: 作废等待中的一轮 attempt=%d", g_repoke.attempt);
+                g_repoke.phase = REPOKE_IDLE;
+            }
+            InterlockedExchange(&g_overlayReceivedClick, 0);
+            g_fgMissStreak = 0;
+            g_aboveRepokeArmed = true;
+            g_resumeRepokePending = true;      // 下一拍 RepokeTick 以 trigger=resume 开一轮
+            g_repoke.failStreak = 0;           // 新的一段：清退避/上限（present 保护仍然生效）
+            g_repoke.sessionRounds = 0;
+            g_repoke.exhaustedLogged = 0;
+            g_repoke.lastRoundEnd = 0;
+            g_zorderLostActive = false;        // 观测重新开始，不在 resume 后凭旧状态落一条 still-lost
+            g_zorderLastLostLogAt = 0;
+            lastRaise = 0;                     // 强制这一拍执行 500ms 段（Hide/顶前/UpdateWindow）
+            UpdateWindow(hwnd);                // 同刚进入时：先让这一帧真的画出来
+        }
+        lastLoopAt = loopAt;
 
         // 1) 状态管道：短超时（≤50ms）+ 200ms 节流。
         //    supervisor 没起时 CreateFileW 立刻失败；起了但不回话时最多等 50ms，
@@ -6000,7 +6702,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
 
         // 5) LogonUI 会在我们不注意时把自己重新显示出来（系统会重建它），
         //    所以每 500ms 检查一次：只要它可见就藏掉，同时把 overlay 顶回最前。
-        static ULONGLONG lastRaise = 0;
         if (loopAt - lastRaise > 500)
         {
             lastRaise = loopAt;
@@ -6013,9 +6714,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             // 设置在锁屏期间被改动（背景切到 / 切回 transparent）时热切换窗口形态
             SyncLayerMode(hwnd);
 
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            RaiseOverlayTopMost(hwnd);
             ForceForeground(hwnd);
+
+            // HWND_TOPMOST 只保证在所有非 topmost 窗口之上：band 内部有没有人压着我们，
+            // 要用 GW_HWNDPREV 链验证；有就 HWND_TOP + 把 blocker 插到 overlay 后面。
+            if (HasVisibleWindowAbove(hwnd))
+                EnsureOverlayAboveVisible(hwnd);
+
+            // P0 观测（只在 fg 丢 / 每5s still-lost / 恢复 时写一行）+ P1 re-poke 状态机
+            // （每次 tick 只推进一步，不在这里同步 Sleep 等点击）。
+            ZOrderTick(hwnd, loopAt);
         }
 
         // 6) 截图（保持原行为：1s / 6s / 11s）
