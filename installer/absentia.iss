@@ -60,10 +60,16 @@ Source: "..\\tools\\fix-supervisor-task.ps1"; DestDir: "{app}\\cp"; Flags: ignor
 Root: HKLM; Subkey: "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\{#CP_CLSID}"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\\cp\\AbsentiaCredentialProvider.dll"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\\Classes\\CLSID\\{#CP_CLSID}\\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+; 开机自启（autostart 任务没有 unchecked，默认勾选）。原脚本只声明了任务没用它，HKCU Run 从未落地。
+; 卸载时只删这一个值（uninsdeletevalue），不动 Run 下的其它条目。
+Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "Absentia"; ValueData: """{app}\\Absentia.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 ; 以 Windows 服务方式注册并启动状态中枢（sc.exe 走 SCM，比 schtasks 可靠）
 Filename: "{sys}\sc.exe"; Parameters: "create {#TaskName} binPath= ""{app}\cp\SupervisorSvc.exe"" start= auto obj= LocalSystem DisplayName= ""Absentia Supervisor"""; Flags: runhidden waituntilterminated
+; SCM 故障恢复：5s / 15s / 60s 三次重启，reset=3600（1 小时无故障清计数），非零退出也触发恢复
+Filename: "{sys}\sc.exe"; Parameters: "failure {#TaskName} reset= 3600 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden waituntilterminated
+Filename: "{sys}\sc.exe"; Parameters: "failureflag {#TaskName} 1"; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "start {#TaskName}"; Flags: runhidden waituntilterminated
 ; 向导模式：完成页勾选启动
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall

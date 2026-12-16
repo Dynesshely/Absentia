@@ -1,9 +1,12 @@
 // Supervisor.exe —— 以 SYSTEM 运行，把 Overlay.exe 以 winlogon token 拉进 WinSta0\Winlogon
 #include <windows.h>
+#include <wtsapi32.h>
 #include <tlhelp32.h>
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#pragma comment(lib, "wtsapi32.lib")
 
 static void Log(const char* fmt, ...)
 {
@@ -37,6 +40,7 @@ static bool EnablePrivilege(LPCWSTR name)
 static std::vector<DWORD> FindAllWinlogonPids()
 {
     std::vector<DWORD> pids;
+    const DWORD consoleSession = WTSGetActiveConsoleSessionId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE)
         return pids;
@@ -48,7 +52,24 @@ static std::vector<DWORD> FindAllWinlogonPids()
         do
         {
             if (_wcsicmp(pe.szExeFile, L"winlogon.exe") == 0)
+            {
+                // 多会话（RDP / 切换用户）时每个会话都各有一个 winlogon。Overlay 只给当前
+                // 物理控制台会话拉起，别的会话的 winlogon 一律跳过。
+                DWORD sid = 0;
+                if (!ProcessIdToSessionId(pe.th32ProcessID, &sid))
+                {
+                    Log("skip winlogon pid=%lu: ProcessIdToSessionId failed err=%lu",
+                        (unsigned long)pe.th32ProcessID, GetLastError());
+                    continue;
+                }
+                if (sid != consoleSession)
+                {
+                    Log("skip winlogon pid=%lu session=%lu (console=%lu)",
+                        (unsigned long)pe.th32ProcessID, (unsigned long)sid, (unsigned long)consoleSession);
+                    continue;
+                }
                 pids.push_back(pe.th32ProcessID);
+            }
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);

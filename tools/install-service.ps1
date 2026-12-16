@@ -27,6 +27,12 @@ Write-Log 'creating service'
 $out = & sc.exe create $svc binPath= "$exe" start= auto obj= LocalSystem DisplayName= "Absentia Supervisor" 2>&1
 Write-Log ('create: ' + ($out -join ' | '))
 
+Write-Log 'configuring SCM failure actions (restart 5s / 15s / 60s, reset 3600s)'
+$out = & sc.exe failure $svc reset= 3600 actions= restart/5000/restart/15000/restart/60000 2>&1
+Write-Log ('failure: ' + ($out -join ' | '))
+$out = & sc.exe failureflag $svc 1 2>&1
+Write-Log ('failureflag: ' + ($out -join ' | '))
+
 Start-Sleep -Seconds 1
 $out = & sc.exe start $svc 2>&1
 Write-Log ('start: ' + ($out -join ' | '))
@@ -34,6 +40,9 @@ Write-Log ('start: ' + ($out -join ' | '))
 Start-Sleep -Seconds 3
 $q = & sc.exe query $svc 2>&1
 Write-Log ('query: ' + ($q -join ' | '))
+
+$qf = & sc.exe qfailure $svc 2>&1
+Write-Log ('qfailure: ' + ($qf -join ' | '))
 
 $proc = Get-Process SupervisorSvc -ErrorAction SilentlyContinue
 if ($proc) { Write-Log ('process: pid=' + $proc.Id) } else { Write-Log 'process: none' }

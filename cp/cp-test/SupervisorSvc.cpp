@@ -48,6 +48,10 @@ struct Shared
 static Shared g;
 static HWND g_hwnd = nullptr;
 static DWORD g_overlayPid = 0;
+// 管道线程读心跳用（不拿 g_overlayCs，避免挡住 CP 的 QUERY 120ms 预算）
+static volatile LONG g_overlayPidHint = 0;
+// Overlay 主循环每 200ms 发一次 QUERY，这条时间戳就是它的存活心跳
+static volatile LONG64 g_lastOverlayQueryTick = 0;
 
 static void Log(const char* fmt, ...)
 {
@@ -107,6 +111,7 @@ static bool ImagePathOf(DWORD pid, std::wstring& path)
 static bool OverlayAlreadyRunning(DWORD* foundPid, DWORD* foundSession)
 {
     const std::wstring self = OverlayExe();
+    const DWORD consoleSession = WTSGetActiveConsoleSessionId();
 
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE)
@@ -137,12 +142,27 @@ static bool OverlayAlreadyRunning(DWORD* foundPid, DWORD* foundSession)
                 continue;
             }
 
+            // 只认控制台会话里的 Overlay.exe：别的会话（RDP / 切换用户残留）的 overlay
+            // 不能算作「已经有本会话的 overlay 在跑」，也不该替它发心跳。
+            DWORD overlaySession = 0;
+            if (!ProcessIdToSessionId(pe.th32ProcessID, &overlaySession) || overlaySession != consoleSession)
+            {
+                static ULONGLONG lastSkipLogTick = 0;
+                const ULONGLONG now = GetTickCount64();
+                if (lastSkipLogTick == 0 || now - lastSkipLogTick >= 60000)
+                {
+                    lastSkipLogTick = now;
+                    Log("start overlay: 跳过非控制台会话的 Overlay.exe pid=%lu session=%lu（console=%lu）",
+                        (unsigned long)pe.th32ProcessID, (unsigned long)overlaySession,
+                        (unsigned long)consoleSession);
+                }
+                continue;
+            }
+
             if (foundPid) *foundPid = pe.th32ProcessID;
             if (foundSession)
             {
-                DWORD sid = 0;
-                ProcessIdToSessionId(pe.th32ProcessID, &sid);
-                *foundSession = sid;
+                *foundSession = overlaySession;
             }
             found = true;
             break;
@@ -175,6 +195,7 @@ static void StartOverlayLocked()
         Log("start overlay: 已有 overlay 在跑 pid=%lu session=%lu，跳过拉起（同一会话只留一个实例）",
             (unsigned long)existingPid, (unsigned long)existingSession);
         g_overlayPid = existingPid;   // 记下来，解锁时仍会按路径收掉
+        InterlockedExchange(&g_overlayPidHint, (LONG)existingPid);
         return;
     }
 
@@ -185,6 +206,7 @@ static void StartOverlayLocked()
     if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
     {
         g_overlayPid = pi.dwProcessId;
+        InterlockedExchange(&g_overlayPidHint, (LONG)g_overlayPid);
         Log("overlay launcher started pid=%lu", pi.dwProcessId);
         // 新拉起的 overlay 还一帧都没画过：锁屏这一轮的渲染确认从零开始
         ResetOverlayShown("新锁屏，overlay 刚拉起");
@@ -250,6 +272,7 @@ static void StopOverlayLocked()
         if (h) { TerminateProcess(h, 0); CloseHandle(h); Log("terminated tracked pid=%lu", g_overlayPid); }
         g_overlayPid = 0;
     }
+    InterlockedExchange(&g_overlayPidHint, 0);
 
     TerminateOverlaysLocked();
 }
@@ -269,6 +292,127 @@ static void StopOverlay()
     EnterCriticalSection(&g_overlayCs);
     StopOverlayLocked();
     LeaveCriticalSection(&g_overlayCs);
+}
+
+// ============================================================================
+//  锁屏 episode / overlay 存活看门狗（心跳 = Overlay 主循环每 200ms 的一次 QUERY）
+//
+//  旧逻辑只在 locked 的边沿 StartOverlay 一次：锁屏期间 overlay 崩溃/卡死不会重启
+//  （它还把单实例互斥量占着）。现在 WatchThread 在锁屏期间持续体检：
+//    * 进程不存在，或还活着但 QUERY 心跳 >5s 没更新（起播宽限 9s）→ 认为不健康；
+//    * 每次锁屏 episode 最多重启 3 次，退避 1s / 3s / 10s；
+//    * 预算用尽 → 放弃重启并收起残留 overlay，保持系统原生登录界面；下次锁屏清零。
+//  心跳时间戳由 ClientThread 的 QUERY 分支更新；只认 Overlay 进程（pid 提示或镜像路径）。
+// ============================================================================
+static constexpr ULONGLONG kOverlayHeartbeatStaleMs = 5000;
+static constexpr ULONGLONG kOverlayStartGraceMs = 9000;
+static constexpr int kOverlayMaxRestarts = 3;
+static const ULONGLONG kOverlayRestartBackoffMs[kOverlayMaxRestarts] = { 1000, 3000, 10000 };
+
+// 以下 episode 状态都只在 g_overlayCs 临界区内读写（g_lastOverlayQueryTick 除外）
+static bool g_lockEpisodeActive = false;
+static int g_overlayRestartCount = 0;
+static ULONGLONG g_overlayRestartDue = 0;
+static ULONGLONG g_overlayGraceUntil = 0;
+static bool g_overlayGaveUp = false;
+static HANDLE g_watchWakeEvent = nullptr;   // WTS_CONSOLE_CONNECT 后叫醒 WatchThread 立即重判
+static bool g_awaitConsoleUnlock = false;   // LOGOFF/TERMINATE/DISCONNECT 后的判锁抑制：先等观察到 unlocked
+                                            // （或显式 WTS_SESSION_LOCK / CONSOLE_CONNECT）再重新开始
+
+// 调用方必须已持有 g_overlayCs
+static void BeginOverlayLockEpisodeLocked(const char* why)
+{
+    if (g_lockEpisodeActive)
+        return;
+    g_lockEpisodeActive = true;
+    g_overlayRestartCount = 0;
+    g_overlayRestartDue = 0;
+    g_overlayGaveUp = false;
+    g_overlayGraceUntil = GetTickCount64() + kOverlayStartGraceMs;
+    InterlockedExchange64(&g_lastOverlayQueryTick, 0);
+    Log("lock state changed -> locked (%s)", why);
+    StartOverlayLocked();
+}
+
+// 调用方必须已持有 g_overlayCs。无论之前有没有 episode 都收一遍（清理散落的 overlay）。
+static void EndOverlayLockEpisodeLocked(const char* why)
+{
+    if (g_lockEpisodeActive)
+        Log("lock state changed -> unlocked (%s)", why);
+    g_lockEpisodeActive = false;
+    g_overlayRestartCount = 0;
+    g_overlayRestartDue = 0;
+    g_overlayGaveUp = false;
+    g_overlayGraceUntil = 0;
+    StopOverlayLocked();
+}
+
+// 调用方必须已持有 g_overlayCs。每次 WatchThread tick（以及 WTS_SESSION_LOCK）调用。
+static void OverlayWatchdogTickLocked(ULONGLONG now)
+{
+    if (g_overlayGaveUp || !g_lockEpisodeActive)
+        return;
+
+    DWORD pid = 0;
+    DWORD sid = 0;
+    const bool running = OverlayAlreadyRunning(&pid, &sid);
+    const ULONGLONG last = (ULONGLONG)InterlockedCompareExchange64((volatile LONG64*)&g_lastOverlayQueryTick, 0, 0);
+    const ULONGLONG age = (last != 0 && now >= last) ? now - last : 0;
+    const bool heartbeatFresh = last != 0 && now >= last && now - last <= kOverlayHeartbeatStaleMs;
+
+    if (now < g_overlayGraceUntil)
+        return;   // 起播/重启宽限：等新 Overlay 把 QUERY 心跳打起来
+
+    if (running && heartbeatFresh)
+    {
+        if (g_overlayRestartDue != 0)
+        {
+            g_overlayRestartDue = 0;
+            Log("watchdog: overlay 心跳恢复 pid=%lu age=%llums，取消排队中的重启",
+                (unsigned long)pid, (unsigned long long)age);
+        }
+        return;
+    }
+
+    if (g_overlayRestartDue != 0)
+    {
+        if (now < g_overlayRestartDue)
+            return;   // 退避中
+        g_overlayRestartDue = 0;
+    }
+    else
+    {
+        if (g_overlayRestartCount >= kOverlayMaxRestarts)
+        {
+            g_overlayGaveUp = true;
+            Log("watchdog: 本轮锁屏已重启 %d 次 overlay 仍不健康（running=%d heartbeatAge=%llums）→ 放弃重启并收起残留 overlay，保持系统原生登录界面",
+                kOverlayMaxRestarts, running ? 1 : 0, (unsigned long long)age);
+            StopOverlayLocked();
+            InterlockedExchange64(&g_lastOverlayQueryTick, 0);
+            return;
+        }
+        const ULONGLONG backoff = kOverlayRestartBackoffMs[g_overlayRestartCount];
+        g_overlayRestartDue = now + backoff;
+        Log("watchdog: overlay %s（pid=%lu heartbeatAge=%llums）→ 退避 %llums 后第 %d/%d 次重启",
+            running ? "心跳超时" : "进程不存在", (unsigned long)pid, (unsigned long long)age,
+            (unsigned long long)backoff, g_overlayRestartCount + 1, kOverlayMaxRestarts);
+        return;
+    }
+
+    // 退避到点：终止旧 overlay（清 rendered 确认）→ 等它真退出 → 重新拉起
+    const int attempt = ++g_overlayRestartCount;
+    Log("watchdog: overlay 无响应，执行第 %d/%d 次重启（running=%d heartbeatAge=%llums）",
+        attempt, kOverlayMaxRestarts, running ? 1 : 0, (unsigned long long)age);
+    StopOverlayLocked();
+    for (int i = 0; i < 10; ++i)
+    {
+        if (!OverlayAlreadyRunning(nullptr, nullptr))
+            break;
+        Sleep(50);   // TerminateProcess 异步；不等旧进程退出会被 image path 去重 / 单实例互斥量挡住
+    }
+    g_overlayGraceUntil = GetTickCount64() + kOverlayStartGraceMs;
+    InterlockedExchange64(&g_lastOverlayQueryTick, 0);
+    StartOverlayLocked();
 }
 
 static std::vector<std::string> Split(const std::string& s, char sep)
@@ -904,9 +1048,30 @@ static DWORD WINAPI WeFramePipeThread(LPVOID)
     return 0;
 }
 
+// QUERY 的发送方是不是本目录的 Overlay.exe？管道线程不能拿 g_overlayCs（WatchThread 可能在
+// 里面等旧进程退出，拿了会把 CP 的 120ms QUERY 预算堵死），所以用原子镜像的 pid 提示
+// + 镜像路径两个独立判据。镜像路径判据也覆盖了 g_overlayPid 仍是 launcher pid 的情况。
+static bool IsOverlayQueryClient(DWORD clientPid)
+{
+    if (clientPid == 0)
+        return false;
+    // 只认控制台会话里的 overlay（RDP / 切换用户会话的 Overlay 即使同名同路径也不能替它续心跳）
+    DWORD clientSession = 0;
+    if (!ProcessIdToSessionId(clientPid, &clientSession) || clientSession != WTSGetActiveConsoleSessionId())
+        return false;
+    if ((DWORD)InterlockedCompareExchange(&g_overlayPidHint, 0, 0) == clientPid)
+        return true;
+    std::wstring path;
+    if (!ImagePathOf(clientPid, path))
+        return false;
+    return _wcsicmp(path.c_str(), OverlayExe().c_str()) == 0;
+}
+
 static DWORD WINAPI ClientThread(LPVOID param)
 {
     HANDLE h = (HANDLE)param;
+    ULONG clientPid = 0;
+    GetNamedPipeClientProcessId(h, &clientPid);
     char buf[512] = {};
     DWORD got = 0;
     if (ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr) && got > 0)
@@ -961,6 +1126,11 @@ static DWORD WINAPI ClientThread(LPVOID param)
         }
         else if (parts[0] == "QUERY")
         {
+            // Overlay 主循环每 200ms 的 QUERY 就是它的存活心跳。必须放在后面的临界区之前，
+            // 否则看门狗扫描/重启期间（可能 Sleep 几百 ms）会把心跳更新拖住。
+            if (IsOverlayQueryClient((DWORD)clientPid))
+                InterlockedExchange64(&g_lastOverlayQueryTick, (LONG64)GetTickCount64());
+
             EnterCriticalSection(&g.cs);
             const ULONGLONG now = GetTickCount64();
             const ULONGLONG age = g.updated == 0 ? 99999 : (now - g.updated);
@@ -1031,6 +1201,50 @@ static DWORD WINAPI PipeServerThread(LPVOID)
     return 0;
 }
 
+// ============================================================================
+//  会话锁屏判定：WTSINFOEXW（WTSSessionInfoEx = 25）的 SessionFlags
+//
+//  WTSINFOEXW 里的 union 含 LARGE_INTEGER → 8 字节对齐，字段并不紧密排列：
+//    Level@0, SessionId@8, SessionState@12, SessionFlags@16, WinStationName@20
+//  （C# 侧 cs-compat 实测同样偏移），所以不照抄头文件的字段顺序，按偏移 memcpy 读 DWORD。
+//  Win8+ 语义：WTS_SESSIONSTATE_LOCK = 0，WTS_SESSIONSTATE_UNLOCK = 1（Win7 反过来）。
+//  只有 WTSActive 且 flags==0 才是「已登录用户的锁屏」：注销后的登录界面是 WTSConnected 等状态，
+//  不能因为 LogonUI.exe 还在（或者 flags==0）就当成 locked，否则 overlay 又留在登录界面。
+//  查询失败返回 false，调用方回退到旧的 IsLogonUiRunning()（容错）。
+// ============================================================================
+static bool QueryConsoleSessionLockedWts(bool& locked, LONG* outState = nullptr, LONG* outFlags = nullptr)
+{
+    locked = false;
+    const DWORD sessionId = WTSGetActiveConsoleSessionId();
+    if (sessionId == 0xFFFFFFFFu)
+        return false;
+
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSSessionInfoEx, &buffer, &bytes) || !buffer)
+        return false;
+
+    bool ok = false;
+    if (bytes >= 20)
+    {
+        DWORD level = 0;
+        LONG sessionState = 0;
+        LONG flags = 0;
+        memcpy(&level, (const BYTE*)buffer + 0, sizeof(level));
+        memcpy(&sessionState, (const BYTE*)buffer + 12, sizeof(sessionState));
+        memcpy(&flags, (const BYTE*)buffer + 16, sizeof(flags));
+        if (level == 1 && outState) *outState = sessionState;
+        if (level == 1 && outFlags) *outFlags = flags;
+        if (level == 1)
+        {
+            locked = (sessionState == WTSActive && flags == 0);
+            ok = true;
+        }
+    }
+    WTSFreeMemory(buffer);
+    return ok;
+}
+
 static bool IsLogonUiRunning()
 {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -1050,20 +1264,99 @@ static bool IsLogonUiRunning()
     return found;
 }
 
+static void LogIgnoredWtsSession(UINT event, DWORD session, DWORD consoleSession)
+{
+    static ULONGLONG lastLogTick = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (lastLogTick != 0 && now - lastLogTick < 60000)
+        return;
+    lastLogTick = now;
+    Log("忽略非控制台会话的 WTS 事件 event=%u session=%lu console=%lu",
+        event, (unsigned long)session, (unsigned long)consoleSession);
+}
+
+// WTS 的 console 会话锁定事件：开始/继续本轮 episode。调用方不得持有 g_overlayCs。
+static void LockEpisodeFromWts(const char* why)
+{
+    if (!g_overlayCsReady) { g_awaitConsoleUnlock = false; BeginOverlayLockEpisodeLocked(why); return; }
+    EnterCriticalSection(&g_overlayCs);
+    g_awaitConsoleUnlock = false;   // 显式的锁屏事件优先于注销后的抑制
+    if (!g_lockEpisodeActive)
+        BeginOverlayLockEpisodeLocked(why);
+    else
+        OverlayWatchdogTickLocked(GetTickCount64());
+    LeaveCriticalSection(&g_overlayCs);
+}
+
+// WTS 的 console 解锁 / 注销 / 终止 / 断开：结束 episode、收 overlay、清重启预算。
+static void EndEpisodeFromWts(const char* why)
+{
+    if (!g_overlayCsReady) { EndOverlayLockEpisodeLocked(why); return; }
+    EnterCriticalSection(&g_overlayCs);
+    EndOverlayLockEpisodeLocked(why);
+    LeaveCriticalSection(&g_overlayCs);
+}
+
+static void SetAwaitConsoleUnlockFromWts(bool await)
+{
+    if (!g_overlayCsReady) { g_awaitConsoleUnlock = await; return; }
+    EnterCriticalSection(&g_overlayCs);
+    g_awaitConsoleUnlock = await;
+    LeaveCriticalSection(&g_overlayCs);
+}
+
 static DWORD WINAPI WatchThread(LPVOID)
 {
-    bool lastLocked = false;
     while (true)
     {
-        const bool locked = IsLogonUiRunning();
-        if (locked != lastLocked)
+        const DWORD sid = WTSGetActiveConsoleSessionId();
+        LONG sessionState = -1;
+        LONG sessionFlags = -1;
+        bool locked = false;
+        const bool haveWts = QueryConsoleSessionLockedWts(locked, &sessionState, &sessionFlags);
+        if (!haveWts)
+            locked = IsLogonUiRunning();   // WTS 查询失败才回退到旧的进程名判定（容错）
+
+        EnterCriticalSection(&g_overlayCs);
+        if (!locked)
+            g_awaitConsoleUnlock = false;   // 看到一次真正的 unlocked，解除注销后的抑制
+        if (locked && g_awaitConsoleUnlock)
         {
-            Log("lock state changed -> %s", locked ? "locked" : "unlocked");
-            lastLocked = locked;
-            if (locked) StartOverlay();
-            else StopOverlay();
+            // LOGOFF/TERMINATE/DISCONNECT 刚发生：此时 WTS 查询若仍报 locked（登录界面也可能
+            // SessionFlags=0），不能立刻把 overlay 又拉回登录界面。等 unlocked / 显式 LOCK /
+            // CONSOLE_CONNECT 解除抑制后再开始。
         }
-        Sleep(1500);
+        else if (locked)
+        {
+            if (!g_lockEpisodeActive)
+            {
+                char why[160];
+                sprintf_s(why, sizeof(why), "watch: console=%lu state=%ld flags=%ld%s",
+                    (unsigned long)sid, (long)sessionState, (long)sessionFlags,
+                    haveWts ? "" : " (LogonUI fallback)");
+                BeginOverlayLockEpisodeLocked(why);
+            }
+            else
+            {
+                OverlayWatchdogTickLocked(GetTickCount64());
+            }
+        }
+        else if (g_lockEpisodeActive)
+        {
+            char why[160];
+            sprintf_s(why, sizeof(why), "watch: console=%lu state=%ld flags=%ld%s",
+                (unsigned long)sid, (long)sessionState, (long)sessionFlags,
+                haveWts ? "" : " (LogonUI fallback)");
+            EndOverlayLockEpisodeLocked(why);
+        }
+        LeaveCriticalSection(&g_overlayCs);
+
+        if (g_watchWakeEvent)
+            WaitForSingleObject(g_watchWakeEvent, 1500);
+        else
+            Sleep(1500);
+        if (g_watchWakeEvent)
+            ResetEvent(g_watchWakeEvent);   // WTS_CONSOLE_CONNECT 会 SetEvent → 立即重判
     }
     return 0;
 }
@@ -1072,15 +1365,49 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 {
     if (msg == WM_WTSSESSION_CHANGE)
     {
-        if (wParam == WTS_SESSION_LOCK)
+        const DWORD session = (DWORD)lParam;
+        const DWORD consoleSession = WTSGetActiveConsoleSessionId();
+
+        // 只看控制台会话：RDP / 其它会话的 lock/unlock 绝不能去拉控制台会话的 overlay。
+        if (session != consoleSession)
         {
-            Log("WTS_SESSION_LOCK session=%lu", (unsigned long)lParam);
-            StartOverlay();
+            LogIgnoredWtsSession((UINT)wParam, session, consoleSession);
+            return 0;
         }
-        else if (wParam == WTS_SESSION_UNLOCK)
+
+        switch (wParam)
         {
-            Log("WTS_SESSION_UNLOCK session=%lu", (unsigned long)lParam);
-            StopOverlay();
+        case WTS_SESSION_LOCK:
+            Log("WTS_SESSION_LOCK session=%lu", (unsigned long)session);
+            LockEpisodeFromWts("WTS_SESSION_LOCK");
+            break;
+        case WTS_SESSION_UNLOCK:
+            Log("WTS_SESSION_UNLOCK session=%lu", (unsigned long)session);
+            EndEpisodeFromWts("WTS_SESSION_UNLOCK");
+            SetAwaitConsoleUnlockFromWts(false);
+            break;
+        case WTS_SESSION_LOGOFF:
+            Log("WTS_SESSION_LOGOFF session=%lu", (unsigned long)session);
+            EndEpisodeFromWts("WTS_SESSION_LOGOFF");
+            SetAwaitConsoleUnlockFromWts(true);
+            break;
+        case WTS_SESSION_TERMINATE:
+            Log("WTS_SESSION_TERMINATE session=%lu", (unsigned long)session);
+            EndEpisodeFromWts("WTS_SESSION_TERMINATE");
+            SetAwaitConsoleUnlockFromWts(true);
+            break;
+        case WTS_CONSOLE_DISCONNECT:
+            Log("WTS_CONSOLE_DISCONNECT session=%lu", (unsigned long)session);
+            EndEpisodeFromWts("WTS_CONSOLE_DISCONNECT");
+            SetAwaitConsoleUnlockFromWts(true);
+            break;
+        case WTS_CONSOLE_CONNECT:
+            Log("WTS_CONSOLE_CONNECT session=%lu → 立即重新判定锁屏状态", (unsigned long)session);
+            SetAwaitConsoleUnlockFromWts(false);   // 切回控制台：重新判定（锁着就重新拉 overlay）
+            if (g_watchWakeEvent) SetEvent(g_watchWakeEvent);
+            break;
+        default:
+            break;
         }
         return 0;
     }
@@ -1115,6 +1442,9 @@ static DWORD WINAPI RunServiceBody(LPVOID)
     RegisterClassExW(&wc);
     g_hwnd = CreateWindowExW(0, L"AbsentiaSupervisorSvc", L"", 0, 0, 0, 0, 0,
         HWND_MESSAGE, nullptr, hInst, nullptr);
+
+    // WTS_CONSOLE_CONNECT 用它叫醒 WatchThread 立即重新判定（而不是等 1.5s 轮询）。
+    g_watchWakeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
     if (!WTSRegisterSessionNotification(g_hwnd, NOTIFY_FOR_ALL_SESSIONS))
         Log("WTSRegisterSessionNotification failed %lu", GetLastError());
