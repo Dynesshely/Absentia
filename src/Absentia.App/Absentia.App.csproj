@@ -17,8 +17,14 @@
     <AssemblyVersion>0.7.0.0</AssemblyVersion>
     <ApplicationIcon>assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 关于页的项目链接：构建时写入程序集元数据，SettingsViewModel.ProjectLinkTarget 读 RepositoryUrl。 -->
+    <RepositoryUrl>https://github.com/Dynesshely/Absentia</RepositoryUrl>
     <!-- 决策记录 Q7：复用 AwesomeTemplates/Wpf/WindowShell 的 Chrome + Themes -->
   </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="RepositoryUrl" Value="$(RepositoryUrl)" />
+  </ItemGroup>
 
   <ItemGroup>
     <Resource Include="assets\app.ico" />

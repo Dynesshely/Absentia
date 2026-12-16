@@ -4,6 +4,7 @@
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
                      xmlns:vm="clr-namespace:Absentia.App.ViewModels"
                      xmlns:core="clr-namespace:Absentia.Core;assembly=Absentia.Core"
+                     xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
                      Title="Absentia 设置"
                      Height="760" Width="1120"
                      MinHeight="640" MinWidth="960"
@@ -17,6 +18,7 @@
     -->
     <chrome:ChromeWindow.Resources>
         <vm:ValueEqualsConverter x:Key="ValueEquals"/>
+        <mvvm:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVis"/>
 
         <Style x:Key="RowLabelStyle" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
@@ -236,14 +238,18 @@
                 </StackPanel>
             </Border>
 
-            <!-- 内容：六页叠一层，只有当前分组可见；底部 26px 渐隐暗示「下面还有」 -->
+            <!-- 内容：概览只让「快捷操作」起可滚动（状态卡固定在顶部），其余五页维持整页滚动 -->
             <Grid Grid.Row="1">
-                <ScrollViewer x:Name="PaneScroll" VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled" Padding="30,20,30,26" Focusable="False">
-                    <Grid>
-                        <!-- ==================== ① 概览 ==================== -->
-                        <StackPanel Visibility="{Binding IsOverview, Converter={StaticResource BoolToVis}}">
-                            <!-- 状态卡：先回答「现在在不在保护」 -->
+                <!-- ==================== ① 概览：固定区 + 可滚动区 ==================== -->
+                <Grid Visibility="{Binding IsOverview, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- 固定区：状态卡 + 四个关键数值 -->
+                    <StackPanel Grid.Row="0" Margin="30,20,30,0">
+                        <!-- 状态卡：先回答「现在在不在保护」 -->
                             <Border CornerRadius="{StaticResource RadiusXl}" BorderBrush="{StaticResource Line1}" BorderThickness="1">
                                 <Grid>
                                     <Border Background="{StaticResource BgPanel}" CornerRadius="{StaticResource RadiusXl}"/>
@@ -353,17 +359,27 @@
                                             <TextBlock Text="{Binding UpgradeLockDetail}" Style="{StaticResource HintText}"
                                                        FontSize="{StaticResource FontSizeMicro}" Margin="0,3,0,0"
                                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </Border>
-                                </UniformGrid>
-                            </Border>
+                                         </StackPanel>
+                                     </Border>
+                                 </UniformGrid>
+                             </Border>
+                         </StackPanel>
 
-                            <!-- 快捷操作 -->
-                            <Border Style="{StaticResource HairlineStyle}" Margin="0,26,0,0"/>
-                            <TextBlock Text="快捷操作" Style="{StaticResource SectionTitle}" Margin="0,20,0,4" HorizontalAlignment="Left"/>
-                            <TextBlock Text="日常真正会点的三个入口。" Style="{StaticResource HintText}" Margin="0,0,0,2" HorizontalAlignment="Left"/>
+                         <!-- 可滚动区：从「快捷操作」开始；26px 渐隐跟随在这块的底部，不盖固定区 -->
+                         <Grid Grid.Row="1">
+                             <ScrollViewer x:Name="OverviewScroll" VerticalScrollBarVisibility="Auto"
+                                           HorizontalScrollBarVisibility="Disabled" Padding="30,0,30,26" Focusable="False">
+                                 <StackPanel>
+                                     <!-- 快捷操作 -->
+                                     <Border Style="{StaticResource HairlineStyle}" Margin="0,26,0,0"/>
+                                     <TextBlock Text="快捷操作" Style="{StaticResource SectionTitle}" Margin="0,20,0,4" HorizontalAlignment="Left"/>
+                                     <TextBlock Text="日常真正会点的三个入口。" Style="{StaticResource HintText}" Margin="0,0,0,2" HorizontalAlignment="Left"/>
                             <!-- 标题行与第一张 tile 之间要留出明确间距（之前 hint 与第一行只差 2px，几乎贴在一起） -->
-                            <StackPanel Margin="0,12,0,0">
+                            <!-- 三张 tile 的模板各只有顶线，这里在外层补一条底部发丝线，形成闭合边框；
+                                 线在 Button 之外，悬停背景不会压到线上，也不会出现双线。 -->
+                            <Border Margin="0,12,0,0" BorderBrush="{StaticResource Line1}" BorderThickness="0,0,0,1"
+                                    SnapsToDevicePixels="True">
+                                <StackPanel>
                             <Button Style="{StaticResource QuickActionStyle}" Command="{Binding OpenLockScreenEditorCommand}">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -439,7 +455,8 @@
                                                Foreground="{StaticResource Fg3}" VerticalAlignment="Center"/>
                                 </Grid>
                             </Button>
-                            </StackPanel>
+                                </StackPanel>
+                            </Border>
 
                             <!-- 一句提示 -->
                             <Border Style="{StaticResource InsetBorderStyle}" Margin="0,18,0,0" Padding="12,10">
@@ -454,10 +471,29 @@
                                                Text="这一页的数值跟着当前编辑实时变化；点页脚「保存」才会写入 settings.json。"/>
                                 </Grid>
                             </Border>
-                        </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
 
-                        <!-- ==================== ② 在场判定 ==================== -->
-                        <StackPanel Visibility="{Binding IsDetection, Converter={StaticResource BoolToVis}}">
+                            <!-- 底部渐隐只跟随滚动区底部，不盖固定区 -->
+                            <Rectangle Height="26" VerticalAlignment="Bottom" IsHitTestVisible="False"
+                                       Fill="{StaticResource Bg}">
+                                <Rectangle.OpacityMask>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#00000000" Offset="0"/>
+                                        <GradientStop Color="#FF000000" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Rectangle.OpacityMask>
+                            </Rectangle>
+                        </Grid>
+                    </Grid>
+
+                    <!-- ==================== ②-⑥ 其它五页：整页滚动（结构同改造前） ==================== -->
+                    <Grid Visibility="{Binding IsOverview, Converter={StaticResource InverseBoolToVis}}">
+                        <ScrollViewer x:Name="PaneScroll" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" Padding="30,20,30,26" Focusable="False">
+                            <Grid>
+                                <!-- ==================== ② 在场判定 ==================== -->
+                                <StackPanel Visibility="{Binding IsDetection, Converter={StaticResource BoolToVis}}">
                             <!-- 实时预览：复用主程序常驻抓帧（AppHost.Current.Capture）的共享帧，不再打开第二路摄像头 -->
                             <Border Background="{StaticResource BgPanel}" BorderBrush="{StaticResource Line1}"
                                     BorderThickness="1" CornerRadius="{StaticResource RadiusLg}"
@@ -1073,21 +1109,21 @@
                             <TextBlock Style="{StaticResource HintText}" Margin="0,14,0,0" HorizontalAlignment="Left" MaxWidth="620"
                                        Text="Apache-2.0 许可 · 第三方依赖（OpenCV、libVLC、HIDMaestro 等）清单见仓库里的 THIRD-PARTY-NOTICES.md。"/>
                         </StackPanel>
+                            </Grid>
+                        </ScrollViewer>
 
+                        <!-- 底部渐隐：填充窗口底色，用 OpacityMask 从上透明过渡到不透明 -->
+                        <Rectangle Height="26" VerticalAlignment="Bottom" IsHitTestVisible="False"
+                                   Fill="{StaticResource Bg}">
+                            <Rectangle.OpacityMask>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#00000000" Offset="0"/>
+                                    <GradientStop Color="#FF000000" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Rectangle.OpacityMask>
+                        </Rectangle>
                     </Grid>
-                </ScrollViewer>
-
-                <!-- 底部渐隐：填充窗口底色，用 OpacityMask 从上透明过渡到不透明 -->
-                <Rectangle Height="26" VerticalAlignment="Bottom" IsHitTestVisible="False"
-                           Fill="{StaticResource Bg}">
-                    <Rectangle.OpacityMask>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                            <GradientStop Color="#00000000" Offset="0"/>
-                            <GradientStop Color="#FF000000" Offset="1"/>
-                        </LinearGradientBrush>
-                    </Rectangle.OpacityMask>
-                </Rectangle>
-            </Grid>
+                </Grid>
 
             <!-- 页脚：保存结果常驻 + 取消 / 保存 -->
             <Border Grid.Row="2" Padding="30,12,22,12" Background="{StaticResource Bg}"

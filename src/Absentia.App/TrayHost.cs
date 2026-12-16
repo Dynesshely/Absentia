@@ -211,11 +211,10 @@ public sealed class TrayHost : IDisposable
 
     private static MenuItem CreateItem(string header, Action action, string? styleKey = null)
     {
-        var item = new MenuItem
-        {
-            Header = header,
-            Margin = new Thickness(6, 0, 6, 0),
-        };
+        // 不再用本地 Margin 覆盖：左右 6、上下 2 的节奏由 Controls.xaml 的 MenuItem 隐式样式
+        // 统一给（ContextMenu 模板 Padding 6,4）。这样首项 hover 的顶 / 左右、末项 hover 的底 / 左右
+        // 都是 1(边框)+4(上下 padding)+2(item 上下 margin)=7，与左右 1+6 一致。
+        var item = new MenuItem { Header = header };
 
         // 设计系统里的菜单样式：退出项用 TrayMenuDangerItemStyle（危险色文字 + 危险色悬停底）。
         // 资源缺失时保持隐式菜单样式，不影响菜单可用性。

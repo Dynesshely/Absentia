@@ -1339,7 +1339,10 @@
 
     <!-- ==================================================================
          托盘右键菜单：自绘，不用系统菜单样式（决策记录 Q11）
-         菜单 = BgRaised 底 + 1px 发丝线 + 10px 圆角 + 4px 内边距
+         菜单 = BgRaised 底 + 1px 发丝线 + 10px 圆角 + 左右 6 / 上下 4 的内边距。
+         视觉边距：边框 1 + 左右 6 = 7；首个 hover 顶 / 末个 hover 底 = 1 + 上下 4 + item 上下 2 = 7，
+         首项高亮的左上右、末项高亮的左下右完全相等（MenuItem 的 Margin 0,2 由这里统一定，
+         TrayHost 不再用本地 Margin 覆盖）。
          ================================================================== -->
     <Style TargetType="ContextMenu">
         <Setter Property="Foreground" Value="{StaticResource Fg}"/>
@@ -1353,7 +1356,7 @@
                             BorderBrush="{StaticResource Line2}"
                             BorderThickness="1"
                             CornerRadius="{StaticResource RadiusLg}"
-                            Padding="4"
+                            Padding="6,4,6,4"
                             ClipToBounds="True"
                             SnapsToDevicePixels="True">
                         <StackPanel IsItemsHost="True" HorizontalAlignment="Stretch"/>
@@ -1366,7 +1369,7 @@
     <Style TargetType="MenuItem">
         <Setter Property="Foreground" Value="{StaticResource Fg}"/>
         <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
-        <Setter Property="Margin" Value="0,1"/>
+        <Setter Property="Margin" Value="0,2"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="MenuItem">
@@ -1442,8 +1445,8 @@
          MenuItem 模板（含 IsHighlighted 高亮），整行就变成"可点击项"的样子。
          Separator 没有 IsHighlighted，模板里也只有一条线，天然没有 hover。 -->
     <Style x:Key="TrayMenuSeparator" TargetType="Separator">
-        <!-- 负 margin 抵消菜单项的水平内缩，超出部分由菜单边框 ClipToBounds 裁掉 -->
-        <Setter Property="Margin" Value="-4,4"/>
+        <!-- 负 margin 抵消 ContextMenu 模板左右 6 的内边距，超出部分由菜单边框 ClipToBounds 裁掉 -->
+        <Setter Property="Margin" Value="-6,4"/>
         <Setter Property="HorizontalAlignment" Value="Stretch"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="IsTabStop" Value="False"/>
