@@ -24,8 +24,8 @@ WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-UninstallDisplayIcon={app}\\{#MyAppExeName}
-SetupIconFile=
+UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupIconFile=..\src\Absentia.App\assets\app.ico
 DisableWelcomePage=no
 
 [Tasks]
