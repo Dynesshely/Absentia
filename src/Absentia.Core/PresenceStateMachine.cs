@@ -29,6 +29,7 @@ public sealed class PresenceStateMachine
     private DateTime _lastFailCountedUtc;
     private int _failStreak;
     private bool _lastWasOwner;
+    private bool _powerSuspended;
 
     public PresenceStateMachine(Settings settings)
     {
@@ -38,6 +39,9 @@ public sealed class PresenceStateMachine
     public PresenceState State { get; private set; } = PresenceState.Present;
     public DateTime AbsentSinceUtc => _absentSinceUtc;
     public int FailStreak => _failStreak;
+
+    /// <summary>是否已因系统睡眠 / 会话断开而挂起。挂起期间 <see cref="Update"/> 直接返回。</summary>
+    public bool IsPowerSuspended => _powerSuspended;
 
     public event EventHandler<PresenceState>? StateChanged;
 
@@ -54,6 +58,10 @@ public sealed class PresenceStateMachine
 
     public void Update(FaceObservation obs, double inputIdleSeconds, DateTime now)
     {
+        // 睡眠 / 会话断开期间不判定：醒来瞬间抓帧器可能还没重建好，旧时间戳会把用户直接判缺席。
+        if (_powerSuspended)
+            return;
+
         if (State == PresenceState.SafeLocked || State == PresenceState.Degraded)
             return;
 
@@ -148,6 +156,45 @@ public sealed class PresenceStateMachine
             _absentSinceUtc = now;
             Transition(PresenceState.Absent);
         }
+    }
+
+    /// <summary>
+    /// 系统即将睡眠（或会话断开）时调用：先撤下 present。
+    /// 只有 Present 会降为 Suspect（SupervisorClient 会把它写成 unknown），其它状态保持原样；
+    /// 之后的 <see cref="Update"/> 在被 <see cref="OnPowerResume"/> 唤醒前一律直接返回。
+    /// </summary>
+    public void OnPowerSuspend(DateTime now)
+    {
+        _powerSuspended = true;
+
+        // 不能把「睡着」算作「人离开了」：先撤掉 present（Present→Suspect），但不启动缺席计时。
+        if (State == PresenceState.Present)
+            Transition(PresenceState.Suspect);
+    }
+
+    /// <summary>
+    /// 系统恢复（或检测到观测间隔异常大）时调用：把所有时间基准重置到 now。
+    /// 不直接回到 Present —— Present 会降为 Suspect，必须等新鲜的主人脸持续 ReturnGraceSec 才恢复；
+    /// Absent 保持 Absent、Paused 保留墙钟到期时间、SafeLocked / Degraded 不动。
+    /// </summary>
+    public void OnPowerResume(DateTime now)
+    {
+        _powerSuspended = false;
+
+        // 睡眠期间 DateTime.UtcNow 照走；不重置这些基准的话，醒来第一次 Update 的 noFaceSec
+        // 已经是几十分钟，会立刻判 Absent → 把刚回家的用户锁在门外。
+        _lastAnyFaceUtc = now;
+        _lastOwnerUtc = now;
+        _absentSinceUtc = default;
+        _ownerReturnSinceUtc = default;
+        _ownerMissStreak = 0;
+        _lastFailCountedUtc = default;
+        _failStreak = 0;
+        // 恢复后第一个陌生人要能被正常计数，所以把「上一帧是主人」置回 true。
+        _lastWasOwner = true;
+
+        if (State == PresenceState.Present)
+            Transition(PresenceState.Suspect);
     }
 
     public void Pause(DateTime now)

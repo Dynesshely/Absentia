@@ -1,7 +1,10 @@
+using System.IO;
 using System.Threading;
 using System.Windows;
+using System.Windows.Threading;
 using Absentia.App.Services;
 using Absentia.Core;
+using Absentia.Interop;
 
 namespace Absentia.App;
 
@@ -11,8 +14,18 @@ public partial class App : Application
     private bool _ownsMutex;
     private AppHost? _host;
 
+    // Dispatcher 未处理异常的 5 分钟窗口计数：前 2 次撤销保护后吞掉，第 3 次放行退出并进入安全态。
+    private int _uiFaults;
+    private DateTime _uiFaultWindowUtc;
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 越早注册越好：首次运行引导阶段（AppHost 还没起来）的异常也要记日志、撤销保护。
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+        SessionEnding += OnSessionEnding;
+
         base.OnStartup(e);
 
         // 离屏自检：Absentia.exe --probe-preview <秒> [fps] [out.txt]
@@ -22,6 +35,14 @@ public partial class App : Application
         {
             var exitCode = PreviewProbe.Run(e.Args);
             Shutdown(exitCode);
+            return;
+        }
+
+        // G5：只保护物理控制台会话。RDP / 非活动会话里再起一个实例会抢同一路摄像头、
+        // 往同一个 supervisor 管道写状态，还会用别人的脸判「非主人」去锁别的会话。
+        if (!IsConsoleSession())
+        {
+            Shutdown();
             return;
         }
 
@@ -48,6 +69,29 @@ public partial class App : Application
         }
 
         ShowFirstRunWizard(firstRun);
+    }
+
+    /// <summary>
+    /// 当前进程是否运行在「活动控制台会话」里。WTSGetActiveConsoleSessionId 返回 0xFFFFFFFF 表示
+    /// 当前没有控制台会话（例如无用户在本机登录）；这两种情况都不该启动保护。
+    /// </summary>
+    private static bool IsConsoleSession()
+    {
+        var consoleSessionId = NativeMethods.WTSGetActiveConsoleSessionId();
+        var hasCurrent = NativeMethods.ProcessIdToSessionId((uint)Environment.ProcessId, out var currentSessionId);
+        if (hasCurrent && consoleSessionId != uint.MaxValue && currentSessionId == consoleSessionId)
+            return true;
+
+        try
+        {
+            Log.Init(Path.Combine(FirstRunService.DataDirectory, "logs"));
+            Log.Warn($"当前不是物理控制台会话（当前 {currentSessionId}，活动控制台 {(consoleSessionId == uint.MaxValue ? "无" : consoleSessionId.ToString())}），"
+                + "不启动保护并直接退出，避免 RDP / 其它会话抢占摄像头");
+        }
+        catch
+        {
+        }
+        return false;
     }
 
     private void ShowFirstRunWizard(IFirstRunService firstRun)
@@ -81,7 +125,69 @@ public partial class App : Application
             return;
 
         _host = new AppHost();
-        _host.Start();
+        try
+        {
+            _host.Start();
+        }
+        catch (Exception ex)
+        {
+            // 启动期异常也走安全态，下一次启动只记录状态、不启用保护，而不是每次启动都崩。
+            Log.Error("AppHost 启动失败：" + ex);
+            try { _host.EmergencyRelease("启动失败：" + ex.GetType().Name); } catch { }
+            Shutdown();
+        }
+    }
+
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        Log.Error("[FATAL-UI] Dispatcher 未处理异常：" + e.Exception);
+        try { _host?.EmergencyRelease("DispatcherUnhandledException"); }
+        catch (Exception ex) { Log.Error("EmergencyRelease 失败：" + ex); }
+
+        var now = DateTime.UtcNow;
+        if ((now - _uiFaultWindowUtc).TotalMinutes > 5)
+        {
+            _uiFaultWindowUtc = now;
+            _uiFaults = 0;
+        }
+
+        _uiFaults++;
+        if (_uiFaults <= 2)
+        {
+            // 保护已撤掉；e.Handled = true 不是「继续带病运行保护」，只是留一个恢复入口。
+            e.Handled = true;
+            return;
+        }
+
+        // 5 分钟内第 3 次：放行退出，下次启动因安全态降级为只记录。
+        Log.Error("[FATAL-UI] 5 分钟内第 3 次未处理异常，放行退出并进入安全态");
+        try { _host?.EnterSafeState("ui-exception-loop"); } catch { }
+        e.Handled = false;
+    }
+
+    private static void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        // .NET Core 拦不住未处理异常导致进程终止；这里只做同步日志 + 尽力撤销，绝不碰 Dispatcher。
+        Log.Error("[FATAL] AppDomain 未处理异常（进程将终止，IsTerminating=" + e.IsTerminating + "）：" + e.ExceptionObject);
+        try { AppHost.Current?.EmergencyRelease("AppDomain.UnhandledException"); } catch { }
+    }
+
+    private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        Log.Error("[TASK] 未观测任务异常：" + e.Exception);
+        e.SetObserved();
+    }
+
+    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        try
+        {
+            _host?.ReleaseForSessionEnd("SessionEnding:" + e.ReasonSessionEnding);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("SessionEnding 清理失败：" + ex.Message);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

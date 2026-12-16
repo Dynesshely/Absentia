@@ -68,6 +68,19 @@ public struct LASTINPUTINFO
     public uint dwTime;
 }
 
+/// <summary>
+/// WM_POWERBROADCAST 的 PBT_POWERSETTINGCHANGE 载荷（lParam 指向它）。
+/// 原生布局：GUID PowerSetting（16 字节，4 字节对齐）+ DWORD DataLength + BYTE Data[]。
+/// 用显式偏移而不是带固定数组的 struct，保证 Data 就在偏移 20，读 DWORD 时不用再猜对齐。
+/// </summary>
+[StructLayout(LayoutKind.Explicit)]
+public struct POWERBROADCAST_SETTING
+{
+    [FieldOffset(0)] public Guid PowerSetting;
+    [FieldOffset(16)] public uint DataLength;
+    [FieldOffset(20)] public byte Data;
+}
+
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct NOTIFYICONDATA
 {
@@ -348,4 +361,91 @@ public static class NativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern int GetLastError();
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetCurrentProcess();
+
+    /// <summary>立刻终止进程（看门狗在 LockWorkStation 之后用；不跑托管清理，不会被卡死的 UI 线程拖住）。</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+    // ---- power / session ----
+    public const int WM_POWERBROADCAST = 0x0218;
+    public const int PBT_APMSUSPEND = 0x0004;
+    public const int PBT_APMRESUMECRITICAL = 0x0006;
+    public const int PBT_APMRESUMESUSPEND = 0x0007;
+    public const int PBT_APMRESUMEAUTOMATIC = 0x0012;
+    public const int PBT_POWERSETTINGCHANGE = 0x8013;
+
+    /// <summary>RegisterSuspendResumeNotification / RegisterPowerSettingNotification 的接收者类型：窗口句柄。</summary>
+    public const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0;
+
+    /// <summary>HwndSourceParameters.ParentWindow 的 message-only 父窗口（(HWND)-3）。</summary>
+    public static readonly IntPtr HWND_MESSAGE = new(-3);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr RegisterSuspendResumeNotification(IntPtr hRecipient, uint Flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnregisterSuspendResumeNotification(IntPtr Handle);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid PowerSettingGuid, uint Flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnregisterPowerSettingNotification(IntPtr Handle);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint WTSGetActiveConsoleSessionId();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WTSQuerySessionInformationW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQuerySessionInformation(IntPtr hServer, uint sessionId, int wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr pMemory);
+
+    private const int WTSSessionInfoEx = 25;
+
+    /// <summary>
+    /// 查询指定会话是否处于系统锁屏：用 WTSINFOEX（level 1）的 SessionFlags。
+    /// 注意两个坑（本机实测）：WTSINFOEX_LEVEL 含 LARGE_INTEGER，8 字节对齐，
+    /// 所以 WTSINFOEXW.Data 在偏移 8（Level 后还有 4 字节填充）：SessionId@8、SessionState@12、SessionFlags@16；
+    /// 直接按文档字段顺序读偏移 12 会读到 SessionState。
+    /// Win8+ 的值：WTS_SESSIONSTATE_LOCK = 0、WTS_SESSIONSTATE_UNLOCK = 1（Win7 相反）；
+    /// 未知 / 查询失败返回 null，让调用方别做决定。
+    /// </summary>
+    public static bool? QuerySessionLocked(uint sessionId)
+    {
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, WTSSessionInfoEx, out var buffer, out var length))
+            return null;
+
+        try
+        {
+            if (buffer == IntPtr.Zero || length < 20)
+                return null;
+            if (Marshal.ReadInt32(buffer, 0) != 1)
+                return null;
+
+            var flags = Marshal.ReadInt32(buffer, 16);
+            if (flags == unchecked((int)0xFFFFFFFF))
+                return null;
+            return flags == 0;
+        }
+        finally
+        {
+            WTSFreeMemory(buffer);
+        }
+    }
+
+    // ---- input blocker 跨线程解除 ----
+    /// <summary>遥测消息：只有调用 BlockInput 的线程能调 BlockInput(false)，其它线程用 PostThreadMessage 请它自己解。</summary>
+    public const int WM_APP_INPUT_UNBLOCK = 0x8000 + 0x41;
 }

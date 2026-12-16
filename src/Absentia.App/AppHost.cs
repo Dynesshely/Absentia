@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using Absentia.App.Services;
@@ -41,6 +42,23 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     private DateTime _heartbeatUtc = DateTime.UtcNow;
     private bool _disposed;
 
+    // ---- 电源 / 安全态 / 看门狗 ----
+    private PowerNotificationMonitor? _powerMonitor;
+    private SafeStateStore? _safeState;
+    private bool _safeStateActive;
+    private volatile bool _powerSuspended;
+    private bool _upgradeTimerWasRunning;
+    private bool _overlaySwitchTimerWasRunning;
+    private DateTime _lastObservationUtc;
+    private DateTime _lastPowerResumeUtc = DateTime.MinValue;
+    private int _watchdogTripped;
+    private DateTime _lastWatchdogTickUtc = DateTime.UtcNow;
+    private int _emergency;
+
+    /// <summary>任何形式的保护关闭：用户的 SafeMode、熔断安全态、或已执行过紧急撤销。</summary>
+    private bool ProtectionDisabled =>
+        _settings.SafeMode || _safeStateActive || Volatile.Read(ref _emergency) != 0;
+
     public static AppHost? Current { get; private set; }
     public Settings Settings => _settings;
     public PresenceState State => _state.State;
@@ -62,6 +80,15 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _settingsStore = new SettingsStore(dataDir);
         _templateStore = new TemplateStore(dataDir);
         _settings = _settingsStore.Load();
+
+        _safeState = new SafeStateStore(dataDir);
+        var safety = _safeState.Load();
+        if (safety.SafeUntilUtc is { } safeUntil && safeUntil > DateTime.UtcNow)
+        {
+            _safeStateActive = true;
+            Log.Warn($"安全态生效中（至 {safeUntil:yyyy-MM-dd HH:mm:ss}，原因：{safety.Reason}，连续失败 {safety.ConsecutiveFailures} 次），"
+                + "本次只记录状态，不启用遮罩 / 输入拦截 / 系统锁屏");
+        }
 
         _ui = new AppUiService(_settings, _settingsStore, _templateStore, this);
 
@@ -88,8 +115,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             SupervisorClient.Report(_state.State, _lastSimilarity);
         }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         SubscribeSessionEvents();
+        SubscribePowerNotifications();
 
-        if (_settings.SafeMode)
+        if (ProtectionDisabled)
             _ui.ShowToast("Absentia 安全模式", "当前只记录状态，不启用遮罩与输入拦截。");
 
         // 首次运行：身份判定开启但没有模板
@@ -169,6 +197,21 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     {
         var now = DateTime.UtcNow;
 
+        if (_powerSuspended)
+        {
+            // 挂起后旧抓帧线程可能还会递来一帧（Join 超时）；此时不能上报 present，也不能更新状态机。
+            return;
+        }
+
+        if (_lastObservationUtc != default && (now - _lastObservationUtc).TotalSeconds > 5)
+        {
+            // 睡眠会让墙钟时间猛跳。如果电源通知漏了（或 UI 线程卡顿），抓帧线程可能先于 resume 事件回来：
+            // 先按 resume 归一化时间基准，绝不能让陈旧时间戳直接判缺席。
+            Log.Warn($"观测间隔 {(now - _lastObservationUtc).TotalSeconds:F1}s 超过 5s（可能经历睡眠或卡顿），按 resume 兜底重置状态机");
+            HandleObservationGap(now);
+        }
+        _lastObservationUtc = now;
+
         if (obs.HasFace != _lastHasFace)
         {
             _lastHasFace = obs.HasFace;
@@ -191,6 +234,22 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         if (_state.State == PresenceState.SafeLocked && obs.HasFace && obs.IsOwner)
             SupervisorClient.Report(PresenceState.Present, obs.Similarity);
         _state.Update(new FaceObservation(obs.HasFace, obs.IsOwner, obs.Similarity, obs.FaceCount), idle, now);
+    }
+
+    /// <summary>没收到电源 resume 通知时的兜底：只归一化状态机时间基准（抓帧线程还在跑，不需要重建）。</summary>
+    private void HandleObservationGap(DateTime now)
+    {
+        try
+        {
+            _state.OnPowerResume(now);
+            _heartbeatUtc = now;
+            _lastHeartbeatLogUtc = now;
+            _lastPowerResumeUtc = now;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("观测间隔兜底失败：" + ex.Message);
+        }
     }
 
     private static double InputIdleSeconds()
@@ -221,10 +280,14 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         // 同步给 SupervisorSvc：锁屏后的 Credential Provider 靠这个状态决定是否提交凭据
         SupervisorClient.Report(next, _lastSimilarity);
 
+        // 紧急撤销之后只允许心跳 / 上报，不再执行任何保护 UI 动作（窗口、遮罩、拦截、计时器）。
+        if (Volatile.Read(ref _emergency) != 0)
+            return;
+
         switch (next)
         {
             case PresenceState.Absent:
-                if (_settings.SafeMode)
+                if (ProtectionDisabled)
                 {
                     _ui.ShowToast("安全模式", "检测到缺席，但安全模式下不显示遮罩。");
                     return;
@@ -375,6 +438,12 @@ public sealed class AppHost : IDisposable, ISettingsApplier
 
     private void OnFaceFailLimitReached()
     {
+        if (ProtectionDisabled)
+        {
+            Log.Warn("安全模式 / 已紧急撤销保护：忽略连续识别失败转系统锁屏");
+            return;
+        }
+
         Log.Warn("连续识别失败达到阈值，转系统锁屏");
         _dispatcher.BeginInvoke(() =>
         {
@@ -392,18 +461,301 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _heartbeatTimer.Tick += (_, _) => _heartbeatUtc = DateTime.UtcNow;
         _heartbeatTimer.Start();
 
-        _watchdog = new System.Threading.Timer(_ =>
-        {
-            if (_disposed)
-                return;
+        _lastWatchdogTickUtc = DateTime.UtcNow;
+        _watchdog = new System.Threading.Timer(_ => WatchdogTick(), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(1));
+    }
 
-            var age = (DateTime.UtcNow - _heartbeatUtc).TotalSeconds;
-            if (age > 8 && _blocker.IsActive)
+    /// <summary>
+    /// UI 线程卡死看门狗：只撤输入拦截不够（Topmost 全屏窗口还在最前面），
+    /// 正确逃生是让系统锁屏（原生凭据界面在安全桌面）→ 等约 1.5s → 直接 TerminateProcess 自己：
+    /// 窗口、钩子、BlockInput 都随进程退出由系统统一清理，不经过坏掉的 UI 线程。
+    /// </summary>
+    private void WatchdogTick()
+    {
+        if (_disposed)
+            return;
+
+        var now = DateTime.UtcNow;
+        var gap = (now - _lastWatchdogTickUtc).TotalSeconds;
+        _lastWatchdogTickUtc = now;
+
+        // 睡眠时线程池定时器也一起冻结，醒后第一次 tick 的间隔就是睡眠时长。
+        // 不能拿睡眠前的心跳去判「UI 线程卡死」，否则会在用户刚醒时锁屏并杀掉自己。
+        if (gap > 30)
+        {
+            _heartbeatUtc = now;
+            Log.Warn($"看门狗：距上次检查 {gap:F0}s（疑似经历睡眠），重置心跳并跳过本次判死");
+            if (_powerSuspended)
             {
-                Log.Error($"看门狗：UI 线程 {age:F0}s 无响应，强制撤销输入拦截");
-                _blocker.Deactivate();
+                // suspend 收到了但 resume 丢了：请 UI 线程补一次恢复，别一直停在被暂停状态
+                try { _dispatcher.BeginInvoke(() => HandlePowerResume(DateTime.UtcNow, "看门狗间隔兜底")); }
+                catch (Exception ex) { Log.Warn("看门狗：投递 resume 兜底失败：" + ex.Message); }
             }
-        }, null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+            return;
+        }
+
+        // 已按电源通知挂起：抓帧已停，UI 线程没有心跳是正常现象；恢复时 OnPowerResumed 会重置心跳。
+        if (_powerSuspended)
+            return;
+
+        var age = (now - _heartbeatUtc).TotalSeconds;
+        if (age <= 8)
+            return;
+        if (Interlocked.Exchange(ref _watchdogTripped, 1) != 0)
+            return;
+
+        Log.Error($"看门狗：UI 线程 {age:F0}s 无响应，强制系统锁屏并终止进程");
+        try { _blocker.Deactivate(); } catch (Exception ex) { Log.Error("看门狗：撤销输入拦截失败：" + ex.Message); }
+        try { NativeMethods.LockWorkStation(); } catch (Exception ex) { Log.Error("看门狗：锁屏失败：" + ex.Message); }
+        Thread.Sleep(1500); // 等安全桌面切换完成；窗口 / 钩子 / BlockInput 由进程退出统一清理
+        try
+        {
+            if (NativeMethods.TerminateProcess(NativeMethods.GetCurrentProcess(), 0xE0000001))
+                return;
+            Log.Error("看门狗：TerminateProcess 失败，Win32 " + Marshal.GetLastWin32Error());
+        }
+        catch (Exception ex)
+        {
+            Log.Error("看门狗：TerminateProcess 异常：" + ex.Message);
+        }
+
+        // 最后保险：TerminateProcess 没成功也不要把卡死的进程留在前台
+        Environment.FailFast("Absentia 看门狗：UI 线程无响应");
+    }
+
+    private void SubscribePowerNotifications()
+    {
+        try
+        {
+            _powerMonitor = new PowerNotificationMonitor();
+            _powerMonitor.Suspending += OnPowerSuspending;
+            _powerMonitor.Resumed += OnPowerResumed;
+            _powerMonitor.DisplayChanged += OnDisplayChanged;
+            _powerMonitor.PowerSourceChanged += OnPowerSourceChanged;
+            _powerMonitor.LidChanged += OnLidChanged;
+            Log.Info("电源通知已订阅（suspend / resume / 显示器 / 电源来源 / 笔记本盖子）");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("订阅电源通知失败（睡眠 / 唤醒适配不可用，仍有观测间隔兜底）：" + ex.Message);
+            _powerMonitor = null;
+        }
+    }
+
+    private void OnDisplayChanged(object? sender, bool on)
+    {
+        // 关显示器 ≠ 睡眠（也可能来自本应用自己的 ScreenPower.TurnOff），只记录，绝不动状态机。
+        Log.Info($"电源事件：显示器 {(on ? "已打开" : "已关闭")}");
+    }
+
+    private void OnPowerSourceChanged(object? sender, bool onBattery)
+        => Log.Info($"电源事件：{(onBattery ? "电池供电" : "交流供电")}");
+
+    private void OnLidChanged(object? sender, bool closed)
+        => Log.Info($"电源事件：笔记本盖子 {(closed ? "合上" : "打开")}（只记录，不据此判断睡眠）");
+
+    private void OnPowerSuspending(object? sender, EventArgs e)
+    {
+        if (_disposed)
+            return;
+
+        // 新的一轮睡眠周期：允许下一次 resume 通知被处理
+        _lastPowerResumeUtc = DateTime.MinValue;
+        EnterSuspendedProtection("系统电源即将睡眠");
+    }
+
+    private void OnPowerResumed(object? sender, EventArgs e)
+    {
+        if (_disposed)
+            return;
+
+        var now = DateTime.UtcNow;
+
+        // AUTOMATIC 之后紧跟 SUSPEND / CRITICAL 是常态（也有 gap 兜底刚处理过的情况）：
+        // 短时间内的重复 resume 再归一化一次反而会清掉正在累计的恢复计时。
+        if ((now - _lastPowerResumeUtc).TotalSeconds < 2)
+        {
+            Log.Info("重复的 resume 电源通知，已忽略（本次恢复已处理）");
+            return;
+        }
+
+        HandlePowerResume(now, "系统电源恢复通知");
+    }
+
+    /// <summary>
+    /// 挂起：先撤 present（Present→Suspect 会触发 ApplyState → SupervisorClient 报 unknown），
+    /// 再停计时器、停抓帧并释放摄像头。必须在约 2 秒内返回。
+    /// </summary>
+    private void EnterSuspendedProtection(string reason)
+    {
+        if (_powerSuspended)
+            return;
+
+        _powerSuspended = true;
+        var now = DateTime.UtcNow;
+        Log.Info($"{reason}：撤下 present、暂停判定并停止抓帧");
+
+        try
+        {
+            _state.OnPowerSuspend(now);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("电源挂起：状态机处理失败：" + ex.Message);
+        }
+
+        _upgradeTimerWasRunning = _upgradeTimer?.IsEnabled == true;
+        _overlaySwitchTimerWasRunning = _overlaySwitchTimer?.IsEnabled == true;
+        try { _upgradeTimer?.Stop(); } catch { }
+        try { _overlaySwitchTimer?.Stop(); } catch { }
+
+        try
+        {
+            _capture?.SuspendForPower();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("电源挂起：停止抓帧失败：" + ex.Message);
+        }
+
+        _lastObservationUtc = now;
+    }
+
+    /// <summary>
+    /// 恢复：重置状态机时间基准（不直接回 Present，等新鲜主人脸持续 ReturnGraceSec）、
+    /// 重置看门狗心跳、按需恢复计时器、重建摄像头线程。
+    /// </summary>
+    private void HandlePowerResume(DateTime now, string reason)
+    {
+        _lastPowerResumeUtc = now;
+        _powerSuspended = false;
+        Log.Info($"{reason}：重置状态机时间基准并重建抓帧");
+
+        try
+        {
+            _state.OnPowerResume(now);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("电源恢复：状态机处理失败：" + ex.Message);
+        }
+
+        _heartbeatUtc = now;
+        _lastObservationUtc = now;
+        _lastHeartbeatLogUtc = now;
+
+        // 唤醒自动锁屏时 WTS_SESSION_LOCK 不一定送达 / 可能晚到：主动查一次当前会话的 SessionFlags。
+        try
+        {
+            if (NativeMethods.ProcessIdToSessionId((uint)Environment.ProcessId, out var sessionId)
+                && NativeMethods.QuerySessionLocked(sessionId) == true
+                && _state.State != PresenceState.SafeLocked)
+            {
+                Log.Info("系统唤醒：当前会话处于锁屏状态，转入 SafeLocked");
+                _state.MarkSystemLocked();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("系统唤醒：查询会话锁屏状态失败：" + ex.Message);
+        }
+
+        ResumeTimersAfterPower();
+
+        try
+        {
+            if (_capture is not null && !_capture.ResumeAfterPower())
+                Log.Warn("系统唤醒：抓帧未重建（抓帧器此前未成功启动）");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("系统唤醒：重建抓帧失败：" + ex);
+        }
+    }
+
+    /// <summary>挂起前正在跑的计时器才恢复；而且只有仍处于 Absent 才重起（从完整周期重新计）。</summary>
+    private void ResumeTimersAfterPower()
+    {
+        var upgrade = _upgradeTimerWasRunning;
+        var overlaySwitch = _overlaySwitchTimerWasRunning;
+        _upgradeTimerWasRunning = false;
+        _overlaySwitchTimerWasRunning = false;
+
+        if (_state.State != PresenceState.Absent)
+            return;
+
+        if (upgrade)
+            StartUpgradeTimer();
+        if (overlaySwitch)
+            StartOverlaySwitchTimer(Math.Max(1, _settings.Lock.OverlaySwitchSec));
+    }
+
+    /// <summary>
+    /// 紧急撤销保护（全局异常 handler / 会话注销）。幂等、不抛异常、不等待。
+    /// 会写安全态，之后的启动在有效期内只记录、不启用覆盖 / 拦截 / 锁屏。
+    /// </summary>
+    public void EmergencyRelease(string reason)
+    {
+        if (Interlocked.Exchange(ref _emergency, 1) != 0)
+            return;
+
+        Log.Error("紧急撤销保护：" + reason);
+
+        try { _state?.Pause(DateTime.UtcNow); } catch (Exception ex) { Log.Error("紧急撤销：暂停状态机失败：" + ex.Message); }
+        try { SupervisorClient.Report(_state?.State ?? PresenceState.Paused, 0); } catch { }
+        try { _blocker.Deactivate(); } catch (Exception ex) { Log.Error("紧急撤销：解除输入拦截失败：" + ex.Message); }
+        try { StopUpgradeTimer(); StopOverlaySwitchTimer(); } catch { }
+
+        if (_dispatcher.CheckAccess())
+        {
+            try { _ui?.HideOverlay(); } catch (Exception ex) { Log.Error("紧急撤销：隐藏遮罩失败：" + ex.Message); }
+        }
+        else
+        {
+            // 不在 UI 线程时不能同步等 Dispatcher（可能已经卡死）；异步投递一次，失败也不等。
+            try { _dispatcher.BeginInvoke(() => { try { _ui?.HideOverlay(); } catch { } }); } catch { }
+        }
+
+        try { _tray?.SetState("Absentia · 已紧急停止"); } catch { }
+        EnterSafeState(reason);
+    }
+
+    /// <summary>
+    /// 系统要结束会话（WM_QUERYENDSESSION / SessionEnding）时的清理：停抓帧、撤遮罩与拦截、停计时器。
+    /// 不走 EmergencyRelease：正常注销 / 关机不是故障，不能写安全态让下次登录被降级。
+    /// </summary>
+    public void ReleaseForSessionEnd(string reason)
+    {
+        if (_disposed)
+            return;
+
+        if (!_dispatcher.CheckAccess())
+        {
+            try { _dispatcher.BeginInvoke(() => ReleaseForSessionEnd(reason)); } catch { }
+            return;
+        }
+
+        Log.Warn("系统会话结束（" + reason + "）：撤回保护");
+        EnterSuspendedProtection("会话结束");
+        StopWinlogonWeFramePump();
+        try { _blocker.Deactivate(); } catch { }
+        try { _ui.HideOverlay(); } catch { }
+    }
+
+    /// <summary>记录熔断安全态（启动时若仍在有效期内只记录状态、不启用保护）。</summary>
+    public void EnterSafeState(string reason)
+    {
+        try
+        {
+            _safeState ??= new SafeStateStore(FirstRunService.DataDirectory);
+            _safeState.Enter(reason, DateTime.UtcNow);
+            _safeStateActive = true;
+            Log.Error($"已写入安全态：{reason}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("写入安全态失败：" + ex.Message);
+        }
     }
 
     private void SubscribeSessionEvents()
@@ -447,6 +799,35 @@ public sealed class AppHost : IDisposable, ISettingsApplier
                     _state.MarkSystemUnlocked(DateTime.UtcNow);
                     StartInputStateRestore();
                 });
+                break;
+
+            case SessionSwitchReason.SessionLogoff:
+                _dispatcher.BeginInvoke(() =>
+                {
+                    // 注销后会话即将结束：撤下遮罩 / 拦截、停止抓帧并释放摄像头，别把东西留在登录界面上。
+                    Log.Warn("会话注销：停止保护并清理界面");
+                    EnterSuspendedProtection("会话注销");
+                    StopWinlogonWeFramePump();
+                    try { _ui.HideOverlay(); } catch { }
+                    try { _blocker.Deactivate(); } catch { }
+                });
+                break;
+
+            case SessionSwitchReason.ConsoleDisconnect:
+                // 切换用户 / 控制台会话断开：物理摄像头会被另一个会话共享，本会话不再参与判定。
+                _dispatcher.BeginInvoke(() => EnterSuspendedProtection("控制台会话断开"));
+                break;
+
+            case SessionSwitchReason.ConsoleConnect:
+                _dispatcher.BeginInvoke(() =>
+                {
+                    if (_powerSuspended)
+                        HandlePowerResume(DateTime.UtcNow, "控制台会话重新连接");
+                });
+                break;
+
+            default:
+                Log.Info($"会话事件：{e.Reason}");
                 break;
         }
     }
@@ -617,6 +998,23 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         try
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (_powerMonitor is not null)
+            {
+                _powerMonitor.Suspending -= OnPowerSuspending;
+                _powerMonitor.Resumed -= OnPowerResumed;
+                _powerMonitor.DisplayChanged -= OnDisplayChanged;
+                _powerMonitor.PowerSourceChanged -= OnPowerSourceChanged;
+                _powerMonitor.LidChanged -= OnLidChanged;
+                _powerMonitor.Dispose();
+            }
+            _powerMonitor = null;
         }
         catch
         {

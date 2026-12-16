@@ -26,6 +26,13 @@ public sealed class CaptureInference : IDisposable
     private long _frameCount;
     private double _frameMsTotal;
 
+    // 睡眠/唤醒：保存 Start 的参数，唤醒后重建 VideoCapture + 抓帧线程（模型对象可复用）。
+    private string? _yunetPath;
+    private string? _sfacePath;
+    private int _generation;
+    private volatile bool _powerSuspended;
+    private volatile bool _awaitingFirstFrame;
+
     // ---- 预览共享帧（录入向导 / 首次运行引导复用这一路的画面）----------------
     // 为什么不让预览自己开第二路摄像头：本机实测（2026-12-14）DSHOW 确实允许多个客户端
     // 同时读，但两路各自解码 2560×1440 会让常驻检测和预览互相抢帧、抢 CPU；更关键的是
@@ -45,6 +52,9 @@ public sealed class CaptureInference : IDisposable
 
     /// <summary>抓帧线程是否在跑。预览服务靠它判断「主程序是否已经独占着摄像头」。</summary>
     public bool IsRunning => _running;
+
+    /// <summary>是否因系统睡眠被暂停（抓帧线程已停、摄像头已释放）。</summary>
+    public bool IsPowerSuspended => _powerSuspended;
 
     /// <summary>当前是否有人订阅预览帧。</summary>
     public bool HasPreviewSubscriber
@@ -66,6 +76,10 @@ public sealed class CaptureInference : IDisposable
         _cameraIndex = cameraIndex;
         _cameraUrl = string.IsNullOrWhiteSpace(cameraUrl) ? null : cameraUrl.Trim();
         _intervalMs = Math.Clamp(intervalMs, 200, 5000);
+        _yunetPath = yunetPath;
+        _sfacePath = sfacePath;
+        _powerSuspended = false;
+        _awaitingFirstFrame = false;
 
         // OpenCV 默认按核数开并行，一台 32 核机器会被它吃满好几个核。
         // 这个软件只需要 2fps 的推理，限到 4 线程足够，且不要和用户抢 CPU。
@@ -119,7 +133,8 @@ public sealed class CaptureInference : IDisposable
         }
 
         _running = true;
-        _thread = new Thread(Loop)
+        var generation = ++_generation;
+        _thread = new Thread(() => Loop(generation))
         {
             IsBackground = true,
             Name = "Absentia.Capture",
@@ -284,13 +299,13 @@ public sealed class CaptureInference : IDisposable
         }
     }
 
-    private void Loop()
+    private void Loop(int generation)
     {
         using var frame = new Mat();
         using var resized = new Mat();
         using var faces = new Mat();
 
-        while (_running)
+        while (StillRunning(generation))
         {
             var started = DateTime.UtcNow;
 
@@ -299,7 +314,9 @@ public sealed class CaptureInference : IDisposable
                 if (!OpenCamera())
                 {
                     IsAvailable = false;
-                    ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
+                    // 唤醒后第一帧成功之前不产生「无人脸」判定：否则醒来第一次上报就会判 Absent 直接锁屏。
+                    if (!_awaitingFirstFrame)
+                        EmitObservation(new PresenceObservation(false, false, 0, 0), generation);
                     _wake.WaitOne(2000);
                     continue;
                 }
@@ -314,7 +331,12 @@ public sealed class CaptureInference : IDisposable
                     if (_readFailures == 1)
                         Log.Warn("摄像头读帧失败，先按「画面中无人脸」上报");
 
-                    ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
+                    if (!_awaitingFirstFrame)
+                        EmitObservation(new PresenceObservation(false, false, 0, 0), generation);
+
+                    // 睡眠挂起已经让这一代线程过期：绝不能在挂起期间重开摄像头。
+                    if (!StillRunning(generation))
+                        break;
 
                     if (_readFailures >= 10)
                     {
@@ -335,6 +357,12 @@ public sealed class CaptureInference : IDisposable
 
                 _readFailures = 0;
 
+                if (_awaitingFirstFrame)
+                {
+                    _awaitingFirstFrame = false;
+                    Log.Info("系统唤醒后已读到第一帧，恢复检测（此前不产生无人脸判定）");
+                }
+
                 // 读到新帧就先给预览：放在检测之前，画面跟手；检测失败也不影响预览。
                 PublishPreviewFrame(frame);
 
@@ -344,7 +372,7 @@ public sealed class CaptureInference : IDisposable
                 var rows = faces.Cols == 15 ? faces.Rows : 0;
                 if (rows <= 0)
                 {
-                    ObservationReady?.Invoke(new PresenceObservation(false, false, 0, 0));
+                    EmitObservation(new PresenceObservation(false, false, 0, 0), generation);
                     SleepRemainder(started);
                     continue;
                 }
@@ -384,7 +412,7 @@ public sealed class CaptureInference : IDisposable
                     isOwner = true; // 身份判定关闭：有人脸即在场
                 }
 
-                ObservationReady?.Invoke(new PresenceObservation(true, isOwner, similarity, rows));
+                EmitObservation(new PresenceObservation(true, isOwner, similarity, rows), generation);
             }
             catch (Exception ex)
             {
@@ -421,9 +449,92 @@ public sealed class CaptureInference : IDisposable
             _wake.WaitOne(wait);
     }
 
+    private bool StillRunning(int generation) => _running && _generation == generation;
+
+    private void EmitObservation(PresenceObservation observation, int generation)
+    {
+        // 挂起 / Stop 之后旧线程残留的那一帧不要上报：它可能正好是「无人脸」。
+        if (!StillRunning(generation))
+            return;
+        ObservationReady?.Invoke(observation);
+    }
+
+    /// <summary>
+    /// 系统即将睡眠时调用：置停止标志 → 唤醒并 Join（≤1s）→ 释放摄像头。
+    /// PBT_APMSUSPEND 只给约 2 秒；Join 超时也要继续释放句柄 —— 睡眠期间 Frame Server 会回收
+    /// capture session，醒来后旧句柄基本不可用，所以恢复时无条件重建。
+    /// </summary>
+    public void SuspendForPower()
+    {
+        if (_powerSuspended)
+            return;
+
+        _powerSuspended = true;
+        _running = false;
+        _generation++;   // 让超时未退出的旧线程在下一轮循环顶部自行退出，不再碰摄像头
+        _wake.Set();
+
+        var thread = _thread;
+        if (thread is not null && thread != Thread.CurrentThread
+            && !thread.Join(TimeSpan.FromMilliseconds(800)))
+        {
+            Log.Warn("暂停抓帧：抓帧线程 800ms 内未退出（可能卡在 Read），仍然释放摄像头，恢复时重建");
+        }
+
+        _thread = null;
+
+        try
+        {
+            _cap?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("暂停抓帧：释放摄像头失败：" + ex.Message);
+        }
+
+        _cap = null;
+        _readFailures = 0;
+        IsAvailable = false;
+        Log.Info("抓帧已因系统睡眠暂停并释放摄像头");
+    }
+
+    /// <summary>
+    /// 系统唤醒后调用：重建 VideoCapture + 抓帧线程，保留原有的失败重试。
+    /// 模型 / 检测器仍在内存里，可以复用；第一帧成功之前绝不产生「无人脸」判定。
+    /// </summary>
+    public bool ResumeAfterPower()
+    {
+        if (!_powerSuspended)
+            return _running;
+
+        _powerSuspended = false;
+
+        if (_detector is null || _recognizer is null || string.IsNullOrEmpty(_yunetPath) || string.IsNullOrEmpty(_sfacePath))
+        {
+            // 之前 Start 就没成功过（模型缺失 / 摄像头失败）：保持原状，不碰硬件。
+            Log.Warn("唤醒后不重建抓帧：抓帧器此前未成功启动（模型或摄像头不可用）");
+            return false;
+        }
+
+        _readFailures = 0;
+        _awaitingFirstFrame = true;   // 读到第一帧之前不产生「无人脸」判定
+        _running = true;
+        var generation = ++_generation;
+        _thread = new Thread(() => Loop(generation))
+        {
+            IsBackground = true,
+            Name = "Absentia.Capture",
+            Priority = ThreadPriority.BelowNormal,
+        };
+        _thread.Start();
+        Log.Info("系统唤醒：抓帧线程已重建，等待第一帧（首帧成功前不上报）");
+        return true;
+    }
+
     public void Stop()
     {
         _running = false;
+        _wake.Set();
         _thread?.Join(TimeSpan.FromSeconds(2));
     }
 
@@ -437,5 +548,7 @@ public sealed class CaptureInference : IDisposable
         _detector = null;
         _recognizer?.Dispose();
         _recognizer = null;
+        _generation++;
+        _powerSuspended = false;
     }
 }
