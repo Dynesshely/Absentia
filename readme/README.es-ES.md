@@ -198,7 +198,7 @@ src/
   Absentia.App/        Aplicación principal WPF (MVVM) + Localization 9 locales
   Absentia.Core/       Máquina de estados, ajustes, plantillas, posicionamiento de ventanas, registros
   Absentia.Interop/    Win32 P/Invoke / icono de bandeja
-  Absentia.Core.Tests/ 577 pruebas unitarias
+  Absentia.Core.Tests/ 588 pruebas unitarias
 cp/
   AbsentiaCredentialProvider/  Credential Provider COM en C++
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

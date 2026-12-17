@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF 메인 프로그램(MVVM) + Localization 9개 로캘
   Absentia.Core/       상태 머신, 설정, 템플릿, 배치, 로그
   Absentia.Interop/    Win32 P/Invoke / 트레이 아이콘
-  Absentia.Core.Tests/ 단위 테스트 577개
+  Absentia.Core.Tests/ 단위 테스트 588개
 cp/
   AbsentiaCredentialProvider/  C++ COM 자격 증명 공급자
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

@@ -85,6 +85,11 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _settings = _settingsStore.Load();
         Loc.Initialize(_settings.UiLanguage);
 
+        // 设计稿画布必须跟真实主屏的物理像素尺寸一致（旧版把 3413×1440——150% DPI 的 DIP——写死了）。
+        // 同步时组件坐标按比例缩放，观感不变；结果落盘，下次就不用再按旧基准换算。
+        if (LockScreenCanvas.SyncToPrimaryScreen(_settings.LockScreen))
+            _settingsStore.Save(_settings);
+
         _safeState = new SafeStateStore(dataDir);
         var safety = _safeState.Load();
         if (safety.SafeUntilUtc is { } safeUntil && safeUntil > DateTime.UtcNow)

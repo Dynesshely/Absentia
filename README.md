@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF 主程序（MVVM）+ Localization 9 locale
   Absentia.Core/       状态机、设置、模板、定位、日志
   Absentia.Interop/    Win32 P/Invoke / 托盘图标
-  Absentia.Core.Tests/ 577 个单元测试
+  Absentia.Core.Tests/ 588 个单元测试
 cp/
   AbsentiaCredentialProvider/  C++ COM 凭据提供程序
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

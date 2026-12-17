@@ -198,7 +198,7 @@ src/
   Absentia.App/        основная программа на WPF (MVVM) + Localization, 9 локалей
   Absentia.Core/       конечный автомат, настройки, шаблоны, позиционирование, логи
   Absentia.Interop/    Win32 P/Invoke / значок в трее
-  Absentia.Core.Tests/ 577 модульных тестов
+  Absentia.Core.Tests/ 588 модульных тестов
 cp/
   AbsentiaCredentialProvider/  провайдер учётных данных COM на C++
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

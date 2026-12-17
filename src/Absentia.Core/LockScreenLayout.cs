@@ -262,10 +262,20 @@ public sealed class LockScreenComponent
 /// </summary>
 public sealed class LockScreenLayout
 {
-    /// <summary>设计稿宽度：按本机主屏物理分辨率取，渲染时整体缩放。</summary>
-    public double CanvasWidth { get; set; } = 3413;
+    /// <summary>默认设计稿宽度（旧版硬编码的 3413×1440 基准；无法读取显示器时兜底，也作为按比例换算的基准）。</summary>
+    public const double BaseCanvasWidth = 3413;
 
-    public double CanvasHeight { get; set; } = 1440;
+    /// <summary>默认设计稿高度（见 <see cref="BaseCanvasWidth"/>）。</summary>
+    public const double BaseCanvasHeight = 1440;
+
+    /// <summary>
+    /// 设计稿宽度。启动 / 打开设置时通过 <see cref="FitCanvasTo"/> 对齐当前主屏的物理像素分辨率
+    /// （例如 5120×2160）；渲染时由 Viewbox 整体缩放到实际窗口，1 设计像素 = 1 物理像素。
+    /// </summary>
+    public double CanvasWidth { get; set; } = BaseCanvasWidth;
+
+    /// <summary>设计稿高度（同 <see cref="CanvasWidth"/>，主屏物理像素）。</summary>
+    public double CanvasHeight { get; set; } = BaseCanvasHeight;
 
     public List<LockScreenComponent> Components { get; set; } = new();
 
@@ -287,8 +297,8 @@ public sealed class LockScreenLayout
 
         return new LockScreenLayout
         {
-            CanvasWidth = 3413,
-            CanvasHeight = 1440,
+            CanvasWidth = BaseCanvasWidth,
+            CanvasHeight = BaseCanvasHeight,
             Components =
             {
                 new LockScreenComponent
@@ -328,5 +338,55 @@ public sealed class LockScreenLayout
                 },
             },
         };
+    }
+
+    /// <summary>
+    /// 把画布切换成新的设计尺寸（通常为主屏物理分辨率）：所有组件的 X/Y、宽高、字号与背景模糊按比例缩放，
+    /// 保持它在真实屏幕上的观感与旧画布一致（等价于旧的 Viewbox 拉伸）。尺寸没变返回 false；
+    /// 非法尺寸 / 非有限值不做任何事并返回 false。
+    /// </summary>
+    public bool FitCanvasTo(double width, double height)
+    {
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width < 1 || height < 1)
+            return false;
+
+        if (Math.Abs(width - CanvasWidth) < 0.001 && Math.Abs(height - CanvasHeight) < 0.001)
+            return false;
+
+        if (CanvasWidth <= 0 || CanvasHeight <= 0)
+        {
+            CanvasWidth = width;
+            CanvasHeight = height;
+            return true;
+        }
+
+        var sx = width / CanvasWidth;
+        var sy = height / CanvasHeight;
+
+        foreach (var c in Components)
+        {
+            c.X = Scale(c.X, sx);
+            c.Y = Scale(c.Y, sy);
+            c.Width = Scale(c.Width, sx);
+            c.Height = Scale(c.Height, sy);
+            c.FontSize = Scale(c.FontSize, sy);
+            if (c.Kind == ComponentKind.Background)
+                c.BackgroundBlur = Scale(c.BackgroundBlur, sx);
+        }
+
+        CanvasWidth = width;
+        CanvasHeight = height;
+        return true;
+
+        static double Scale(double value, double factor)
+            => Math.Round(value * factor, 2, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>以 <see cref="Default()"/> 的 3413×1440 为基准，直接得到按目标尺寸缩放后的默认布局。</summary>
+    public static LockScreenLayout Default(double canvasWidth, double canvasHeight)
+    {
+        var layout = Default();
+        layout.FitCanvasTo(canvasWidth, canvasHeight);
+        return layout;
     }
 }

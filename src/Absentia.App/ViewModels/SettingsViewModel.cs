@@ -442,6 +442,9 @@ public sealed class SettingsViewModel : ObservableObject
         _cameraDevices = cameraDevices ?? new CameraDeviceProvider();
         _uiDispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
 
+        // 显示器分辨率可能在主程序运行期间被改过：每次打开设置时按当前主屏重新对齐布局画布（等比缩放）。
+        LockScreenCanvas.SyncToPrimaryScreen(_settings.LockScreen);
+
         SaveCommand = new RelayCommand(Save);
         CancelCommand = new RelayCommand(() => CloseRequested?.Invoke(this, EventArgs.Empty));
         OpenSetupCommand = new RelayCommand(() => _openSetup?.Invoke(), () => _openSetup is not null);

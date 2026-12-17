@@ -38,7 +38,7 @@
 - 校验文案与重构前逐条一致（"摄像头序号无效""离开判定至少 3 秒"……），新增字段追加在末尾（"日志保留天数至少 1 天"）。
 
 ### LockScreenEditorViewModel（锁屏布局编辑器，全屏窗口）
-- 画布：`Components`（`ObservableCollection<ComponentItemViewModel>`）在 3413×1440 的设计稿坐标系里排版；
+- 画布：`Components`（`ObservableCollection<ComponentItemViewModel>`）在设计稿坐标系里排版；画布尺寸在启动 / 打开设置时由 `LockScreenCanvas` 按主屏**物理像素**分辨率自动对齐（不是 DPI 缩放后的 3413×1440 DIP），`LockScreenLayout.FitCanvasTo` 会等比缩放组件坐标 / 尺寸 / 字号 / 背景模糊；
   视图按可用空间算 `PreviewScale`，item 只把 `Screen*` 派生属性暴露给画布（设计坐标 = 模型，像素 = 派生），
   所以拖拽 / 缩放改动始终写回设计坐标，保存时原样进 `settings.json`。
 - 每个 `ComponentItemViewModel` 直接包着一个 `LockScreenComponent`（`LockScreenComponentFactory.Clone` 出来的副本），
@@ -69,7 +69,7 @@
   所以内边距 / 圆角 / 行距 / 字重和真实遮罩一致；三行文案来自 `LockScreenHintTexts`（`OverlayViewModel` 的默认值也取它），
   **不使用括号补充说明**（原来是「（或 Ctrl+Alt+Del 后用系统密码解锁）」）。
 - 宿主：`LockScreenEditorWindow`（全屏、无标题栏）。画布层铺满整屏、深色底（`OverlayBg`，与真实遮罩一致），
-  `PreviewScale` 按整屏可用空间算，画布始终是 3413:1440——1080p 上是 1918×809，屏幕正好 3413×1440 时是 1:1。
+  `PreviewScale` 按整屏可用空间算；画布尺寸跟随主屏物理分辨率（例如 5120×2160），1 设计像素 = 1 物理像素，编辑器和遮罩的观感保持一致。
   工具条浮在顶部（第二行是选中摘要 + 6 个对齐 + 2 个分布按钮），属性面板按右键位置浮动（`PanelScrim` 半透明卡片），都不占画布空间。
   Esc 先问视图 `TryHandleEscape()`：面板开着就只关面板、框选进行中就只取消框选，都没有才关窗。
 - 生命周期：ViewModel 由 `SettingsViewModel` 长期持有，窗口每次打开都是新视图，关窗不丢未保存的改动；

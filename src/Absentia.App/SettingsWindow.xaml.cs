@@ -192,6 +192,9 @@ public partial class SettingsWindow : ChromeWindow
             return;
         }
 
+        // 设置窗口是单例，可能开了很久；这期间用户改了显示分辨率的话，先把画布按新主屏等比缩放。
+        _viewModel.LockScreenEditor.SyncCanvasToCurrentDisplay();
+
         var window = new LockScreenEditorWindow(_viewModel.LockScreenEditor) { Owner = this };
         window.Closed += (_, _) => _editorWindow = null;
         _editorWindow = window;

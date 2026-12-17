@@ -179,7 +179,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
     // ---------------- 画布 ----------------
 
-    /// <summary>设计稿宽度（坐标单位，不是像素）。只有「重置为默认布局」会改它。</summary>
+    /// <summary>设计稿宽度（设计坐标 = 主屏物理像素）。启动时按主屏对齐；重置默认 / 换屏时按比例缩放。</summary>
     public double CanvasWidth
     {
         get => _canvasWidth;
@@ -723,6 +723,39 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
     /// <summary>外部（设置窗口底部的「保存」）已经提交了布局，清掉未保存标记。</summary>
     public void MarkSaved() => IsDirty = false;
+
+    /// <summary>
+    /// 重新读取主屏物理分辨率；如果和当前画布不同，就把编辑中的整块画布按比例缩放过去（未保存的修改也保留）。
+    /// 打开编辑器前调用，覆盖「设置窗口一直开着时用户改了显示分辨率」的情况。
+    /// </summary>
+    public void SyncCanvasToCurrentDisplay()
+    {
+        if (!LockScreenCanvas.TryGetPrimaryScreenSize(out var width, out var height))
+            return;
+        if (Math.Abs(width - CanvasWidth) < 0.001 && Math.Abs(height - CanvasHeight) < 0.001)
+            return;
+
+        var layout = ToLayout();
+        if (!layout.FitCanvasTo(width, height))
+            return;
+
+        ClearSelection();
+        foreach (var item in Components.ToList())
+            RemoveItem(item);
+
+        _canvasWidth = width;
+        _canvasHeight = height;
+
+        foreach (var component in layout.Components)
+            AddItem(new ComponentItemViewModel(component, _previewScale));
+
+        OnPropertyChanged(nameof(CanvasWidth));
+        OnPropertyChanged(nameof(CanvasHeight));
+        OnPropertyChanged(nameof(PreviewCanvasWidth));
+        OnPropertyChanged(nameof(PreviewCanvasHeight));
+        RefreshCanvasVideoBounds();
+        IsDirty = true;
+    }
 
     /// <summary>把当前编辑结果导出成布局模型。组件逐个复制，外部的设置对象拿到的是快照。</summary>
     public LockScreenLayout ToLayout() => new()
@@ -1324,6 +1357,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private void AddSelectedKind()
     {
         var component = LockScreenComponentFactory.CreateDefault(_selectedAddKind.Kind);
+        ScaleNewComponentFromBase(component);
 
         // 放在画布中心；连续添加时错开一点，避免叠成一个看不清的堆
         var stagger = Components.Count % 6 * 18d;
@@ -1351,12 +1385,31 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         }
 
         var component = LockScreenComponentFactory.CreateDefault(ComponentKind.Background);
+        ScaleNewComponentFromBase(component);
         var item = new ComponentItemViewModel(component, _previewScale);
         AddItem(item);
         SetSelection([item]);
         IsDirty = true;
         StatusText = Loc.Get("editor.status.backgroundAdded");
         StatusIsError = false;
+    }
+
+    /// <summary>
+    /// 新建组件的默认尺寸是按 3413×1440 基准设计稿定的；画布已经跟随主屏（例如 5120×2160）时
+    /// 按同一比例换算，避免新加的组件看起来比默认模板里的同类小一圈。
+    /// </summary>
+    private void ScaleNewComponentFromBase(LockScreenComponent component)
+    {
+        var sx = CanvasWidth / LockScreenLayout.BaseCanvasWidth;
+        var sy = CanvasHeight / LockScreenLayout.BaseCanvasHeight;
+        if (Math.Abs(sx - 1) < 0.001 && Math.Abs(sy - 1) < 0.001)
+            return;
+
+        component.X = Math.Round(component.X * sx, 2, MidpointRounding.AwayFromZero);
+        component.Y = Math.Round(component.Y * sy, 2, MidpointRounding.AwayFromZero);
+        component.Width = Math.Round(component.Width * sx, 2, MidpointRounding.AwayFromZero);
+        component.Height = Math.Round(component.Height * sy, 2, MidpointRounding.AwayFromZero);
+        component.FontSize = Math.Round(component.FontSize * sy, 2, MidpointRounding.AwayFromZero);
     }
 
     private void DeleteSelected()
@@ -1379,12 +1432,15 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     private void ResetToDefault()
     {
         var defaults = LockScreenLayout.Default();
+        // 基准默认布局是 3413×1440；重置时保持当前画布（主屏物理分辨率），
+        // 把默认组件按比例放大到这块画布上。
+        defaults.FitCanvasTo(CanvasWidth, CanvasHeight);
 
         ClearSelection();
         foreach (var item in Components.ToList())
             RemoveItem(item);
 
-        // 画布尺寸也属于「默认布局」，换了分辨率的配置重置后要一并回去
+        // 画布尺寸继续跟随当前主屏（defaults 已按当前画布等比放大），不要退回旧的 3413×1440。
         CanvasWidth = defaults.CanvasWidth;
         CanvasHeight = defaults.CanvasHeight;
 

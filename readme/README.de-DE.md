@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF-Hauptprogramm (MVVM) + Localization 9 Locale
   Absentia.Core/       Zustandsautomat, Einstellungen, Vorlagen, Positionierung, Logging
   Absentia.Interop/    Win32 P/Invoke / Tray-Symbol
-  Absentia.Core.Tests/ 577 Unit-Tests
+  Absentia.Core.Tests/ 588 Unit-Tests
 cp/
   AbsentiaCredentialProvider/  C++-COM-Credential-Provider
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
