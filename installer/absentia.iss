@@ -27,6 +27,10 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\Absentia.ico
 SetupIconFile=..\src\Absentia.App\assets\app.ico
 DisableWelcomePage=no
+; 许可协议页：安装向导在欢迎页之后显示 licenses\LICENSE-AGREEMENT.txt，
+; 用户必须选择「I accept the agreement / 我接受协议」才能点 Next 继续。
+; 相对路径按本 .iss 所在目录（installer\）解析，与下方 [Files] 的 ..\ 写法一致。
+LicenseFile=..\licenses\LICENSE-AGREEMENT.txt
 ; ---- 多语言 ----
 ; ShowLanguageDialog 默认值就是 yes，这里显式写出来：只要 [Languages] 条目多于 1 个，
 ; 安装程序启动时就会弹「选择语言」对话框，向导文案与安装过程文案一起切换。
@@ -62,6 +66,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 ; 目录发布（PublishSingleFile=false）：libvlc 的原生库必须作为独立文件存在，
 ; 单文件模式会把 libvlc.dll 嵌进 exe，运行时 Core.Initialize 按磁盘路径找不到，视频放不出来。
 Source: "..\\artifacts\\publish-final4\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 第三方许可、版权声明、LGPL 源码要约与接受协议全文（含 LicenseFile 用的 LICENSE-AGREEMENT.txt）。
+; 安装后位于 {app}\licenses\，即安装包「接受协议」页显示的许可文本依据。
+Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; 快捷方式用独立的 ico 文件（而不是 exe 内嵌图标）：同路径 exe 的 shell 图标缓存可能滞后，
 ; 换一个新文件路径重写 .lnk 的 IconLocation，可以立刻绕开旧缓存。
 Source: "..\\src\\Absentia.App\\assets\\app.ico"; DestDir: "{app}"; DestName: "Absentia.ico"; Flags: ignoreversion

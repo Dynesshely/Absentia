@@ -1,0 +1,68 @@
+MIT License — aggregated notice for MIT-licensed components
+==========================================================
+
+This file collects the MIT License text and the copyright notices for all
+components shipped with Absentia that are licensed under the MIT License.
+The same MIT terms apply to each component listed below; the copyright
+notice of the respective component is the one shown with it.
+
+Components distributed under the MIT License
+--------------------------------------------
+
+1. HIDMaestro 2.4.2 (HIDMaestro.Core.dll, and HIDMaestro's driver payload)
+   Copyright (c) 2026 HIDMaestro Contributors
+   Upstream: https://github.com/hifihedgehog/HIDMaestro
+   The complete upstream license file (which also contains a non-legal
+   preface) is copied verbatim at licenses/hidmaestro/LICENSE.
+
+2. nlohmann/json 3.11.3 (header-only; compiled into C++ binaries)
+   Copyright (c) 2013-2022 Niels Lohmann
+   SPDX-FileCopyrightText in json.hpp: 2013-2023 Niels Lohmann <https://nlohmann.me>
+   SPDX-License-Identifier: MIT
+   Upstream: https://github.com/nlohmann/json
+   Full upstream license text: licenses/nlohmann-json-LICENSE.txt
+
+3. YuNet face detection model (face_detection_yunet_2023mar.onnx)
+   Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
+   Upstream: https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+   Full upstream license text: licenses/models/YuNet-LICENSE.txt
+
+4. System.Security.Cryptography.ProtectedData 9.0.0
+   Copyright (c) .NET Foundation and Contributors
+   Upstream: https://github.com/dotnet/runtime
+   Full upstream license text: licenses/ProtectedData-LICENSE.TXT
+
+5. .NET Runtime 10.0.15 and .NET Windows Desktop Runtime 10.0.15
+   (the binaries that are not covered by the .NET Library License or the
+    Windows SDK License — see licenses/dotnet/license-information-windows.md)
+   Copyright (c) .NET Foundation and Contributors
+   Upstream: https://github.com/dotnet/runtime, https://github.com/dotnet/wpf,
+             https://github.com/dotnet/winforms
+   Full text: licenses/dotnet/LICENSE-NETCore.TXT and
+              licenses/dotnet/LICENSE-WindowsDesktop.TXT
+
+Note: the .NET runtime, WPF and WinForms THIRD-PARTY-NOTICES files contain
+additional third-party notices (zlib, Json.NET, Ookii.Dialogs, …) whose
+components carry their own licenses; see licenses/dotnet/.
+
+------------------------------------------------------------------------
+MIT License
+------------------------------------------------------------------------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

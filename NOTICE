@@ -2,5 +2,19 @@ Absentia
 Copyright 2026 Dynesshely
 
 This product includes software developed by third parties.
-See THIRD-PARTY-NOTICES.md for the full list of dependencies,
-their licenses, and the corresponding obligations.
+See THIRD-PARTY-NOTICES.md for the list of dependencies, their licenses,
+and the corresponding obligations.
+
+Complete license texts, third-party notices, the LGPL source offer, and the
+license agreement shown by the installer are installed under:
+    licenses\        (in the installation directory; source: licenses/ in the repository)
+
+Key entries:
+    licenses\Apache-2.0.txt       Apache License 2.0
+    licenses\LGPL-2.1.txt         GNU LGPL v2.1 (libvlc, LibVLCSharp)
+    licenses\MIT.txt              MIT License + copyright notices
+    licenses\SOURCE-OFFER.md      LGPL source offer (dynesshely@gmail.com)
+    licenses\README.md            index, provenance and unconfirmed items
+
+libvlc 3.0.24 and LibVLCSharp 3.10.2 are used under LGPL-2.1-or-later;
+see licenses\LGPL-2.1.txt and licenses\SOURCE-OFFER.md.
