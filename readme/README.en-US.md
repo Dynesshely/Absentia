@@ -103,7 +103,7 @@ Overlay.exe (Winlogon secure desktop)
         │
         ▼
 AbsentiaCredentialProvider.dll (inside LogonUI)
-  ├─ Lock-screen tile (Glimpse mark + status text)
+  ├─ Lock-screen tile (face scan-line icon + status text)
   ├─ Auto-submit when the owner is present and the password is sealed
   └─ Retrieve password from TPM → CredPackAuthenticationBufferW → LsaLogonUser
 ```

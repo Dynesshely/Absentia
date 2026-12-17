@@ -103,7 +103,7 @@ Overlay.exe (sicherer Winlogon-Desktop)
         │
         ▼
 AbsentiaCredentialProvider.dll (innerhalb LogonUI)
-  ├─ Kachel auf dem Sperrbildschirm (Glimpse-Symbol + Statustext)
+  ├─ Kachel auf dem Sperrbildschirm (Gesichtsscan-Symbol + Statustext)
   ├─ bei anwesendem Besitzer und versiegeltem Passwort automatisch übergeben
   └─ TPM holt das Passwort → CredPackAuthenticationBufferW → LsaLogonUser
 ```

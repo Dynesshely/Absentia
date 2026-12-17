@@ -103,7 +103,7 @@ Overlay.exe (Winlogon 보안 데스크톱)
         │
         ▼
 AbsentiaCredentialProvider.dll (LogonUI 내부)
-  ├─ 잠금 화면 타일(Glimpse 로고 + 상태 텍스트)
+  ├─ 잠금 화면 타일(얼굴 스캔 라인 아이콘 + 상태 텍스트)
   ├─ 소유자가 재석 중이고 비밀번호가 봉인된 상태일 때 자동 제출
   └─ TPM에서 비밀번호 추출 → CredPackAuthenticationBufferW → LsaLogonUser
 ```

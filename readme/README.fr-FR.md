@@ -103,7 +103,7 @@ Overlay.exe (bureau sécurisé Winlogon)
         │
         ▼
 AbsentiaCredentialProvider.dll (dans LogonUI)
-  ├─ Tuile de verrouillage (logo Glimpse + texte d’état)
+  ├─ Tuile de verrouillage (icône de visage avec lignes de scan + texte d’état)
   ├─ Envoie automatiquement si le propriétaire est présent et que le mot de passe est scellé
   └─ Le TPM extrait le mot de passe → CredPackAuthenticationBufferW → LsaLogonUser
 ```

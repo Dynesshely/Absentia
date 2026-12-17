@@ -103,7 +103,7 @@ Overlay.exe（Winlogon 安全桌面）
         │
         ▼
 AbsentiaCredentialProvider.dll（LogonUI 内）
-  ├─ 锁屏磁贴（Glimpse 标志 + 状态文字）
+  ├─ 锁屏磁贴（人脸扫描线图标 + 状态文字）
   ├─ 主人在场且已封装密码时自动提交
   └─ TPM 取出密码 → CredPackAuthenticationBufferW → LsaLogonUser
 ```

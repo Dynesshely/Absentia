@@ -5796,13 +5796,27 @@ static bool HasVisibleWindowAbove(HWND hwnd)
 static BOOL RaiseOverlayTopMost(HWND hwnd)
 {
     SetLastError(0);
-    const BOOL ok = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // 防闪烁：周期性置顶只改 z-order，不要再带 SWP_SHOWWINDOW（已可见的窗口不需要“再显示”
+    // 一次；在分层窗口 / 某些合成器上反复 SWP_SHOWWINDOW 会让画面闪一下）。
+    UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    if (!IsWindowVisible(hwnd)) flags |= SWP_SHOWWINDOW;
+    const BOOL ok = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
     g_lastOverlaySetPos = MakeCallResult(ok);
     return ok;
 }
 
+// 防闪烁快路：可见、带 WS_EX_TOPMOST，且 GW_HWNDPREV 链上没有可见窗口 = 已经在最上层。
+// 旧版主循环每 500ms 无条件 SetWindowPos + SWP_SHOWWINDOW，即使本来就在最上层也会逼
+// 合成器 / 分层窗口重排；这层检查让「本来就好」的稳态不再发生任何窗口调序调用。
+static bool OverlayIsStableTopmost(HWND hwnd)
+{
+    if (!hwnd || !IsWindowVisible(hwnd)) return false;
+    if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return false;
+    return !HasVisibleWindowAbove(hwnd);
+}
+
 static ULONGLONG g_lastZorderFixLogAt = 0;
+static ULONGLONG g_lastZorderFixAt = 0;   // 真正动过 z-order 的最近时刻（防抖：≥1s 才允许下一次）
 
 // 已经验证上面有可见窗口时，真正把 overlay 排到它们前面：
 //   1) SetWindowPos(hwnd, HWND_TOP, ...) —— 放到 Z 序最顶（topmost band 内）；
@@ -5816,7 +5830,7 @@ static bool EnsureOverlayAboveVisible(HWND hwnd)
 
     SetLastError(0);
     const BOOL topOk = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     g_lastOverlaySetPos = MakeCallResult(topOk);
     const DWORD topErr = g_lastOverlaySetPos.err;
 
@@ -5921,6 +5935,10 @@ struct RepokeState
 
 static RepokeState g_repoke;
 static int g_fgMissStreak = 0;
+// 「已收到点击但 fg 仍不是我们」之后，30s 内不要再用 fg 丢失触发新一轮 re-poke：
+// 有的机器 SetForegroundWindow 受前台锁定策略影响永远不会成功，旧逻辑会每 ~6s 再来一轮，
+// 看起来就是叠加点击 / 闪烁。真正被遮挡仍可走 byAbove 触发。
+static ULONGLONG g_fgRepokeHoldUntil = 0;
 static bool g_aboveRepokeArmed = true;
 static bool g_resumeRepokePending = false;
 static bool g_zorderLostActive = false;
@@ -5958,6 +5976,11 @@ static void FinishRepokeRound(bool ok, ULONGLONG now, const char* reason)
         g_repoke.sessionSuccess++;
         g_repoke.exhaustedLogged = 0;
         g_fgMissStreak = 0;
+        if (GetForegroundWindow() != g_hwnd)
+        {
+            g_fgRepokeHoldUntil = now + 30000;
+            Log("repoke: 已收到点击但 fg 仍不是 overlay → 30s 内不再以 fg 丢失触发（防连续 re-poke 闪烁）");
+        }
         Log("repoke: OK attempt=%d/%d sent=%d elapsed=%llums —— overlay 已收到点击，位于最前",
             attempt, kRepokeMaxAttempts, sentAny, (unsigned long long)elapsed);
     }
@@ -6028,13 +6051,17 @@ static void RepokeTick(HWND hwnd, ULONGLONG now)
         const bool fgOurs = (GetForegroundWindow() == hwnd);
         const bool blocked = HasVisibleWindowAbove(hwnd);
 
-        if (fgOurs) g_fgMissStreak = 0;
+        if (fgOurs)
+        {
+            g_fgMissStreak = 0;
+            g_fgRepokeHoldUntil = 0;
+        }
         else if (g_fgMissStreak < 1000000) ++g_fgMissStreak;
 
         if (!blocked)
             g_aboveRepokeArmed = true;
 
-        const bool byFg = g_fgMissStreak >= 2;
+        const bool byFg = g_fgMissStreak >= 2 && now >= g_fgRepokeHoldUntil;
         const bool byAbove = blocked && g_aboveRepokeArmed;
         const bool byResume = g_resumeRepokePending;
         if (!byFg && !byAbove && !byResume)
@@ -6714,13 +6741,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             // 设置在锁屏期间被改动（背景切到 / 切回 transparent）时热切换窗口形态
             SyncLayerMode(hwnd);
 
-            RaiseOverlayTopMost(hwnd);
-            ForceForeground(hwnd);
+            // 防闪烁：已经可见、topmost、且上面没有可见窗口时什么都不做。
+            // 旧版每 500ms 无条件 SetWindowPos(HWND_TOPMOST, SWP_SHOWWINDOW)，会逼合成器 /
+            // 分层窗口反复重排 z-order —— 在慢机器 / 透明模式下就是肉眼可见的频繁闪烁。
+            // 真需要修 z-order 时也限频（≥1s），避免和 LogonUI / 系统 popup 来回拉扯。
+            if (!OverlayIsStableTopmost(hwnd)
+                && (g_lastZorderFixAt == 0 || loopAt - g_lastZorderFixAt >= 1000))
+            {
+                g_lastZorderFixAt = loopAt;
+                RaiseOverlayTopMost(hwnd);
 
-            // HWND_TOPMOST 只保证在所有非 topmost 窗口之上：band 内部有没有人压着我们，
-            // 要用 GW_HWNDPREV 链验证；有就 HWND_TOP + 把 blocker 插到 overlay 后面。
-            if (HasVisibleWindowAbove(hwnd))
-                EnsureOverlayAboveVisible(hwnd);
+                // HWND_TOPMOST 只保证在所有非 topmost 窗口之上：band 内部有没有人压着我们，
+                // 要用 GW_HWNDPREV 链验证；有就 HWND_TOP + 把 blocker 插到 overlay 后面。
+                if (HasVisibleWindowAbove(hwnd))
+                    EnsureOverlayAboveVisible(hwnd);
+            }
+
+            if (GetForegroundWindow() != hwnd)
+                ForceForeground(hwnd);
 
             // P0 观测（只在 fg 丢 / 每5s still-lost / 恢复 时写一行）+ P1 re-poke 状态机
             // （每次 tick 只推进一步，不在这里同步 Sleep 等点击）。

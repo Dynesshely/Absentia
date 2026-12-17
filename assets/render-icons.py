@@ -3,10 +3,10 @@
 """Absentia 锁屏磁贴图标 —— 资产生成脚本（可重跑，输出确定）
 
 源文件（纯手工矢量，无外部素材）：
-  absentia-tile-v6.svg       v6  Glimpse / 一瞥（当前 CP 内嵌版本）：墨底圆角方砖 + 骨白方印 + 雾蓝斜缝
+  absentia-tile-v6.svg       v6  Glimpse / 一瞥（品牌主 Logo：应用 / 托盘 / 安装器，**不是 CP 磁贴**）：墨底圆角方砖 + 骨白方印 + 雾蓝斜缝
   absentia-tile-v6-mono.svg  v6  单色版（深底用墨色，无底块；仅源文件，不参与渲染）
   absentia-tile-v6-mono-light.svg  v6  单色版（深底用骨白，无底块；仅源文件，不参与渲染）
-  absentia-tile-v5.svg       v5  白色笑脸 + 四角扫描线（纯透明，无卡片）
+  absentia-tile-v5.svg       v5  白色笑脸 + 四角扫描线（纯透明，无卡片）—— **CP 磁贴内嵌版本；不要换成品牌 Logo**
   absentia-tile-v4.svg       v4  圆角卡片 + 扫描框 + 五官
   absentia-tile-v3.svg       v3  扫描框 + 五官（纯线稿，无卡片）
   absentia-tile.svg          v1  脸轮廓 + 锁
@@ -42,9 +42,15 @@ ICO_SIZES = (16, 24, 32, 48, 64)
 CP_SIZES = (48, 60, 72, 84, 96, 120, 144)
 ALL_SIZES = tuple(sorted(set(ICO_SIZES) | set(CP_SIZES)))
 
-# 当前 CP 内嵌版本：v6（Glimpse / 一瞥：墨底圆角方砖 + 骨白方印 + 雾蓝斜缝）
-# 想换回旧版就把这里改成 absentia-tile-v5 / absentia-tile-v4 / absentia-tile-v3
-CP_VARIANT = "absentia-tile-v6"
+# ============================================================================
+# 警告：CP 磁贴（CPFT_TILE_IMAGE）不是品牌 Logo，固定保持 v5「白色笑脸 + 四角扫描线」。
+#
+# 2026-12-17 的教训：Logo 定稿换成 Glimpse / 一瞥（v6）时，子智能体顺手把 CP_VARIANT
+# 也改成了 v6，登录界面磁贴上的「人脸扫描线」于是被换成了品牌方砖。
+# 品牌 Logo 只用于 src/Absentia.App/assets/app.ico（应用 / 托盘 / 安装器）与 README。
+# 不要再把 CP_VARIANT 改成 v6；只有用户明确要求修改 CP 磁贴图标时才动它，并在真机确认。
+# ============================================================================
+CP_VARIANT = "absentia-tile-v5"
 
 CP_HEADER = os.path.join(
     os.path.dirname(ASSETS), "cp", "AbsentiaCredentialProvider", "TileImageData.h")
@@ -184,6 +190,12 @@ HEADER_PROLOG = """// TileImageData.h -- Absentia 锁屏磁贴图标（PNG 字�
 //
 // 本文件由 assets/render-icons.py 自动生成，请勿手改。
 // 重新生成：cd assets && python render-icons.py
+//
+// !! 不要把这个磁贴图标换成品牌主 Logo !!
+// 这是 LogonUI 锁屏磁贴（CPFT_TILE_IMAGE）的图标，固定使用 v5「白色笑脸 + 四角扫描线」。
+// 品牌 Glimpse / 一瞥（v6）只用于 src/Absentia.App/assets/app.ico、托盘与安装器。
+// 2026-12-17 曾因 Logo 定稿误将 CP_VARIANT 从 v5 改成 v6；不要再改回去。
+// 如需更换：只改 assets/render-icons.py 的 CP_VARIANT 并重跑，勿手改本文件。
 //
 // 每一档都是「48 DIP 磁贴图标」在某个缩放比下的精确像素尺寸（48 * dpi / 96）：
 //   48 = 100%  60 = 125%  72 = 150%  84 = 175%  96 = 200%  120 = 250%  144 = 300%

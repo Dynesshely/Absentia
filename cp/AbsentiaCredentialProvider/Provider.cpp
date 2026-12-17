@@ -28,6 +28,9 @@
 
 // 磁贴图标：PNG 以 C 数组编进 DLL（TileImageData.h 由 assets/render-icons.py 生成），
 // 运行时用 WIC 解码，不依赖 Shell API、不读外部文件。
+// !! 这里的磁贴图标是 v5「白色笑脸 + 四角扫描线」，不是品牌主 Logo（Glimpse / 一瞥）!!
+// 2026-12-17 Logo 定稿时曾误把 TileImageData.h 一并换成 v6 品牌方砖，现已恢复；
+// 以后换 Logo 不要改这里，品牌 Logo 只用于 app.ico / 托盘 / 安装器。
 #include "TileImageData.h"
 
 #pragma comment(lib, "ole32.lib")
@@ -921,6 +924,8 @@ static bool SplitAccount(PCWSTR sidString, std::wstring& domain, std::wstring& u
 
 // ---------------------------------------------------------------- tile image
 // 锁屏磁贴图标（CPFT_TILE_IMAGE）的现状与结论（2026-12 复查）：
+// !! 磁贴图标固定是 v5「白色笑脸 + 四角扫描线」，不是品牌 Logo —— 不要因为换 Logo 改它。
+//    2026-12-17 曾被 Logo 定稿的子智能体误换成 v6（Glimpse 墨底方砖），现由 TileImageData.h 恢复为 v5。
 //
 // 1) 尺寸是宿主定的，CP 不能指定。Credential Provider Technical Reference 写明
 //    V2 磁贴图标是 48x48 @100% DPI，即 48 DIP -> 实际像素 = 48 * dpi / 96。

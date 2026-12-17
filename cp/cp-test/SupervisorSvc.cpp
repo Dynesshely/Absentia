@@ -304,16 +304,20 @@ static void StopOverlay()
 //    * 预算用尽 → 放弃重启并收起残留 overlay，保持系统原生登录界面；下次锁屏清零。
 //  心跳时间戳由 ClientThread 的 QUERY 分支更新；只认 Overlay 进程（pid 提示或镜像路径）。
 // ============================================================================
-static constexpr ULONGLONG kOverlayHeartbeatStaleMs = 5000;
-static constexpr ULONGLONG kOverlayStartGraceMs = 9000;
+static constexpr ULONGLONG kOverlayHeartbeatStaleMs = 8000;
+static constexpr ULONGLONG kOverlayStartGraceMs = 15000;
 static constexpr int kOverlayMaxRestarts = 3;
 static const ULONGLONG kOverlayRestartBackoffMs[kOverlayMaxRestarts] = { 1000, 3000, 10000 };
+// 防闪烁：心跳短暂缺失可能只是系统忙 / 首次起播视频解码慢 / QUERY 线程没抢到 CPU。
+// 单次采样就杀 overlay 重启会看到「overlay 消失→再出现」的闪；必须连续两次采样都缺才排队重启。
+static constexpr int kOverlayStaleSamplesToRestart = 2;
 
 // 以下 episode 状态都只在 g_overlayCs 临界区内读写（g_lastOverlayQueryTick 除外）
 static bool g_lockEpisodeActive = false;
 static int g_overlayRestartCount = 0;
 static ULONGLONG g_overlayRestartDue = 0;
 static ULONGLONG g_overlayGraceUntil = 0;
+static int g_overlayStaleSamples = 0;
 static bool g_overlayGaveUp = false;
 static HANDLE g_watchWakeEvent = nullptr;   // WTS_CONSOLE_CONNECT 后叫醒 WatchThread 立即重判
 static bool g_awaitConsoleUnlock = false;   // LOGOFF/TERMINATE/DISCONNECT 后的判锁抑制：先等观察到 unlocked
@@ -328,6 +332,7 @@ static void BeginOverlayLockEpisodeLocked(const char* why)
     g_overlayRestartCount = 0;
     g_overlayRestartDue = 0;
     g_overlayGaveUp = false;
+    g_overlayStaleSamples = 0;
     g_overlayGraceUntil = GetTickCount64() + kOverlayStartGraceMs;
     InterlockedExchange64(&g_lastOverlayQueryTick, 0);
     Log("lock state changed -> locked (%s)", why);
@@ -343,6 +348,7 @@ static void EndOverlayLockEpisodeLocked(const char* why)
     g_overlayRestartCount = 0;
     g_overlayRestartDue = 0;
     g_overlayGaveUp = false;
+    g_overlayStaleSamples = 0;
     g_overlayGraceUntil = 0;
     StopOverlayLocked();
 }
@@ -365,12 +371,23 @@ static void OverlayWatchdogTickLocked(ULONGLONG now)
 
     if (running && heartbeatFresh)
     {
+        g_overlayStaleSamples = 0;
         if (g_overlayRestartDue != 0)
         {
             g_overlayRestartDue = 0;
             Log("watchdog: overlay 心跳恢复 pid=%lu age=%llums，取消排队中的重启",
                 (unsigned long)pid, (unsigned long long)age);
         }
+        return;
+    }
+
+    // 防误杀 / 防闪烁：单次 stale 只累计观察，连续 kOverlayStaleSamplesToRestart 次才进入退避重启。
+    // （已经在退避倒计时中的那一次不受影响，到点照常执行上一轮已经决定的重启。）
+    if (g_overlayRestartDue == 0 && ++g_overlayStaleSamples < kOverlayStaleSamplesToRestart)
+    {
+        Log("watchdog: overlay 心跳暂缺 pid=%lu heartbeatAge=%llums（采样 %d/%d）→ 先观察，不重启",
+            (unsigned long)pid, (unsigned long long)age,
+            g_overlayStaleSamples, kOverlayStaleSamplesToRestart);
         return;
     }
 
@@ -389,6 +406,7 @@ static void OverlayWatchdogTickLocked(ULONGLONG now)
                 kOverlayMaxRestarts, running ? 1 : 0, (unsigned long long)age);
             StopOverlayLocked();
             InterlockedExchange64(&g_lastOverlayQueryTick, 0);
+            g_overlayStaleSamples = 0;
             return;
         }
         const ULONGLONG backoff = kOverlayRestartBackoffMs[g_overlayRestartCount];
@@ -411,6 +429,7 @@ static void OverlayWatchdogTickLocked(ULONGLONG now)
         Sleep(50);   // TerminateProcess 异步；不等旧进程退出会被 image path 去重 / 单实例互斥量挡住
     }
     g_overlayGraceUntil = GetTickCount64() + kOverlayStartGraceMs;
+    g_overlayStaleSamples = 0;
     InterlockedExchange64(&g_lastOverlayQueryTick, 0);
     StartOverlayLocked();
 }

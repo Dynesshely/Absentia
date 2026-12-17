@@ -103,7 +103,7 @@ Overlay.exe（Winlogon セキュア デスクトップ）
         │
         ▼
 AbsentiaCredentialProvider.dll（LogonUI 内部）
-  ├─ ロック画面のタイル（Glimpse のマーク + 状態テキスト）
+  ├─ ロック画面のタイル（スキャンライン付きの顔アイコン + 状態テキスト）
   ├─ オーナーが在席し、パスワードがシール済みのときに自動送信
   └─ TPM からパスワードを取り出す → CredPackAuthenticationBufferW → LsaLogonUser
 ```

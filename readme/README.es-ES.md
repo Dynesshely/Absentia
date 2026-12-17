@@ -103,7 +103,7 @@ Overlay.exe (escritorio seguro de Winlogon)
         │
         ▼
 AbsentiaCredentialProvider.dll (dentro de LogonUI)
-  ├─ Mosaico de la pantalla de bloqueo (logotipo de Glimpse + texto de estado)
+  ├─ Mosaico de la pantalla de bloqueo (icono de cara con líneas de escaneo + texto de estado)
   ├─ Envía automáticamente si el propietario está presente y la contraseña está sellada
   └─ El TPM extrae la contraseña → CredPackAuthenticationBufferW → LsaLogonUser
 ```
