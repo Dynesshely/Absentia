@@ -83,6 +83,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         // 直接构造 AppHost（例如测试 / 未来别的宿主）时先让系统语言兜底，再按设置覆盖。
         Loc.Initialize();
         _settings = _settingsStore.Load();
+        // 读设置之后才清理：Log.Init 先于 Load 是为了让配置损坏的错误也能写进日志，
+        // 不能在读到 KeepDays 之前就拿默认天数删文件。只在启动这一处按保留天数清理。
+        Log.ApplyRetention(_settings.Logging.KeepDays);
         Loc.Initialize(_settings.UiLanguage);
 
         // 设计稿画布必须跟真实主屏的物理像素尺寸一致（旧版把 3413×1440——150% DPI 的 DIP——写死了）。

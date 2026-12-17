@@ -71,7 +71,7 @@ So it doesn't do full-disk encryption, and it doesn't replace Windows sign-in se
 | **Automatic face unlock** | Owner recognized → the Credential Provider automatically submits the TPM-sealed password |
 | **Escape hatch** | `RightShift RightShift Esc Esc Esc` switches to system password sign-in; `Ctrl+Alt+Del` always works |
 | **Safe fallback** | The CP only takes over the lock screen when the password is sealed and the owner is present; otherwise it always yields to the system password / PIN |
-| **Silent watch · Celadon UI** | All-new WPF interface: six settings navigation groups, a status card, a lock-screen layout editor, and a four-step wizard; the window remembers its position / size / last page, and the settings window is a singleton |
+| **Silent watch · Celadon UI** | All-new WPF interface: seven settings navigation groups, a status card, a lock-screen layout editor, and a four-step wizard; the window remembers its position / size / last page, and the settings window is a singleton |
 | **Multilingual** | 9 locales, following the Windows system UI language by default; the installer includes an 8-language setup wizard |
 | **Reliability & power** | Suspend / resume handling, lock-screen timeout re-poke, crash recovery, global exception safe state, bounded CP timeouts |
 | **Lock-screen background** | Solid color / static image / live Wallpaper Engine frame / video; component-based layout (clock / date / status / hint card) |
@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF main app (MVVM) + Localization, 9 locales
   Absentia.Core/       State machine, settings, templates, positioning, logging
   Absentia.Interop/    Win32 P/Invoke / tray icon
-  Absentia.Core.Tests/ 588 unit tests
+  Absentia.Core.Tests/ 602 unit tests
 cp/
   AbsentiaCredentialProvider/  C++ COM credential provider
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

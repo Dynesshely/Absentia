@@ -33,6 +33,7 @@
 #include <vector>
 #include "../third_party/nlohmann/json.hpp"
 #include "WeFrameShared.h"
+#include "LogRotate.h"
 
 // 在场状态管道：默认 \\.\pipe\AbsentiaState，测试实例可用 ABSENTIA_STATE_PIPE 覆盖
 // （与 WeFrameShared.h 的 weframe::StatePipePath() 同一套规则，方便自检时避开真服务）。
@@ -512,6 +513,15 @@ static void Log(const char* fmt, ...)
             return std::wstring(buf, n);
         return std::wstring(L"C:\\ProgramData\\Absentia\\overlay.log");
     }();
+
+    // 启动后第一次写日志前只检查一次：超过 8 MiB 把旧文件挪到 overlay.log.1（覆盖旧 .1）。
+    // 平时每行日志没有额外 stat；挪不动（被占用 / 权限）就静默继续追加，格式不变。
+    static const bool logRotateChecked = []()
+    {
+        absentia::RotateLogFileOnStartup(logPath.c_str());
+        return true;
+    }();
+    static_cast<void>(logRotateChecked);
 
     FILE* f = nullptr;
     if (_wfopen_s(&f, logPath.c_str(), L"a") != 0 || !f) return;
@@ -6596,6 +6606,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     int lastBeatSecond = -1;
     double lastBeatAtMs = 0.0;
 
+    // 现场调试截图默认关闭：三张 live-N.bmp 在 4K 屏上各约 44MB，正常锁屏不应每次启动都落盘。
+    // 需要排查渲染时显式设 ABSENTIA_OVERLAY_SHOTS=1（仍按原来的 1s / 6s / 11s 覆盖写 3 张）。
+    const bool captureLiveShots = EnvValue(L"ABSENTIA_OVERLAY_SHOTS") == L"1";
+    if (!captureLiveShots)
+        Log("live screenshots disabled (set ABSENTIA_OVERLAY_SHOTS=1 to enable)");
+
     // WE 帧到货时可能正好撞上 16ms 最小重绘间隔：先记下来，下一拍再画，别把这一帧丢掉
     bool pendingPaint = false;
 
@@ -6765,15 +6781,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             ZOrderTick(hwnd, loopAt);
         }
 
-        // 6) 截图（保持原行为：1s / 6s / 11s）
-        const int elapsed = (int)(GetTickCount64() - start);
-        if (elapsed >= shotIndex * 5000 + 1000 && shotIndex < 3)
+        // 6) 调试截图（默认关闭；仅在 ABSENTIA_OVERLAY_SHOTS=1 时按 1s / 6s / 11s 覆盖写 3 张）
+        if (captureLiveShots)
         {
-            wchar_t path[256];
-            swprintf_s(path, L"C:\\ProgramData\\Absentia\\live-%d.bmp", shotIndex + 1);
-            SaveWindowBmp(hwnd, path);
-            Log("shot %d at %dms state=%hs", shotIndex + 1, elapsed, g_state);
-            shotIndex++;
+            const int elapsed = (int)(GetTickCount64() - start);
+            if (elapsed >= shotIndex * 5000 + 1000 && shotIndex < 3)
+            {
+                wchar_t path[256];
+                swprintf_s(path, L"C:\\ProgramData\\Absentia\\live-%d.bmp", shotIndex + 1);
+                SaveWindowBmp(hwnd, path);
+                Log("shot %d at %dms state=%hs", shotIndex + 1, elapsed, g_state);
+                shotIndex++;
+            }
         }
 
         // 7) 消息泵：低级键盘钩子的回调要走本线程消息队列派发，tick 越小触发越及时

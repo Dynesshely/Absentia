@@ -71,7 +71,7 @@ Por eso no cifra el disco entero ni sustituye las políticas de seguridad de ini
 | **Desbloqueo facial automático** | Al reconocer al propietario → el Credential Provider envía automáticamente la contraseña sellada en TPM |
 | **Vía de escape** | `RightShift RightShift Esc Esc Esc` → inicio de sesión con la contraseña del sistema; `Ctrl+Alt+Del` siempre disponible |
 | **Retroceso seguro** | El CP solo toma el control del bloqueo con «contraseña sellada + propietario presente»; en cualquier otro caso cede el paso a la contraseña / PIN del sistema |
-| **Vigilia silenciosa · interfaz Celadón** | Nueva interfaz WPF: navegación de ajustes en seis grupos, tarjetas de estado, editor de diseño de la pantalla de bloqueo y asistente en cuatro pasos; la ventana recuerda su posición / tamaño / última página, y la ventana de ajustes es única (singleton) |
+| **Vigilia silenciosa · interfaz Celadón** | Nueva interfaz WPF: navegación de ajustes en siete grupos, tarjetas de estado, editor de diseño de la pantalla de bloqueo y asistente en cuatro pasos; la ventana recuerda su posición / tamaño / última página, y la ventana de ajustes es única (singleton) |
 | **Multilingüe** | 9 idiomas; por defecto sigue el idioma de la interfaz de Windows; el instalador incluye un asistente en 8 idiomas |
 | **Fiabilidad y energía** | Adaptación a suspend / resume, re-disparo (re-poke) tras el tiempo de espera del bloqueo, recuperación ante fallos, estado seguro ante excepciones globales y tiempo de espera acotado en CP |
 | **Fondo de bloqueo** | Color sólido / imagen estática / imagen en vivo de Wallpaper Engine / vídeo; diseño por componentes (reloj / fecha / estado / tarjeta de aviso) |
@@ -198,7 +198,7 @@ src/
   Absentia.App/        Aplicación principal WPF (MVVM) + Localization 9 locales
   Absentia.Core/       Máquina de estados, ajustes, plantillas, posicionamiento de ventanas, registros
   Absentia.Interop/    Win32 P/Invoke / icono de bandeja
-  Absentia.Core.Tests/ 588 pruebas unitarias
+  Absentia.Core.Tests/ 602 pruebas unitarias
 cp/
   AbsentiaCredentialProvider/  Credential Provider COM en C++
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

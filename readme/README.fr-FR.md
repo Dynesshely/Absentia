@@ -71,7 +71,7 @@ Il ne chiffre donc pas le disque et ne remplace pas les stratégies de sécurit�
 | **Déverrouillage facial automatique** | Propriétaire reconnu → le Credential Provider envoie automatiquement le mot de passe scellé dans le TPM |
 | **Issue de secours** | `RightShift RightShift Esc Esc Esc` → connexion par mot de passe système ; `Ctrl+Alt+Del` toujours disponible |
 | **Repli sécurisé** | Le CP ne prend la main sur le verrouillage que dans le cas « mot de passe scellé + propriétaire présent » ; dans tous les autres cas, il laisse la main au mot de passe / PIN du système |
-| **Veille silencieuse · interface Céladon** | Nouvelle interface WPF : navigation des paramètres en six groupes, cartes d’état, éditeur de disposition de l’écran de verrouillage et assistant en quatre étapes ; la fenêtre mémorise sa position / taille / dernière page, et la fenêtre des paramètres est unique (singleton) |
+| **Veille silencieuse · interface Céladon** | Nouvelle interface WPF : navigation des paramètres en sept groupes, cartes d’état, éditeur de disposition de l’écran de verrouillage et assistant en quatre étapes ; la fenêtre mémorise sa position / taille / dernière page, et la fenêtre des paramètres est unique (singleton) |
 | **Multilingue** | 9 langues, par défaut celle de l’interface de Windows ; l’installateur embarque un assistant en 8 langues |
 | **Fiabilité et alimentation** | Gestion de suspend / resume, re-déclenchement (re-poke) après le délai de verrouillage, reprise après crash, état sûr en cas d’exception globale, délai d’attente borné du CP |
 | **Fond d’écran de verrouillage** | Couleur unie / image fixe / image en direct de Wallpaper Engine / vidéo ; mise en page par composants (horloge / date / état / carte d’avis) |
@@ -198,7 +198,7 @@ src/
   Absentia.App/        Application principale WPF (MVVM) + Localization 9 locales
   Absentia.Core/       Machine à états, paramètres, modèles, positionnement de fenêtre, journaux
   Absentia.Interop/    Win32 P/Invoke / icône de la zone de notification
-  Absentia.Core.Tests/ 588 tests unitaires
+  Absentia.Core.Tests/ 602 tests unitaires
 cp/
   AbsentiaCredentialProvider/  Credential Provider COM en C++
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

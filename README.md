@@ -71,7 +71,7 @@
 | **人脸自动解锁** | 识别到主人 → Credential Provider 自动提交 TPM 封装的密码 |
 | **逃生通道** | `右Shift 右Shift Esc Esc Esc` 进系统密码登录；`Ctrl+Alt+Del` 始终可用 |
 | **安全回退** | CP 只在「已封装密码 + 主人在场」时抢占锁屏；其他情况一律让位给系统密码 / PIN |
-| **静默守夜 · 青瓷 UI** | 全新 WPF 界面：六组设置导航、状态卡、锁屏布局编辑器、四步引导；窗口记住位置 / 尺寸 / 上次页面，设置窗单例 |
+| **静默守夜 · 青瓷 UI** | 全新 WPF 界面：七组设置导航、状态卡、锁屏布局编辑器、四步引导；窗口记住位置 / 尺寸 / 上次页面，设置窗单例 |
 | **多语言** | 9 个 locale，默认跟随 Windows 系统 UI 语言；安装包自带 8 种语言的安装向导 |
 | **可靠性与电源** | suspend / resume 适配、锁屏超时 re-poke、崩溃恢复、全局异常安全态、CP 有界超时 |
 | **锁屏背景** | 纯色 / 静态图片 / Wallpaper Engine 实时画面 / 视频；组件化布局（时钟 / 日期 / 状态 / 提示卡） |
@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF 主程序（MVVM）+ Localization 9 locale
   Absentia.Core/       状态机、设置、模板、定位、日志
   Absentia.Interop/    Win32 P/Invoke / 托盘图标
-  Absentia.Core.Tests/ 588 个单元测试
+  Absentia.Core.Tests/ 602 个单元测试
 cp/
   AbsentiaCredentialProvider/  C++ COM 凭据提供程序
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

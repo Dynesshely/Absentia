@@ -5,11 +5,21 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include "LogRotate.h"
 
 #pragma comment(lib, "wtsapi32.lib")
 
 static void Log(const char* fmt, ...)
 {
+    // 与 SupervisorSvc 共用 supervisor.log：每次 launcher 启动、第一次写之前也检查一次大小，
+    // 超过 8 MiB 就挪到 supervisor.log.1，避免只靠常驻服务重启才轮转。
+    static const bool logRotateChecked = []()
+    {
+        absentia::RotateLogFileOnStartup(L"C:\\ProgramData\\Absentia\\supervisor.log");
+        return true;
+    }();
+    static_cast<void>(logRotateChecked);
+
     FILE* f = nullptr;
     if (fopen_s(&f, "C:\\ProgramData\\Absentia\\supervisor.log", "a") != 0 || f == nullptr)
         return;

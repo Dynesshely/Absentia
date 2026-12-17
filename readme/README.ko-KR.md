@@ -71,7 +71,7 @@
 | **얼굴 인식 자동 잠금 해제** | 소유자를 인식 → Credential Provider가 TPM으로 봉인한 비밀번호를 자동 제출 |
 | **탈출 경로** | `오른쪽 Shift 오른쪽 Shift Esc Esc Esc` 로 시스템 비밀번호 로그인에 진입. `Ctrl+Alt+Del`은 항상 사용 가능 |
 | **안전 폴백** | CP는 「봉인된 비밀번호 + 소유자 재석」일 때만 잠금 화면을 가져오며, 그 외에는 항상 시스템 비밀번호 / PIN에 양보 |
-| **조용한 파수 · 청자 UI** | 새로 단장한 WPF UI: 6개 그룹의 설정 내비게이션, 상태 카드, 잠금 화면 레이아웃 편집기, 4단계 설정 마법사. 창은 위치 / 크기 / 마지막 페이지를 기억하고, 설정 창은 단일 인스턴스 |
+| **조용한 파수 · 청자 UI** | 새로 단장한 WPF UI: 7개 그룹의 설정 내비게이션, 상태 카드, 잠금 화면 레이아웃 편집기, 4단계 설정 마법사. 창은 위치 / 크기 / 마지막 페이지를 기억하고, 설정 창은 단일 인스턴스 |
 | **다국어** | 9개 로캘. 기본값은 Windows 시스템 UI 언어를 따름. 설치 프로그램에 8개 언어 설치 마법사 포함 |
 | **안정성과 전원** | suspend / resume 대응, 잠금 화면 타임아웃 시 re-poke, 크래시 복구, 전역 예외 안전 상태, CP 타임아웃 상한 |
 | **잠금 화면 배경** | 단색 / 정적 이미지 / Wallpaper Engine 실시간 화면 / 동영상. 컴포넌트형 레이아웃(시계 / 날짜 / 상태 / 힌트 카드) |
@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF 메인 프로그램(MVVM) + Localization 9개 로캘
   Absentia.Core/       상태 머신, 설정, 템플릿, 배치, 로그
   Absentia.Interop/    Win32 P/Invoke / 트레이 아이콘
-  Absentia.Core.Tests/ 단위 테스트 588개
+  Absentia.Core.Tests/ 단위 테스트 602개
 cp/
   AbsentiaCredentialProvider/  C++ COM 자격 증명 공급자
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

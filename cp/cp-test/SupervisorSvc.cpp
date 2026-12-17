@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "WeFrameShared.h"
+#include "LogRotate.h"
 
 #pragma comment(lib, "wtsapi32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -64,6 +65,15 @@ static void Log(const char* fmt, ...)
             return std::wstring(buf, n);
         return std::wstring(L"C:\\ProgramData\\Absentia\\supervisor.log");
     }();
+
+    // 服务 / 独立运行启动后第一次写日志前只检查一次：超过 8 MiB 就把当前文件挪到
+    // supervisor.log.1（覆盖旧 .1）。被占用 / 权限不足时 MoveFileExW 失败，静默继续追加。
+    static const bool logRotateChecked = []()
+    {
+        absentia::RotateLogFileOnStartup(logPath.c_str());
+        return true;
+    }();
+    static_cast<void>(logRotateChecked);
 
     FILE* f = nullptr;
     if (_wfopen_s(&f, logPath.c_str(), L"a") != 0 || !f) return;

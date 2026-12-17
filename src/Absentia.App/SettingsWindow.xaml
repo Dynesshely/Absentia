@@ -4,6 +4,7 @@
                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
                      xmlns:vm="clr-namespace:Absentia.App.ViewModels"
                      xmlns:core="clr-namespace:Absentia.Core;assembly=Absentia.Core"
+                     xmlns:diag="clr-namespace:Absentia.Core.Diagnostics;assembly=Absentia.Core"
                      xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
                      Title="{loc:Loc settings.window.title}"
                      Height="760" Width="1120"
@@ -14,7 +15,7 @@
                      xmlns:loc="clr-namespace:Absentia.App.Localization">
     <!--
         静默守夜 / 青瓷 · 设置主窗口（对应设计 demo ①）
-        左侧固定六组导航（默认「概览」），右侧页头 + 设置行 + 常驻页脚。
+        左侧固定七组导航（默认「概览」），右侧页头 + 设置行 + 常驻页脚。
         设置行 = 左标签 + 一句人话 + 右侧控件，行与行之间只有一条发丝线；分组只用标题和留白，不再给每组套卡片。
     -->
     <chrome:ChromeWindow.Resources>
@@ -137,6 +138,61 @@
             <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
         </Style>
 
+        <!-- 诊断页：一行自检结果（状态徽标 + 标题 + 一句人话）；颜色按诊断状态换，不靠 ViewModel 拼字符串 -->
+        <Style x:Key="DiagnosticStatusStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeSmall}"/>
+            <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Diagnostics.StatusIsError}" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource Danger}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <DataTemplate x:Key="DiagnosticItemTemplate">
+            <Border BorderBrush="{StaticResource Line1}" BorderThickness="0,0,0,1" Padding="0,11,0,11">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="Chip" Grid.Column="0" CornerRadius="4" Padding="7,2" Margin="0,1,14,0"
+                            VerticalAlignment="Top" Background="{StaticResource BgInset}"
+                            BorderBrush="{StaticResource Line1}" BorderThickness="1">
+                        <TextBlock x:Name="ChipText" Text="{Binding StatusText}"
+                                   FontFamily="{StaticResource UiFont}" FontSize="{StaticResource FontSizeMicro}"
+                                   Foreground="{StaticResource Fg2}"/>
+                    </Border>
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding Title}" FontFamily="{StaticResource UiFont}"
+                                   FontSize="{StaticResource FontSizeSmall}" FontWeight="Medium"
+                                   Foreground="{StaticResource Fg}"/>
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource HintText}" Margin="0,4,0,0"
+                                   HorizontalAlignment="Left" MaxWidth="620"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="{x:Static diag:DiagnosticStatus.Ok}">
+                    <Setter TargetName="Chip" Property="Background" Value="{StaticResource SuccessTint}"/>
+                    <Setter TargetName="Chip" Property="BorderBrush" Value="{StaticResource SuccessTint}"/>
+                    <Setter TargetName="ChipText" Property="Foreground" Value="{StaticResource Success}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="{x:Static diag:DiagnosticStatus.Warn}">
+                    <Setter TargetName="Chip" Property="Background" Value="{StaticResource WarningTint}"/>
+                    <Setter TargetName="Chip" Property="BorderBrush" Value="{StaticResource WarningTint}"/>
+                    <Setter TargetName="ChipText" Property="Foreground" Value="{StaticResource Warning}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="{x:Static diag:DiagnosticStatus.Fail}">
+                    <Setter TargetName="Chip" Property="Background" Value="{StaticResource DangerTint}"/>
+                    <Setter TargetName="Chip" Property="BorderBrush" Value="{StaticResource DangerTint}"/>
+                    <Setter TargetName="ChipText" Property="Foreground" Value="{StaticResource Danger}"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
     </chrome:ChromeWindow.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
@@ -144,7 +200,7 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- ==================== 左侧固定六组导航 ==================== -->
+        <!-- ==================== 左侧固定七组导航 ==================== -->
         <Border Grid.Column="0" Background="{StaticResource BgWindow}"
                 BorderBrush="{StaticResource Line1}" BorderThickness="0,0,1,0">
             <Grid Margin="10,14,10,10">
@@ -190,6 +246,13 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE713;" Style="{StaticResource NavGlyphStyle}"/>
                             <TextBlock Text="{loc:Loc settings.nav.general}" Style="{StaticResource NavTextStyle}"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
+                                 IsChecked="{Binding SelectedSection, Mode=TwoWay, Converter={StaticResource ValueEquals}, ConverterParameter={x:Static vm:SettingsSection.Diagnostics}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE9D9;" Style="{StaticResource NavGlyphStyle}"/>
+                            <TextBlock Text="{loc:Loc settings.nav.diagnostics}" Style="{StaticResource NavTextStyle}"/>
                         </StackPanel>
                     </RadioButton>
                     <RadioButton Style="{StaticResource NavItemRadioStyle}" GroupName="SettingsNav"
@@ -1039,7 +1102,114 @@
 
                         </StackPanel>
 
-                        <!-- ==================== ⑥ 关于 ==================== -->
+                        <!-- ==================== ⑥ 诊断 ==================== -->
+                        <StackPanel Visibility="{Binding IsDiagnostics, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{loc:Loc settings.diagnostics.checks.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.diagnostics.checks.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left" MaxWidth="620"/>
+
+                            <Grid Margin="0,12,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Diagnostics.CheckedAtText}" Style="{StaticResource HintText}" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="{Binding Diagnostics.SummaryText}" Style="{StaticResource HintText}" HorizontalAlignment="Left" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="{loc:Loc settings.diagnostics.refresh}" Style="{StaticResource GhostButton}" Margin="0,0,8,0"
+                                            Command="{Binding Diagnostics.RefreshCommand}"/>
+                                    <Button Content="{loc:Loc settings.diagnostics.copy}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"
+                                            Command="{Binding Diagnostics.CopyCommand}"/>
+                                    <Button Content="{loc:Loc settings.diagnostics.export}" Style="{StaticResource PrimaryButton}"
+                                            Command="{Binding Diagnostics.ExportCommand}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock Text="{loc:Loc settings.diagnostics.busy}" Style="{StaticResource HintText}" HorizontalAlignment="Left" Margin="0,0,0,8"
+                                       Visibility="{Binding Diagnostics.IsBusy, Converter={StaticResource BoolToVis}}"/>
+
+                            <ItemsControl ItemsSource="{Binding Diagnostics.Items}" ItemTemplate="{StaticResource DiagnosticItemTemplate}"/>
+
+                            <Border Style="{StaticResource HairlineStyle}" Margin="0,26,0,20"/>
+                            <TextBlock Text="{loc:Loc settings.diagnostics.folders.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+
+                            <Grid Margin="0,11,0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="132"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.diagnostics.folders.logs}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <Grid Grid.Column="1">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Diagnostics.LogsDirectory}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="440"/>
+                                        <Button Content="{loc:Loc common.open}" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                                                Command="{Binding Diagnostics.OpenLogsDirectoryCommand}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <Border Style="{StaticResource HairlineStyle}"/>
+                            <Grid Margin="0,11,0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="132"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.diagnostics.folders.systemLogs}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <Grid Grid.Column="1">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Diagnostics.SystemLogsDirectory}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="440"/>
+                                        <Button Content="{loc:Loc common.open}" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                                                Command="{Binding Diagnostics.OpenSystemLogsDirectoryCommand}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <Border Style="{StaticResource HairlineStyle}"/>
+                            <Grid Margin="0,11,0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="132"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.diagnostics.folders.data}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <Grid Grid.Column="1">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Diagnostics.DataDirectory}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="440"/>
+                                        <Button Content="{loc:Loc common.open}" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                                                Command="{Binding Diagnostics.OpenDataDirectoryCommand}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <Border Style="{StaticResource HairlineStyle}"/>
+                            <Grid Margin="0,11,0,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="132"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{loc:Loc settings.diagnostics.folders.install}" Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                                <Grid Grid.Column="1">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Diagnostics.InstallDirectory}" FontFamily="{StaticResource MonoFont}" FontSize="{StaticResource FontSizeCaption}" Foreground="{StaticResource Fg2}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="440"/>
+                                        <Button Content="{loc:Loc common.open}" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                                                Command="{Binding Diagnostics.OpenInstallDirectoryCommand}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <TextBlock Text="{loc:Loc settings.diagnostics.bundle.note}" Style="{StaticResource HintText}" Margin="0,18,0,0" HorizontalAlignment="Left" MaxWidth="620"/>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0"
+                                        Visibility="{Binding Diagnostics.HasStatusText, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{Binding Diagnostics.StatusText}" Style="{StaticResource DiagnosticStatusStyle}"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- ==================== ⑦ 关于 ==================== -->
                         <StackPanel Visibility="{Binding IsAbout, Converter={StaticResource BoolToVis}}">
                             <TextBlock Text="{loc:Loc settings.about.version.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
                             <TextBlock Text="{loc:Loc settings.about.version.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>

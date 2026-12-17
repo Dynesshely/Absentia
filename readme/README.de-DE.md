@@ -71,7 +71,7 @@ Deshalb verschlüsselt es nicht die ganze Festplatte und ersetzt auch keine Wind
 | **Automatische Entsperrung per Gesicht** | Besitzer erkannt → Credential Provider übergibt automatisch das TPM-versiegelte Passwort |
 | **Notausgang** | `RightShift RightShift Esc Esc Esc` führt zur Anmeldung mit Systempasswort; `Strg+Alt+Entf` ist immer verfügbar |
 | **Sicherer Rückfall** | Der CP übernimmt den Sperrbildschirm nur bei „versiegeltes Passwort + Besitzer anwesend“; in allen anderen Fällen bleibt es beim Systempasswort / PIN |
-| **Stille Wache · Seladon-UI** | Neue WPF-Oberfläche: Navigation mit sechs Einstellungsgruppen, Statuskarte, Editor für das Sperrbildschirm-Layout, Assistent in vier Schritten; das Fenster merkt Position / Größe / letzte Seite, das Einstellungsfenster ist ein Singleton |
+| **Stille Wache · Seladon-UI** | Neue WPF-Oberfläche: Navigation mit sieben Einstellungsgruppen, Statuskarte, Editor für das Sperrbildschirm-Layout, Assistent in vier Schritten; das Fenster merkt Position / Größe / letzte Seite, das Einstellungsfenster ist ein Singleton |
 | **Mehrsprachig** | 9 Locales, folgt standardmäßig der Windows-UI-Sprache; das Installationspaket bringt einen Installationsassistenten in 8 Sprachen mit |
 | **Zuverlässigkeit und Energie** | suspend / resume-Unterstützung, erneutes Anstoßen nach Sperr-Timeout, Wiederherstellung nach Absturz, globaler Sicherzustand bei Ausnahmen, begrenzter CP-Timeout |
 | **Sperrbildschirm-Hintergrund** | Einfarbig / Standbild / Wallpaper Engine in Echtzeit / Video; komponentenbasiertes Layout (Uhr / Datum / Status / Hinweiskarte) |
@@ -198,7 +198,7 @@ src/
   Absentia.App/        WPF-Hauptprogramm (MVVM) + Localization 9 Locale
   Absentia.Core/       Zustandsautomat, Einstellungen, Vorlagen, Positionierung, Logging
   Absentia.Interop/    Win32 P/Invoke / Tray-Symbol
-  Absentia.Core.Tests/ 588 Unit-Tests
+  Absentia.Core.Tests/ 602 Unit-Tests
 cp/
   AbsentiaCredentialProvider/  C++-COM-Credential-Provider
   cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke

@@ -32,6 +32,7 @@
 // 2026-12-17 Logo 定稿时曾误把 TileImageData.h 一并换成 v6 品牌方砖，现已恢复；
 // 以后换 Logo 不要改这里，品牌 Logo 只用于 app.ico / 托盘 / 安装器。
 #include "TileImageData.h"
+#include "../cp-test/LogRotate.h"
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -70,8 +71,18 @@ static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR g_fieldDescriptors[FI_COUNT] =
 
 static void LogLine(const char* fmt, ...)
 {
+    // LogonUI 进程里第一次写 cp.log 前只检查一次大小：超过 8 MiB 把旧文件挪到 cp.log.1
+    // （覆盖旧 .1）；被占用 / 权限不足时静默继续追加，日志格式不变。
+    static const std::wstring logPath = L"C:\\ProgramData\\Absentia\\cp.log";
+    static const bool logRotateChecked = []()
+    {
+        absentia::RotateLogFileOnStartup(logPath.c_str());
+        return true;
+    }();
+    static_cast<void>(logRotateChecked);
+
     FILE* f = nullptr;
-    if (fopen_s(&f, "C:\\ProgramData\\Absentia\\cp.log", "a") != 0 || !f) return;
+    if (_wfopen_s(&f, logPath.c_str(), L"a") != 0 || !f) return;
     SYSTEMTIME st; GetLocalTime(&st);
     fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);

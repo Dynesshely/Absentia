@@ -20,7 +20,7 @@ public sealed record LockModeOption(LockScreenMode Value, string Label, string D
 /// <summary>设置页「界面语言」下拉项。Code 为空表示跟随系统 UI 语言。</summary>
 public sealed record UiLanguageOption(string Code, string Label);
 
-/// <summary>设置窗口左侧导航的六个分组。默认停在「概览」（状态先于设置）。</summary>
+/// <summary>设置窗口左侧导航的七个分组。默认停在「概览」（状态先于设置）。</summary>
 public enum SettingsSection
 {
     Overview,
@@ -28,6 +28,9 @@ public enum SettingsSection
     Lock,
     Layout,
     General,
+
+    /// <summary>诊断：只读自检 + 复制诊断信息 / 导出诊断包。</summary>
+    Diagnostics,
     About,
 }
 
@@ -101,19 +104,22 @@ public sealed class SettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(IsLock));
             OnPropertyChanged(nameof(IsLayout));
             OnPropertyChanged(nameof(IsGeneral));
+            OnPropertyChanged(nameof(IsDiagnostics));
             OnPropertyChanged(nameof(IsAbout));
             OnPropertyChanged(nameof(SectionTitle));
             OnPropertyChanged(nameof(SectionSubtitle));
             SyncPreviewLifecycle();
+            SyncDiagnosticsLifecycle();
         }
     }
 
-    // 六个分组的显隐：视图上六页各绑一个，只有当前分组可见。
+    // 七个分组的显隐：视图上七页各绑一个，只有当前分组可见。
     public bool IsOverview => _selectedSection == SettingsSection.Overview;
     public bool IsDetection => _selectedSection == SettingsSection.Detection;
     public bool IsLock => _selectedSection == SettingsSection.Lock;
     public bool IsLayout => _selectedSection == SettingsSection.Layout;
     public bool IsGeneral => _selectedSection == SettingsSection.General;
+    public bool IsDiagnostics => _selectedSection == SettingsSection.Diagnostics;
     public bool IsAbout => _selectedSection == SettingsSection.About;
 
     /// <summary>页头标题（跟着左侧导航走）。</summary>
@@ -123,6 +129,7 @@ public sealed class SettingsViewModel : ObservableObject
         SettingsSection.Lock => Loc.Get("settings.nav.lock"),
         SettingsSection.Layout => Loc.Get("common.lockScreenLayout"),
         SettingsSection.General => Loc.Get("settings.nav.general"),
+        SettingsSection.Diagnostics => Loc.Get("settings.nav.diagnostics"),
         SettingsSection.About => Loc.Get("settings.nav.about"),
         _ => Loc.Get("settings.nav.overview"),
     };
@@ -134,6 +141,7 @@ public sealed class SettingsViewModel : ObservableObject
         SettingsSection.Lock => Loc.Get("settings.section.lock.subtitle"),
         SettingsSection.Layout => Loc.Get("settings.section.layout.subtitle"),
         SettingsSection.General => Loc.Get("settings.section.general.subtitle"),
+        SettingsSection.Diagnostics => Loc.Get("settings.section.diagnostics.subtitle"),
         SettingsSection.About => Loc.Get("settings.section.about.subtitle"),
         _ => Loc.Get("settings.section.overview.subtitle"),
     };
@@ -206,6 +214,7 @@ public sealed class SettingsViewModel : ObservableObject
         _liveTimer.Tick += OnLiveStatusTick;
         _liveTimer.Start();
         SyncPreviewLifecycle();
+        SyncDiagnosticsLifecycle();
     }
 
     /// <summary>关窗时必须调用：停掉轮询，避免窗口关掉后定时器还举着这个 ViewModel。</summary>
@@ -261,6 +270,19 @@ public sealed class SettingsViewModel : ObservableObject
             StartPreview();
         else
             StopPreview();
+    }
+
+    /// <summary>
+    /// 切到「诊断」且窗口已显示时自动跑一遍自检（每次进来都重跑：用户点「重新检查」之前看到的
+    /// 永远是他刚切过来那一刻的事实）。检查本身在线程池里跑，且自带防重入。
+    /// </summary>
+    private void SyncDiagnosticsLifecycle()
+    {
+        if (!_viewIsActive)
+            return;
+
+        if (_selectedSection == SettingsSection.Diagnostics)
+            Diagnostics.Refresh();
     }
 
     /// <summary>
@@ -453,6 +475,7 @@ public sealed class SettingsViewModel : ObservableObject
         OpenHidProfilesDirectoryCommand = new RelayCommand(OpenHidProfilesDirectory);
         OpenLockScreenEditorCommand = new RelayCommand(
             () => OpenLockScreenEditorRequested?.Invoke(this, EventArgs.Empty));
+        Diagnostics = new DiagnosticsViewModel(_store);
 
         AppVersion = FormatVersion();
         LoadFromSettings();
@@ -485,6 +508,9 @@ public sealed class SettingsViewModel : ObservableObject
 
     /// <summary>「打开锁屏布局编辑器」按钮的命令。</summary>
     public RelayCommand OpenLockScreenEditorCommand { get; }
+
+    /// <summary>诊断分组：只读自检项、复制诊断信息、导出诊断包。</summary>
+    public DiagnosticsViewModel Diagnostics { get; }
 
     // ---------------- 判定 ----------------
 

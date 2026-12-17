@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using Absentia.App.Chrome;
 using Absentia.App.Services;
 using Absentia.App.ViewModels;
@@ -149,6 +150,9 @@ public partial class SettingsWindow : ChromeWindow
 
         _liveStatusStarted = true;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        // 诊断页问「现在是几倍缩放」时要的是这个窗口所在屏的真实 DPI（GetDpiForWindow），
+        // 不是 WPF 的 DIP：窗口已经 Show 过，这里句柄一定有效。
+        _viewModel.Diagnostics.SetWindowHandle(new WindowInteropHelper(this).Handle);
         _viewModel.StartLiveStatus();
     }
 
@@ -173,7 +177,7 @@ public partial class SettingsWindow : ChromeWindow
         if (e.PropertyName != nameof(SettingsViewModel.SelectedSection))
             return;
 
-        // 概览只有下半区（OverviewScroll）滚动，其它五页仍是整页滚动（PaneScroll）。
+        // 概览只有下半区（OverviewScroll）滚动，其它六页仍是整页滚动（PaneScroll）。
         // 两个都归零，切到哪一页都从顶部开始。
         PaneScroll.ScrollToTop();
         OverviewScroll.ScrollToTop();
