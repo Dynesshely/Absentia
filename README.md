@@ -7,6 +7,20 @@
   <sub>用摄像头判断你是否在电脑前：离开就锁屏，回来就解锁。 · Face-presence auto-lock for Windows 10 / 11</sub>
 </p>
 
+<!-- languages:start · node scripts/lang-bar.mjs -->
+<p align="center">
+  <a href="README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/zh-CN-active-dark.svg"><img src="assets/readme/languages/zh-CN-active-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="readme/README.en-US.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/en-US-inactive-dark.svg"><img src="assets/readme/languages/en-US-inactive-light.svg" alt="English" height="32"></picture></a>
+  <a href="readme/README.ja-JP.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/ja-JP-inactive-dark.svg"><img src="assets/readme/languages/ja-JP-inactive-light.svg" alt="日本語" height="32"></picture></a>
+  <a href="readme/README.ko-KR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/ko-KR-inactive-dark.svg"><img src="assets/readme/languages/ko-KR-inactive-light.svg" alt="한국어" height="32"></picture></a>
+  <br>
+  <a href="readme/README.es-ES.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/es-ES-inactive-dark.svg"><img src="assets/readme/languages/es-ES-inactive-light.svg" alt="Español" height="32"></picture></a>
+  <a href="readme/README.fr-FR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/fr-FR-inactive-dark.svg"><img src="assets/readme/languages/fr-FR-inactive-light.svg" alt="Français" height="32"></picture></a>
+  <a href="readme/README.de-DE.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/de-DE-inactive-dark.svg"><img src="assets/readme/languages/de-DE-inactive-light.svg" alt="Deutsch" height="32"></picture></a>
+  <a href="readme/README.ru-RU.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/languages/ru-RU-inactive-dark.svg"><img src="assets/readme/languages/ru-RU-inactive-light.svg" alt="Русский" height="32"></picture></a>
+</p>
+<!-- languages:end -->
+
 <p align="center">
   <a href="https://github.com/Dynesshely/Absentia/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Dynesshely/Absentia?style=flat-square&labelColor=0B0D10&color=1A1E24&label=release"></a>
   <img alt="Platform: Windows 10 / 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1A1E24?style=flat-square&labelColor=0B0D10">
@@ -24,7 +38,7 @@
 ---
 
 <a id="preview"></a>
-## 🖼️ 界面预览
+## 界面预览
 
 <table>
   <tr>
@@ -38,7 +52,7 @@
 </table>
 
 <a id="why"></a>
-## 🎯 它解决什么
+## 它解决什么
 
 不是「防贼」，是**防误触**：
 
@@ -48,7 +62,7 @@
 所以它不做全盘加密，也不替代 Windows 登录安全策略；它做的是**在场感知 + 缺席锁屏 + 回来解锁**。
 
 <a id="features"></a>
-## ✨ 核心能力
+## 核心能力
 
 | 能力 | 说明 |
 | :--- | :--- |
@@ -64,7 +78,7 @@
 | **凭据安全** | Windows TPM 机器密钥封装密码；只在主人在场时自动提交 |
 
 <a id="arch"></a>
-## 🧭 核心链路
+## 核心链路
 
 ```text
 Absentia.exe（用户会话）
@@ -94,7 +108,7 @@ AbsentiaCredentialProvider.dll（LogonUI 内）
   └─ TPM 取出密码 → CredPackAuthenticationBufferW → LsaLogonUser
 ```
 
-## 🧠 关键设计决策
+## 关键设计决策
 
 | 决策 | 原因 |
 | :--- | :--- |
@@ -106,7 +120,7 @@ AbsentiaCredentialProvider.dll（LogonUI 内）
 | **NativeAOT 发布 HidPoke** | 冷启动从 183 ms 降到 4 ms，锁屏响应明显更快 |
 
 <a id="install"></a>
-## 📦 安装
+## 安装
 
 从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.7.0`）：
 
@@ -131,7 +145,7 @@ Absentia-0.7.0-Setup.exe
 > 请先在可以接受这些改动的机器上验证；卸载器会把注册表项、服务与驱动一并清掉。
 
 <a id="i18n"></a>
-## 🌐 国际化
+## 国际化
 
 首批支持 **9 个 locale**：`zh-CN` · `zh-Hans` · `zh-TW` · `en-US` · `ja-JP` · `ko-KR` · `fr-FR` · `de-DE` · `es-ES`。
 
@@ -139,7 +153,7 @@ Absentia-0.7.0-Setup.exe
 - 安装向导支持 8 种语言，启动时由你选择；安装语言会被记住
 - 全部界面文案（约 700 条）由 `src/Absentia.App/Localization/Strings/*.json` 承载
 
-## ⚙️ 配置
+## 配置
 
 `%LOCALAPPDATA%\Absentia\settings.json` 的主要项：
 
@@ -170,14 +184,14 @@ Absentia-0.7.0-Setup.exe
 
 </details>
 
-## ⚠️ 已知限制
+## 已知限制
 
 1. **安全桌面（Winlogon）是系统保护区**：第三方窗口无法稳定压过 LogonUI。我们靠「驱动级点击 + 隐藏 LogonUI + 延迟显示 overlay」绕过，但仍需一次 HidPoke 点击才能让 LogonUI 切到凭据界面。
 2. **HIDMaestro 驱动需要管理员安装一次**（自签证书，不需要测试签名模式）。
 3. **TPM 绑定本机**：换机器或重装系统后需要重新封装密码。
 4. **Overlay 依赖 .NET**：HidPoke 是 NativeAOT 单文件，但 HIDMaestro.Core 仍需要随包分发。
 
-## 🗂️ 项目结构
+## 项目结构
 
 ```text
 src/
@@ -195,7 +209,7 @@ tools/                 构建 / 运维 / 许可校验脚本
 assets/                图标与 README 素材
 ```
 
-## 🧱 从源码构建
+## 从源码构建
 
 - **.NET SDK 11**（`global.json` 固定 `11.0.100`；目标框架 `net10.0-windows` / `net10.0-windows10.0.26100.0`）
 - C++ 侧（Credential Provider、Overlay、SupervisorSvc、HidPoke）用 MSBuild 单独构建，产物输出到 `artifacts/cp`、`artifacts/cp-test`
@@ -209,7 +223,7 @@ dotnet test  src/Absentia.Core.Tests/Absentia.Core.Tests.csproj
 发布与打包的实际参数见 [.github/workflows/release.yml](.github/workflows/release.yml) 与 [installer/absentia.iss](installer/absentia.iss)（Inno Setup）；本地打包前先 `pwsh -File tools/check-licenses.ps1` 校验许可文件完整。
 
 <a id="commercial"></a>
-## 💼 商业授权与品牌定制
+## 商业授权与品牌定制
 
 > [!IMPORTANT]
 > **企业部署需要另行取得商业许可或额外授权。** 包括企业内部批量部署、闭源 / 商业再分发、OEM / 白牌，以及任何品牌定制用途。
@@ -223,11 +237,21 @@ Absentia 的公开源码以 [Apache License 2.0](./LICENSE) 发布，个人与�
 - 企业内部批量部署方案、SLA、合规材料包（第三方许可清单 / SBOM）
 - 按需定制功能与集成
 
-📮 商业授权 / 品牌定制咨询：**dynesshely@gmail.com**（请注明公司、场景与规模）
+商业授权 / 品牌定制咨询：**dynesshely@gmail.com**（请注明公司、场景与规模）
 
 ---
 
-## 📄 许可
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#Dynesshely/Absentia&Date">
+    <img src="https://api.star-history.com/svg?repos=Dynesshely/Absentia&type=Date&theme=dark" alt="Star History Chart" width="760">
+  </a>
+</p>
+
+---
+
+## 许可
 
 **本项目代码：[Apache License 2.0](./LICENSE)** —— 允许商用、修改、再分发；附带明示专利授权与专利报复条款。
 
@@ -256,14 +280,6 @@ Absentia 的公开源码以 [Apache License 2.0](./LICENSE) 发布，个人与�
 > **libvlc 的 LGPL-2.1 义务**：以动态库方式使用，安装包里始终是独立可替换文件（`libvlc/win-x64/`，不塞进单文件）。分发时随包提供 LGPL-2.1 许可全文与源码获取方式，并允许用户替换该库。详见 [licenses/SOURCE-OFFER.md](./licenses/SOURCE-OFFER.md) 与 [licenses/README.md](./licenses/README.md)。
 
 > 测试期依赖（xunit / coverlet / Microsoft.NET.Test.Sdk）不随产品分发，不在上述清单内。
-
-## ⭐ Star History
-
-<p align="center">
-  <a href="https://star-history.com/#Dynesshely/Absentia&Date">
-    <img src="https://api.star-history.com/svg?repos=Dynesshely/Absentia&type=Date&theme=dark" alt="Star History Chart" width="760">
-  </a>
-</p>
 
 ---
 
