@@ -62,51 +62,17 @@ This isn't an anti-theft tool — it's about preventing **accidental input**:
 So it doesn't do full-disk encryption, and it doesn't replace Windows sign-in security policy. What it does is **presence awareness + lock on absence + unlock on return**.
 
 <a id="features"></a>
-## Core capabilities
-
-| Capability | Description |
-| :--- | :--- |
-| **Presence detection** | Camera + YuNet detection + SFace recognition; supports local cameras and network streams (`camera.url`) |
-| **Lock on absence** | Three modes: lightweight overlay (no lock) · system lock (full-screen takeover) · overlay first, lock later (recommended) |
-| **Automatic face unlock** | Owner recognized → the Credential Provider automatically submits the TPM-sealed password |
-| **Escape hatch** | `RightShift RightShift Esc Esc Esc` switches to system password sign-in; `Ctrl+Alt+Del` always works |
-| **Safe fallback** | The CP only takes over the lock screen when the password is sealed and the owner is present; otherwise it always yields to the system password / PIN |
-| **Silent watch · Celadon UI** | All-new WPF interface: seven settings navigation groups, a status card, a lock-screen layout editor, and a four-step wizard; the window remembers its position / size / last page, and the settings window is a singleton |
-| **Multilingual** | 9 locales, following the Windows system UI language by default; the installer includes an 8-language setup wizard |
-| **Reliability & power** | Suspend / resume handling, lock-screen timeout re-poke, crash recovery, global exception safe state, bounded CP timeouts |
-| **Lock-screen background** | Solid color / static image / live Wallpaper Engine frame / video; component-based layout (clock / date / status / hint card) |
-| **Credential security** | Password sealed with a Windows TPM machine key; submitted automatically only while the owner is present |
-
 <a id="arch"></a>
-## Core pipeline
+## Core architecture
 
-```text
-Absentia.exe (user session)
-  ├─ Capture camera frames → YuNet detection + SFace recognition
-  ├─ State machine: Present / Absent / Paused / SafeLocked
-  ├─ When absent, choose the lock mode from settings
-  └─ When locked, push live Wallpaper Engine frames to the service via \\.\pipe\AbsentiaWeFrame
-        │
-        ▼
-SupervisorSvc.exe (Windows service, SYSTEM)
-  ├─ Named pipe \\.\pipe\AbsentiaState aggregates presence state
-  ├─ Detect lock from WTS session state → start / clean up Overlay, and watch the Overlay heartbeat
-  ├─ Forward WE frames into Global\AbsentiaWeFrame (only SYSTEM can create it; visible across sessions)
-  └─ Forward state to the Credential Provider
-        │
-        ▼
-Overlay.exe (Winlogon secure desktop)
-  ├─ Full-screen overlay UI (time / date / status / escape hint)
-  ├─ Background: solid color / static image / live Wallpaper Engine frame (reads shared memory; falls back to solid color if no frames for 3 s)
-  ├─ Low-level keyboard hook: swallow keys + exit on the escape sequence
-  └─ Inject one driver-level click with HidPoke.exe to move LogonUI from the first lock screen to the credentials screen
-        │
-        ▼
-AbsentiaCredentialProvider.dll (inside LogonUI)
-  ├─ Lock-screen tile (face scan-line icon + status text)
-  ├─ Auto-submit when the owner is present and the password is sealed
-  └─ Retrieve password from TPM → CredPackAuthenticationBufferW → LsaLogonUser
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-core.svg">
+    <img src="../assets/readme/architecture-core.png" alt="Absentia core architecture: camera → YuNet → SFace → presence state machine → three lock-screen modes → SupervisorSvc → Overlay → Credential Provider → TPM unseal → LSA logon; the ten core capabilities are on the right" width="100%">
+  </picture>
+</p>
+
+Absentia along one main line: **camera frame capture → YuNet detection → SFace recognition → presence state machine → three lock-screen modes → SYSTEM coordinator (SupervisorSvc) → Winlogon Overlay → Credential Provider → TPM unseal → LSA logon**. The ten core capabilities are listed alongside on the right; the editable vector source is [`architecture-core.svg`](../assets/readme/architecture-core.svg).
 
 ## Key design decisions
 
@@ -191,23 +157,16 @@ Key entries in `%LOCALAPPDATA%\Absentia\settings.json`:
 3. **TPM is bound to this machine**: after switching machines or reinstalling Windows, the password must be sealed again.
 4. **Overlay depends on .NET**: HidPoke is a single NativeAOT file, but HIDMaestro.Core still needs to be distributed with the package.
 
-## Project structure
+## Project architecture
 
-```text
-src/
-  Absentia.App/        WPF main app (MVVM) + Localization, 9 locales
-  Absentia.Core/       State machine, settings, templates, positioning, logging
-  Absentia.Interop/    Win32 P/Invoke / tray icon
-  Absentia.Core.Tests/ 602 unit tests
-cp/
-  AbsentiaCredentialProvider/  C++ COM credential provider
-  cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
-  third_party/hidmaestro/      Virtual HID driver SDK
-installer/             Inno Setup scripts (8-language messages + LicenseFile)
-licenses/              Full third-party license texts + SOURCE-OFFER / UNCONFIRMED
-tools/                 Build / ops / license-check scripts
-assets/                Icons and README assets
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-project.svg">
+    <img src="../assets/readme/architecture-project.png" alt="Absentia project architecture: src / .NET 10 user session (App, Core, Interop, Tests), cp / C++ secure-desktop components (CredentialProvider, Overlay, Supervisor, SupervisorSvc, TpmSeal, HidPoke), installer/tools/assets, plus the build and release pipeline and cross-module contracts" width="100%">
+  </picture>
+</p>
+
+`src/` is the C# / .NET 10 user session and `cp/` the C++ / Win32 COM secure-desktop components; the diagram also shows the build and release pipeline together with cross-module contracts such as named pipes, the data directory, TPM and the HID driver. Editable vector source: [`architecture-project.svg`](../assets/readme/architecture-project.svg).
 
 ## Building from source
 

@@ -62,51 +62,17 @@ No es «antirrobo»: es **protección contra pulsaciones accidentales**:
 Por eso no cifra el disco entero ni sustituye las políticas de seguridad de inicio de sesión de Windows; lo que hace es **detectar tu presencia + bloquear al ausentarte + desbloquear al volver**.
 
 <a id="features"></a>
-## Capacidades clave
-
-| Capacidad | Descripción |
-| :--- | :--- |
-| **Detección de presencia** | Cámara + detección YuNet + reconocimiento SFace; admite cámara local y flujo de red (`camera.url`) |
-| **Bloqueo por ausencia** | Tres modos: máscara ligera (sin bloquear) · bloqueo del sistema (toma el control de toda la pantalla) · primero máscara y luego bloqueo (recomendado) |
-| **Desbloqueo facial automático** | Al reconocer al propietario → el Credential Provider envía automáticamente la contraseña sellada en TPM |
-| **Vía de escape** | `RightShift RightShift Esc Esc Esc` → inicio de sesión con la contraseña del sistema; `Ctrl+Alt+Del` siempre disponible |
-| **Retroceso seguro** | El CP solo toma el control del bloqueo con «contraseña sellada + propietario presente»; en cualquier otro caso cede el paso a la contraseña / PIN del sistema |
-| **Vigilia silenciosa · interfaz Celadón** | Nueva interfaz WPF: navegación de ajustes en siete grupos, tarjetas de estado, editor de diseño de la pantalla de bloqueo y asistente en cuatro pasos; la ventana recuerda su posición / tamaño / última página, y la ventana de ajustes es única (singleton) |
-| **Multilingüe** | 9 idiomas; por defecto sigue el idioma de la interfaz de Windows; el instalador incluye un asistente en 8 idiomas |
-| **Fiabilidad y energía** | Adaptación a suspend / resume, re-disparo (re-poke) tras el tiempo de espera del bloqueo, recuperación ante fallos, estado seguro ante excepciones globales y tiempo de espera acotado en CP |
-| **Fondo de bloqueo** | Color sólido / imagen estática / imagen en vivo de Wallpaper Engine / vídeo; diseño por componentes (reloj / fecha / estado / tarjeta de aviso) |
-| **Seguridad de credenciales** | Contraseña sellada con la clave de máquina del TPM de Windows; solo se envía automáticamente cuando el propietario está presente |
-
 <a id="arch"></a>
-## Flujo principal
+## Arquitectura principal
 
-```text
-Absentia.exe (sesión de usuario)
-  ├─ Captura de fotogramas de la cámara → detección YuNet + reconocimiento SFace
-  ├─ Máquina de estados: Present / Absent / Paused / SafeLocked
-  ├─ En ausencia, elige el modo de bloqueo según los ajustes
-  └─ Al bloquear, envía la imagen en vivo de Wallpaper Engine al servicio por \\.\pipe\AbsentiaWeFrame
-        │
-        ▼
-SupervisorSvc.exe (servicio de Windows, SYSTEM)
-  ├─ Canal con nombre \\.\pipe\AbsentiaState: agrega el estado de presencia
-  ├─ Según el estado de la sesión WTS, decide el bloqueo → inicia / limpia Overlay y vigila el latido de Overlay
-  ├─ Vuelca los fotogramas de WE en Global\AbsentiaWeFrame (solo SYSTEM puede crearlo; visible entre sesiones)
-  └─ Reenvía el estado al Credential Provider
-        │
-        ▼
-Overlay.exe (escritorio seguro de Winlogon)
-  ├─ Interfaz de máscara a pantalla completa (hora / fecha / estado / aviso de escape)
-  ├─ Fondo: color sólido / imagen estática / fotogramas en vivo de Wallpaper Engine (lee memoria compartida; sin fotogramas, vuelve al color sólido a los 3 s)
-  ├─ Gancho de teclado de bajo nivel: absorbe las teclas + salida por secuencia de escape
-  └─ Con HidPoke.exe, inyecta un clic a nivel de controlador para pasar LogonUI de la primera pantalla de bloqueo a la pantalla de credenciales
-        │
-        ▼
-AbsentiaCredentialProvider.dll (dentro de LogonUI)
-  ├─ Mosaico de la pantalla de bloqueo (icono de cara con líneas de escaneo + texto de estado)
-  ├─ Envía automáticamente si el propietario está presente y la contraseña está sellada
-  └─ El TPM extrae la contraseña → CredPackAuthenticationBufferW → LsaLogonUser
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-core.svg">
+    <img src="../assets/readme/architecture-core.png" alt="Arquitectura principal de Absentia: cámara → YuNet → SFace → máquina de estados de presencia → tres modos de bloqueo → SupervisorSvc → Overlay → Credential Provider → desellado del TPM → inicio de sesión LSA; a la derecha, las diez capacidades clave" width="100%">
+  </picture>
+</p>
+
+Absentia en una sola línea: **captura de fotogramas de la cámara → detección YuNet → reconocimiento SFace → máquina de estados de presencia → tres modos de pantalla de bloqueo → capa de coordinación SYSTEM (SupervisorSvc) → Overlay de Winlogon → Credential Provider → desellado del TPM → inicio de sesión LSA**. A la derecha se enumeran en el mismo diagrama las diez capacidades clave; el original vectorial editable es [`architecture-core.svg`](../assets/readme/architecture-core.svg).
 
 ## Decisiones de diseño clave
 
@@ -191,23 +157,16 @@ Claves principales de `%LOCALAPPDATA%\Absentia\settings.json`:
 3. **El TPM está ligado a esta máquina**: si cambias de equipo o reinstalas el sistema, hay que volver a sellar la contraseña.
 4. **Overlay depende de .NET**: HidPoke es un único archivo NativeAOT, pero HIDMaestro.Core sigue teniendo que distribuirse con el paquete.
 
-## Estructura del proyecto
+## Arquitectura del proyecto
 
-```text
-src/
-  Absentia.App/        Aplicación principal WPF (MVVM) + Localization 9 locales
-  Absentia.Core/       Máquina de estados, ajustes, plantillas, posicionamiento de ventanas, registros
-  Absentia.Interop/    Win32 P/Invoke / icono de bandeja
-  Absentia.Core.Tests/ 602 pruebas unitarias
-cp/
-  AbsentiaCredentialProvider/  Credential Provider COM en C++
-  cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
-  third_party/hidmaestro/      SDK del controlador HID virtual
-installer/             Script de Inno Setup (mensajes en 8 idiomas + LicenseFile)
-licenses/              Textos completos de licencias de terceros + SOURCE-OFFER / UNCONFIRMED
-tools/                 Scripts de compilación / mantenimiento / verificación de licencias
-assets/                Iconos y recursos del README
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-project.svg">
+    <img src="../assets/readme/architecture-project.png" alt="Arquitectura del proyecto Absentia: src / sesión de usuario en .NET 10 (App, Core, Interop, Tests), cp / componentes de escritorio seguro en C++ (CredentialProvider, Overlay, Supervisor, SupervisorSvc, TpmSeal, HidPoke), installer/tools/assets, además de la canalización de compilación y publicación y los contratos entre módulos" width="100%">
+  </picture>
+</p>
+
+`src/` es la sesión de usuario en C# / .NET 10 y `cp/` los componentes de escritorio seguro en C++ / Win32 COM; el diagrama incluye también la canalización de compilación y publicación y los contratos entre módulos: canalizaciones con nombre, directorio de datos, TPM y controlador HID. Original vectorial editable: [`architecture-project.svg`](../assets/readme/architecture-project.svg).
 
 ## Compilar desde el código fuente
 

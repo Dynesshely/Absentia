@@ -62,51 +62,17 @@ Es geht nicht um **Diebstahlschutz**, sondern um **Schutz vor versehentlicher Ei
 Deshalb verschlüsselt es nicht die ganze Festplatte und ersetzt auch keine Windows-Anmelderichtlinien; es macht **Anwesenheitserkennung + Sperren bei Abwesenheit + Entsperren bei Rückkehr**.
 
 <a id="features"></a>
-## Kernfunktionen
-
-| Funktion | Beschreibung |
-| :--- | :--- |
-| **Anwesenheitserkennung** | Kamera + YuNet-Detektion + SFace-Identifikation; unterstützt lokale Kameras und Netzwerkstreams (`camera.url`) |
-| **Sperren bei Abwesenheit** | Drei Varianten wählbar: leichtes Overlay (kein Sperren) · System sperren (Vollbildübernahme) · erst Overlay, später sperren (empfohlen) |
-| **Automatische Entsperrung per Gesicht** | Besitzer erkannt → Credential Provider übergibt automatisch das TPM-versiegelte Passwort |
-| **Notausgang** | `RightShift RightShift Esc Esc Esc` führt zur Anmeldung mit Systempasswort; `Strg+Alt+Entf` ist immer verfügbar |
-| **Sicherer Rückfall** | Der CP übernimmt den Sperrbildschirm nur bei „versiegeltes Passwort + Besitzer anwesend“; in allen anderen Fällen bleibt es beim Systempasswort / PIN |
-| **Stille Wache · Seladon-UI** | Neue WPF-Oberfläche: Navigation mit sieben Einstellungsgruppen, Statuskarte, Editor für das Sperrbildschirm-Layout, Assistent in vier Schritten; das Fenster merkt Position / Größe / letzte Seite, das Einstellungsfenster ist ein Singleton |
-| **Mehrsprachig** | 9 Locales, folgt standardmäßig der Windows-UI-Sprache; das Installationspaket bringt einen Installationsassistenten in 8 Sprachen mit |
-| **Zuverlässigkeit und Energie** | suspend / resume-Unterstützung, erneutes Anstoßen nach Sperr-Timeout, Wiederherstellung nach Absturz, globaler Sicherzustand bei Ausnahmen, begrenzter CP-Timeout |
-| **Sperrbildschirm-Hintergrund** | Einfarbig / Standbild / Wallpaper Engine in Echtzeit / Video; komponentenbasiertes Layout (Uhr / Datum / Status / Hinweiskarte) |
-| **Anmeldedaten-Sicherheit** | Windows-TPM-Maschinenschlüssel versiegelt das Passwort; Übergabe nur bei anwesendem Besitzer |
-
 <a id="arch"></a>
-## Kernablauf
+## Kernarchitektur
 
-```text
-Absentia.exe (Benutzersitzung)
-  ├─ Kamera-Frame aufnehmen → YuNet-Detektion + SFace-Identifikation
-  ├─ Zustandsautomat: Present / Absent / Paused / SafeLocked
-  ├─ bei Abwesenheit Sperrform laut Einstellungen wählen
-  └─ beim Sperren Wallpaper-Engine-Bild live über \\.\pipe\AbsentiaWeFrame an den Dienst senden
-        │
-        ▼
-SupervisorSvc.exe (Windows-Dienst, SYSTEM)
-  ├─ Named Pipe \\.\pipe\AbsentiaState bündelt den Anwesenheitsstatus
-  ├─ anhand des WTS-Sitzungsstatus Sperre erkennen → Overlay starten / aufräumen und Overlay-Heartbeat überwachen
-  ├─ WE-Frames nach Global\AbsentiaWeFrame umlagern (nur SYSTEM legt den an, sitzungsübergreifend sichtbar)
-  └─ Status an den Credential Provider weiterreichen
-        │
-        ▼
-Overlay.exe (sicherer Winlogon-Desktop)
-  ├─ Vollbild-Overlay (Uhrzeit / Datum / Status / Escape-Hinweis)
-  ├─ Hintergrund: einfarbig / Standbild / Wallpaper-Engine-Liveframe (aus dem Shared Memory; ohne Frame nach 3 s zurück auf einfarbig)
-  ├─ Low-Level-Tastatur-Hook: Tasten schlucken + Escape-Sequenz zum Verlassen
-  └─ HidPoke.exe injiziert einen Klick auf Treiberebene und bringt LogonUI vom ersten Sperrbildschirm auf die Anmeldeansicht
-        │
-        ▼
-AbsentiaCredentialProvider.dll (innerhalb LogonUI)
-  ├─ Kachel auf dem Sperrbildschirm (Gesichtsscan-Symbol + Statustext)
-  ├─ bei anwesendem Besitzer und versiegeltem Passwort automatisch übergeben
-  └─ TPM holt das Passwort → CredPackAuthenticationBufferW → LsaLogonUser
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-core.svg">
+    <img src="../assets/readme/architecture-core.png" alt="Kernarchitektur von Absentia: Kamera → YuNet → SFace → Anwesenheits-Zustandsautomat → drei Sperrbildschirm-Varianten → SupervisorSvc → Overlay → Credential Provider → TPM-Entsiegelung → LSA-Anmeldung; rechts die zehn Kernfunktionen" width="100%">
+  </picture>
+</p>
+
+Absentia in einer Linie: **Kamera-Frame aufnehmen → YuNet-Detektion → SFace-Identifikation → Anwesenheits-Zustandsautomat → drei Sperrbildschirm-Varianten → SYSTEM-Koordinationsschicht (SupervisorSvc) → Winlogon-Overlay → Credential Provider → TPM-Entsiegelung → LSA-Anmeldung**. Rechts sind die zehn Kernfunktionen im selben Diagramm aufgeführt; die bearbeitbare Vektorquelle ist [`architecture-core.svg`](../assets/readme/architecture-core.svg).
 
 ## Zentrale Designentscheidungen
 
@@ -191,23 +157,16 @@ Wichtige Einträge in `%LOCALAPPDATA%\Absentia\settings.json`:
 3. **TPM ist an die Maschine gebunden**: Nach Hardwarewechsel oder Neuinstallation des Systems muss das Passwort neu versiegelt werden.
 4. **Das Overlay hängt von .NET ab**: HidPoke ist eine NativeAOT-Single-File-Anwendung, HIDMaestro.Core muss aber weiterhin mitgeliefert werden.
 
-## Projektstruktur
+## Projektarchitektur
 
-```text
-src/
-  Absentia.App/        WPF-Hauptprogramm (MVVM) + Localization 9 Locale
-  Absentia.Core/       Zustandsautomat, Einstellungen, Vorlagen, Positionierung, Logging
-  Absentia.Interop/    Win32 P/Invoke / Tray-Symbol
-  Absentia.Core.Tests/ 602 Unit-Tests
-cp/
-  AbsentiaCredentialProvider/  C++-COM-Credential-Provider
-  cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
-  third_party/hidmaestro/      SDK für den virtuellen HID-Treiber
-installer/             Inno-Setup-Skript (Meldungen in 8 Sprachen + LicenseFile)
-licenses/              vollständige Texte der Lizenzen Dritter + SOURCE-OFFER / UNCONFIRMED
-tools/                 Build- / Betriebs- / Lizenzprüfskripte
-assets/                Symbole und README-Material
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-project.svg">
+    <img src="../assets/readme/architecture-project.png" alt="Projektarchitektur von Absentia: src / .NET 10-Benutzersitzung (App, Core, Interop, Tests), cp / C++-Komponenten für den sicheren Desktop (CredentialProvider, Overlay, Supervisor, SupervisorSvc, TpmSeal, HidPoke), installer/tools/assets sowie Build- und Release-Pipeline und Verträge zwischen den Modulen" width="100%">
+  </picture>
+</p>
+
+`src/` ist die C#/.NET 10-Benutzersitzung, `cp/` die C++/Win32-COM-Komponenten für den sicheren Desktop; das Diagramm zeigt außerdem die Build- und Release-Pipeline sowie Verträge zwischen den Modulen wie Named Pipes, Datenverzeichnis, TPM und HID-Treiber. Bearbeitbare Vektorquelle: [`architecture-project.svg`](../assets/readme/architecture-project.svg).
 
 ## Aus dem Quellcode bauen
 

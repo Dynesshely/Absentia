@@ -62,51 +62,17 @@
 そのため、全ディスク暗号化は行わず、Windows のサインイン セキュリティ ポリシーを置き換えることもしません。目指しているのは**在席検知 + 離席時のロック + 復帰時のロック解除**です。
 
 <a id="features"></a>
-## 主な機能
-
-| 機能 | 説明 |
-| :--- | :--- |
-| **在席検知** | カメラ + YuNet 検出 + SFace 認識。ローカル カメラとネットワーク ストリーム（`camera.url`）に対応 |
-| **離席時ロック** | 3 つのモードから選択可能：軽量マスク（ロックしない） · システムのロック画面（全画面を引き継ぐ） · まずマスク、後でロック（おすすめ） |
-| **顔認証による自動ロック解除** | オーナーを認識 → Credential Provider が TPM でシールしたパスワードを自動送信 |
-| **脱出経路** | `右Shift 右Shift Esc Esc Esc` でシステムのパスワード ログインへ。`Ctrl+Alt+Del` は常に有効 |
-| **安全フォールバック** | CP がロック画面を引き継ぐのは「シール済みパスワード + オーナー在席」の場合のみ。それ以外はすべてシステムのパスワード / PIN に譲る |
-| **静かな見守り · 青磁 UI** | 一新した WPF UI：7 グループの設定ナビゲーション、状態カード、ロック画面レイアウトエディター、4 ステップのガイド。ウィンドウは位置 / サイズ / 最後のページを記憶し、設定ウィンドウは単一インスタンス |
-| **多言語** | 9 ロケール。既定では Windows のシステム UI 言語に追従。インストーラーには 8 言語のインストール ウィザードを同梱 |
-| **信頼性と電源** | suspend / resume への対応、ロック画面のタイムアウト時 re-poke、クラッシュからの復旧、グローバル例外のセーフ ステート、CP のタイムアウト上限 |
-| **ロック画面の背景** | 単色 / 静止画 / Wallpaper Engine のリアルタイム映像 / 動画。コンポーネント化されたレイアウト（時計 / 日付 / 状態 / ヒント カード） |
-| **資格情報の安全性** | Windows TPM のマシン キーでパスワードをシール。オーナー在席時のみ自動送信 |
-
 <a id="arch"></a>
-## コア フロー
+## コア アーキテクチャ
 
-```text
-Absentia.exe（ユーザー セッション）
-  ├─ カメラ フレーム取得 → YuNet 検出 + SFace 認識
-  ├─ 状態マシン：Present / Absent / Paused / SafeLocked
-  ├─ 離席時は設定に従ってロック形態を選択
-  └─ ロック時は Wallpaper Engine のリアルタイム映像を \\.\pipe\AbsentiaWeFrame 経由でサービスへ転送
-        │
-        ▼
-SupervisorSvc.exe（Windows サービス、SYSTEM）
-  ├─ 名前付きパイプ \\.\pipe\AbsentiaState で在席状態を集約
-  ├─ WTS セッション状態からロックを判定 → Overlay を起動 / クリーンアップし、Overlay のハートビートを監視
-  ├─ WE フレームを Global\AbsentiaWeFrame へ保存（作成できるのは SYSTEM のみ、セッションをまたいで参照可能）
-  └─ 状態を Credential Provider へ転送
-        │
-        ▼
-Overlay.exe（Winlogon セキュア デスクトップ）
-  ├─ 全画面マスク UI（時刻 / 日付 / 状態 / escape のヒント）
-  ├─ 背景：単色 / 静止画 / Wallpaper Engine のリアルタイム フレーム（共有メモリを読み、フレームがなければ 3 秒で単色に戻る）
-  ├─ 低レベル キーボード フック：キー入力を飲み込み、escape シーケンスで終了
-  └─ HidPoke.exe でドライバー レベルのクリックを 1 回注入し、LogonUI をロック画面の最初の画面から資格情報画面へ切り替える
-        │
-        ▼
-AbsentiaCredentialProvider.dll（LogonUI 内部）
-  ├─ ロック画面のタイル（スキャンライン付きの顔アイコン + 状態テキスト）
-  ├─ オーナーが在席し、パスワードがシール済みのときに自動送信
-  └─ TPM からパスワードを取り出す → CredPackAuthenticationBufferW → LsaLogonUser
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-core.svg">
+    <img src="../assets/readme/architecture-core.png" alt="Absentia のコア アーキテクチャ：カメラ → YuNet → SFace → 在席状態マシン → 3 つのロック画面形態 → SupervisorSvc → Overlay → Credential Provider → TPM のシール解除 → LSA ログオン。右側に 10 項目の主な機能を併記" width="100%">
+  </picture>
+</p>
+
+Absentia の全体像を一本の流れで：**カメラ フレーム取得 → YuNet 検出 → SFace 認識 → 在席状態マシン → 3 つのロック画面形態 → SYSTEM 調整層（SupervisorSvc）→ Winlogon Overlay → Credential Provider → TPM のシール解除 → LSA ログオン**。10 項目の主な機能は同じ図の右側に並んでいます。編集可能なベクター原本：[`architecture-core.svg`](../assets/readme/architecture-core.svg)。
 
 ## 主な設計判断
 
@@ -191,23 +157,16 @@ Absentia-0.7.0-Setup.exe
 3. **TPM はこのマシンにバインド**：別のマシンに移した場合や OS を再インストールした場合は、パスワードをシールし直す必要があります。
 4. **Overlay は .NET に依存**：HidPoke は NativeAOT の単一ファイルですが、HIDMaestro.Core は引き続きパッケージに同梱して配布する必要があります。
 
-## プロジェクト構成
+## プロジェクト アーキテクチャ
 
-```text
-src/
-  Absentia.App/        WPF メイン プログラム（MVVM）+ Localization 9 ロケール
-  Absentia.Core/       状態マシン、設定、テンプレート、ウィンドウ配置、ログ
-  Absentia.Interop/    Win32 P/Invoke / トレイ アイコン
-  Absentia.Core.Tests/ 602 個の単体テスト
-cp/
-  AbsentiaCredentialProvider/  C++ COM 資格情報プロバイダー
-  cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
-  third_party/hidmaestro/      仮想 HID ドライバー SDK
-installer/             Inno Setup スクリプト（8 言語メッセージ + LicenseFile）
-licenses/              第三者ライセンス全文 + SOURCE-OFFER / UNCONFIRMED
-tools/                 ビルド / 運用 / ライセンス検証スクリプト
-assets/                アイコンと README 素材
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-project.svg">
+    <img src="../assets/readme/architecture-project.png" alt="Absentia のプロジェクト アーキテクチャ：src / .NET 10 ユーザー セッション（App、Core、Interop、Tests）、cp / C++ のセキュア デスクトップ コンポーネント（CredentialProvider、Overlay、Supervisor、SupervisorSvc、TpmSeal、HidPoke）、installer/tools/assets、さらにビルドとリリースのパイプラインとモジュール間の契約" width="100%">
+  </picture>
+</p>
+
+`src/` は C# / .NET 10 のユーザー セッション、`cp/` は C++ / Win32 COM のセキュア デスクトップ コンポーネントです。図にはビルドとリリースのパイプラインに加え、名前付きパイプ、データ ディレクトリ、TPM、HID ドライバーといったモジュール間の契約も含まれます。編集可能なベクター原本：[`architecture-project.svg`](../assets/readme/architecture-project.svg)。
 
 ## ソースからのビルド
 

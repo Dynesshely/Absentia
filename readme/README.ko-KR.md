@@ -62,51 +62,17 @@
 그래서 전체 디스크 암호화는 하지 않으며 Windows 로그인 보안 정책을 대신하지도 않습니다. 이 프로그램이 하는 일은 **재석 감지 + 이석 시 잠금 + 복귀 시 잠금 해제**입니다.
 
 <a id="features"></a>
-## 핵심 기능
-
-| 기능 | 설명 |
-| :--- | :--- |
-| **재석 감지** | 카메라 + YuNet 감지 + SFace 인식. 로컬 카메라와 네트워크 스트림(`camera.url`) 지원 |
-| **이석 시 잠금** | 세 가지 방식 중 선택: 가벼운 마스크(잠금 없음) · 시스템 잠금 화면(전체 인계) · 먼저 마스크, 나중에 잠금(권장) |
-| **얼굴 인식 자동 잠금 해제** | 소유자를 인식 → Credential Provider가 TPM으로 봉인한 비밀번호를 자동 제출 |
-| **탈출 경로** | `오른쪽 Shift 오른쪽 Shift Esc Esc Esc` 로 시스템 비밀번호 로그인에 진입. `Ctrl+Alt+Del`은 항상 사용 가능 |
-| **안전 폴백** | CP는 「봉인된 비밀번호 + 소유자 재석」일 때만 잠금 화면을 가져오며, 그 외에는 항상 시스템 비밀번호 / PIN에 양보 |
-| **조용한 파수 · 청자 UI** | 새로 단장한 WPF UI: 7개 그룹의 설정 내비게이션, 상태 카드, 잠금 화면 레이아웃 편집기, 4단계 설정 마법사. 창은 위치 / 크기 / 마지막 페이지를 기억하고, 설정 창은 단일 인스턴스 |
-| **다국어** | 9개 로캘. 기본값은 Windows 시스템 UI 언어를 따름. 설치 프로그램에 8개 언어 설치 마법사 포함 |
-| **안정성과 전원** | suspend / resume 대응, 잠금 화면 타임아웃 시 re-poke, 크래시 복구, 전역 예외 안전 상태, CP 타임아웃 상한 |
-| **잠금 화면 배경** | 단색 / 정적 이미지 / Wallpaper Engine 실시간 화면 / 동영상. 컴포넌트형 레이아웃(시계 / 날짜 / 상태 / 힌트 카드) |
-| **자격 증명 보안** | Windows TPM 컴퓨터 키로 비밀번호 봉인. 소유자가 재석 중일 때만 자동 제출 |
-
 <a id="arch"></a>
-## 핵심 흐름
+## 핵심 아키텍처
 
-```text
-Absentia.exe (사용자 세션)
-  ├─ 카메라 프레임 캡처 → YuNet 감지 + SFace 인식
-  ├─ 상태 머신: Present / Absent / Paused / SafeLocked
-  ├─ 이석 시 설정에 따라 잠금 방식 선택
-  └─ 잠금 시 Wallpaper Engine 실시간 화면을 \\.\pipe\AbsentiaWeFrame 경유로 서비스에 전달
-        │
-        ▼
-SupervisorSvc.exe (Windows 서비스, SYSTEM)
-  ├─ 명명된 파이프 \\.\pipe\AbsentiaState로 재석 상태 집계
-  ├─ WTS 세션 상태로 잠금을 판단 → Overlay 시작 / 정리, Overlay 하트비트 감시
-  ├─ WE 프레임을 Global\AbsentiaWeFrame에 저장(SYSTEM만 생성 가능, 세션 간 표시)
-  └─ 상태를 Credential Provider에 전달
-        │
-        ▼
-Overlay.exe (Winlogon 보안 데스크톱)
-  ├─ 전체 화면 마스크 UI(시간 / 날짜 / 상태 / escape 안내)
-  ├─ 배경: 단색 / 정적 이미지 / Wallpaper Engine 실시간 프레임(공유 메모리를 읽으며 프레임이 없으면 3초 후 단색으로 복귀)
-  ├─ 저수준 키보드 후크: 키 입력을 삼키고 escape 시퀀스로 종료
-  └─ HidPoke.exe로 드라이버 수준 클릭 1회를 주입해 LogonUI를 잠금 화면 첫 화면에서 자격 증명 화면으로 전환
-        │
-        ▼
-AbsentiaCredentialProvider.dll (LogonUI 내부)
-  ├─ 잠금 화면 타일(얼굴 스캔 라인 아이콘 + 상태 텍스트)
-  ├─ 소유자가 재석 중이고 비밀번호가 봉인된 상태일 때 자동 제출
-  └─ TPM에서 비밀번호 추출 → CredPackAuthenticationBufferW → LsaLogonUser
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-core.svg">
+    <img src="../assets/readme/architecture-core.png" alt="Absentia 핵심 아키텍처: 카메라 → YuNet → SFace → 재석 상태 머신 → 세 가지 잠금 화면 방식 → SupervisorSvc → Overlay → Credential Provider → TPM 봉인 해제 → LSA 로그온, 오른쪽에 열 가지 핵심 기능 표시" width="100%">
+  </picture>
+</p>
+
+Absentia를 한 줄로 읽기: **카메라 프레임 캡처 → YuNet 감지 → SFace 인식 → 재석 상태 머신 → 세 가지 잠금 화면 방식 → SYSTEM 조정 계층(SupervisorSvc) → Winlogon Overlay → Credential Provider → TPM 봉인 해제 → LSA 로그온**. 열 가지 핵심 기능은 같은 그림 오른쪽에 나열되어 있습니다. 편집 가능한 벡터 원본: [`architecture-core.svg`](../assets/readme/architecture-core.svg).
 
 ## 핵심 설계 결정
 
@@ -191,23 +157,16 @@ Absentia-0.7.0-Setup.exe
 3. **TPM은 이 컴퓨터에 바인딩**: 다른 컴퓨터로 옮기거나 OS를 다시 설치하면 비밀번호를 다시 봉인해야 합니다.
 4. **Overlay는 .NET에 의존**: HidPoke는 NativeAOT 단일 파일이지만 HIDMaestro.Core는 여전히 패키지와 함께 배포해야 합니다.
 
-## 프로젝트 구조
+## 프로젝트 아키텍처
 
-```text
-src/
-  Absentia.App/        WPF 메인 프로그램(MVVM) + Localization 9개 로캘
-  Absentia.Core/       상태 머신, 설정, 템플릿, 배치, 로그
-  Absentia.Interop/    Win32 P/Invoke / 트레이 아이콘
-  Absentia.Core.Tests/ 단위 테스트 602개
-cp/
-  AbsentiaCredentialProvider/  C++ COM 자격 증명 공급자
-  cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
-  third_party/hidmaestro/      가상 HID 드라이버 SDK
-installer/             Inno Setup 스크립트(8개 언어 메시지 + LicenseFile)
-licenses/              제3자 라이선스 전문 + SOURCE-OFFER / UNCONFIRMED
-tools/                 빌드 / 운영 / 라이선스 검증 스크립트
-assets/                아이콘 및 README 소재
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="../assets/readme/architecture-project.svg">
+    <img src="../assets/readme/architecture-project.png" alt="Absentia 프로젝트 아키텍처: src / .NET 10 사용자 세션(App, Core, Interop, Tests), cp / C++ 보안 데스크톱 구성 요소(CredentialProvider, Overlay, Supervisor, SupervisorSvc, TpmSeal, HidPoke), installer/tools/assets, 그리고 빌드 및 릴리스 파이프라인과 모듈 간 계약" width="100%">
+  </picture>
+</p>
+
+`src/` 는 C# / .NET 10 사용자 세션이고 `cp/` 는 C++ / Win32 COM 보안 데스크톱 구성 요소입니다. 그림에는 빌드 및 릴리스 파이프라인과 함께 명명된 파이프, 데이터 디렉터리, TPM, HID 드라이버 같은 모듈 간 계약도 담겨 있습니다. 편집 가능한 벡터 원본: [`architecture-project.svg`](../assets/readme/architecture-project.svg).
 
 ## 소스에서 빌드
 

@@ -62,51 +62,17 @@
 所以它不做全盘加密，也不替代 Windows 登录安全策略；它做的是**在场感知 + 缺席锁屏 + 回来解锁**。
 
 <a id="features"></a>
-## 核心能力
-
-| 能力 | 说明 |
-| :--- | :--- |
-| **在场检测** | 摄像头 + YuNet 检测 + SFace 识别；支持本地摄像头与网络流（`camera.url`） |
-| **缺席锁屏** | 三种形态可选：轻量遮罩（不锁屏） · 系统锁屏（全屏接管） · 先遮罩稍后锁定（推荐） |
-| **人脸自动解锁** | 识别到主人 → Credential Provider 自动提交 TPM 封装的密码 |
-| **逃生通道** | `右Shift 右Shift Esc Esc Esc` 进系统密码登录；`Ctrl+Alt+Del` 始终可用 |
-| **安全回退** | CP 只在「已封装密码 + 主人在场」时抢占锁屏；其他情况一律让位给系统密码 / PIN |
-| **静默守夜 · 青瓷 UI** | 全新 WPF 界面：七组设置导航、状态卡、锁屏布局编辑器、四步引导；窗口记住位置 / 尺寸 / 上次页面，设置窗单例 |
-| **多语言** | 9 个 locale，默认跟随 Windows 系统 UI 语言；安装包自带 8 种语言的安装向导 |
-| **可靠性与电源** | suspend / resume 适配、锁屏超时 re-poke、崩溃恢复、全局异常安全态、CP 有界超时 |
-| **锁屏背景** | 纯色 / 静态图片 / Wallpaper Engine 实时画面 / 视频；组件化布局（时钟 / 日期 / 状态 / 提示卡） |
-| **凭据安全** | Windows TPM 机器密钥封装密码；只在主人在场时自动提交 |
-
 <a id="arch"></a>
-## 核心链路
+## 核心架构
 
-```text
-Absentia.exe（用户会话）
-  ├─ 摄像头抓帧 → YuNet 检测 + SFace 识别
-  ├─ 状态机：Present / Absent / Paused / SafeLocked
-  ├─ 缺席时按设置选择锁屏形态
-  └─ 锁屏时把 Wallpaper Engine 实时画面经 \\.\pipe\AbsentiaWeFrame 推给服务
-        │
-        ▼
-SupervisorSvc.exe（Windows 服务，SYSTEM）
-  ├─ 命名管道 \\.\pipe\AbsentiaState 汇总在场状态
-  ├─ 按 WTS 会话状态判断锁屏 → 拉起 / 清理 Overlay，并看守 Overlay 心跳
-  ├─ 把 WE 帧转存进 Global\AbsentiaWeFrame（只有 SYSTEM 建得出来，跨会话可见）
-  └─ 转发状态给 Credential Provider
-        │
-        ▼
-Overlay.exe（Winlogon 安全桌面）
-  ├─ 全屏遮罩界面（时间 / 日期 / 状态 / escape 提示）
-  ├─ 背景：纯色 / 静态图片 / Wallpaper Engine 实时帧（读共享内存，无帧 3 秒退回纯色）
-  ├─ 低级键盘钩子：吞键 + escape 序列退出
-  └─ 用 HidPoke.exe 注入一次驱动级点击，把 LogonUI 从锁屏第一屏切到凭据界面
-        │
-        ▼
-AbsentiaCredentialProvider.dll（LogonUI 内）
-  ├─ 锁屏磁贴（人脸扫描线图标 + 状态文字）
-  ├─ 主人在场且已封装密码时自动提交
-  └─ TPM 取出密码 → CredPackAuthenticationBufferW → LsaLogonUser
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="assets/readme/architecture-core.svg">
+    <img src="assets/readme/architecture-core.png" alt="Absentia 核心架构：摄像头 → YuNet → SFace → 在场状态机 → 三种锁屏形态 → SupervisorSvc → Overlay → Credential Provider → TPM 解封 → LSA 登录；右侧为十项核心能力" width="100%">
+  </picture>
+</p>
+
+一条主线看懂 Absentia：**摄像头抓帧 → YuNet 检测 → SFace 识别 → 在场状态机 → 三种锁屏形态 → SYSTEM 协调层 → Winlogon Overlay → Credential Provider → TPM 解封 → LSA 登录**。右侧十项核心能力同图列出；可编辑矢量源见 [`assets/readme/architecture-core.svg`](assets/readme/architecture-core.svg)。
 
 ## 关键设计决策
 
@@ -191,23 +157,16 @@ Absentia-0.7.0-Setup.exe
 3. **TPM 绑定本机**：换机器或重装系统后需要重新封装密码。
 4. **Overlay 依赖 .NET**：HidPoke 是 NativeAOT 单文件，但 HIDMaestro.Core 仍需要随包分发。
 
-## 项目结构
+## 项目架构
 
-```text
-src/
-  Absentia.App/        WPF 主程序（MVVM）+ Localization 9 locale
-  Absentia.Core/       状态机、设置、模板、定位、日志
-  Absentia.Interop/    Win32 P/Invoke / 托盘图标
-  Absentia.Core.Tests/ 602 个单元测试
-cp/
-  AbsentiaCredentialProvider/  C++ COM 凭据提供程序
-  cp-test/                     Overlay / Supervisor / SupervisorSvc / TpmSeal / HidPoke
-  third_party/hidmaestro/      虚拟 HID 驱动 SDK
-installer/             Inno Setup 脚本（8 语言消息 + LicenseFile）
-licenses/              第三方许可全文 + SOURCE-OFFER / UNCONFIRMED
-tools/                 构建 / 运维 / 许可校验脚本
-assets/                图标与 README 素材
-```
+<p align="center">
+  <picture>
+    <source type="image/svg+xml" srcset="assets/readme/architecture-project.svg">
+    <img src="assets/readme/architecture-project.png" alt="Absentia 项目架构：src / .NET 10 用户会话（App、Core、Interop、Tests）、cp / C++ 安全桌面组件（CredentialProvider、Overlay、Supervisor、SupervisorSvc、TpmSeal、HidPoke）、installer/tools/assets，以及构建发布流水线与跨模块契约" width="100%">
+  </picture>
+</p>
+
+`src/` 是 C# / .NET 10 用户会话，`cp/` 是 C++ / Win32 COM 安全桌面组件；图中还包含构建发布流水线与命名管道、数据目录、TPM、HID 驱动等跨模块契约。可编辑矢量源：[`architecture-project.svg`](assets/readme/architecture-project.svg)。
 
 ## 从源码构建
 
