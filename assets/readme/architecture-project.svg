@@ -81,10 +81,10 @@
 <text x="1228" y="454" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="16" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">.github/workflows/release.yml</text>
 <text x="1228" y="478" font-family="'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="14.5" font-weight="400" fill="#8FA3B8" text-anchor="start"><tspan x="1228" dy="0">tag → build → Inno Setup</tspan><tspan x="1228" dy="22">→ GitHub Release</tspan></text>
 <rect x="1210" y="532" width="308" height="86" rx="14" fill="#111C2A" fill-opacity="1" stroke="#2A3C50" stroke-width="1.3"/>
-<text x="1228" y="561" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="19" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">assets/ · docs/ · readme/</text>
+<text x="1228" y="561" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="17.5" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">assets/ · docs/ · readme/</text>
 <text x="1228" y="585" font-family="'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="14.5" font-weight="400" fill="#8FA3B8" text-anchor="start"><tspan x="1228" dy="0">图标 · banner · 截图 · architecture-*.svg</tspan><tspan x="1228" dy="21">docs 与 9 语种 README</tspan></text>
 <rect x="1210" y="628" width="308" height="112" rx="14" fill="#111C2A" fill-opacity="1" stroke="#2A3C50" stroke-width="1.3"/>
-<text x="1228" y="656" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="19" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">tools/ · licenses/ · models/</text>
+<text x="1228" y="656" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="16.5" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">tools/ · licenses/ · models/</text>
 <text x="1228" y="680" font-family="'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13.5" font-weight="400" fill="#8FA3B8" text-anchor="start"><tspan x="1228" dy="0">set-version · build-release · check-licenses</tspan><tspan x="1228" dy="20">clean-logs.ps1 · 38 份许可全文</tspan><tspan x="1228" dy="20">YuNet / SFace ONNX（fetch-models）</tspan></text>
 <text x="56" y="811" font-family="'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="23" font-weight="650" fill="#F2EEE3" fill-opacity="1" text-anchor="start">构建与发布 / BUILD &amp; RELEASE</text>
 <text x="1544" y="811" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="15" font-weight="400" fill="#8FA3B8" fill-opacity="1" text-anchor="end">tools/build-release.ps1  串起全流程</text>
@@ -95,7 +95,7 @@
 <path d="M342 881 h10" stroke="#8FB9EC" stroke-opacity="0.6" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="357" y="826" width="283" height="112" rx="14" fill="#111C2A" fill-opacity="1" stroke="#2A3C50" stroke-width="1.3"/>
 <text x="375" y="856" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="18" font-weight="600" fill="#8FB9EC" fill-opacity="1" text-anchor="start">02  编译</text>
-<text x="375" y="887" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="17" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">dotnet build Absentia.slnx</text>
+<text x="375" y="887" font-family="'Cascadia Mono',Consolas,'Courier New',monospace" font-size="16.5" font-weight="600" fill="#F2EEE3" fill-opacity="1" text-anchor="start">dotnet build Absentia.slnx</text>
 <text x="375" y="913" font-family="'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="14.5" font-weight="400" fill="#8FA3B8" fill-opacity="1" text-anchor="start">MSBuild C++（x64 Release）</text>
 <path d="M643 881 h10" stroke="#8FB9EC" stroke-opacity="0.6" stroke-width="2" marker-end="url(#arrow)"/>
 <rect x="658" y="826" width="283" height="112" rx="14" fill="#111C2A" fill-opacity="1" stroke="#2A3C50" stroke-width="1.3"/>
