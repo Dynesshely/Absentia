@@ -88,10 +88,10 @@ Absentia одной линией: **захват кадра с камеры → 
 <a id="install"></a>
 ## Установка
 
-Скачай текущую версию (`v0.7.0`) из [Releases](https://github.com/Dynesshely/Absentia/releases):
+Скачай текущую версию (`v0.8.0`) из [Releases](https://github.com/Dynesshely/Absentia/releases):
 
 ```text
-Absentia-0.7.0-Setup.exe
+Absentia-0.8.0-Setup.exe
 ```
 
 Установщик:

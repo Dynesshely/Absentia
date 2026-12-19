@@ -12,9 +12,9 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>Absentia</AssemblyName>
     <RootNamespace>Absentia.App</RootNamespace>
-    <Version>0.7.2</Version>
-    <FileVersion>0.7.2.0</FileVersion>
-    <AssemblyVersion>0.7.2.0</AssemblyVersion>
+    <Version>0.8.0</Version>
+    <FileVersion>0.8.0.0</FileVersion>
+    <AssemblyVersion>0.8.0.0</AssemblyVersion>
     <ApplicationIcon>assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 关于页的项目链接：构建时写入程序集元数据，SettingsViewModel.ProjectLinkTarget 读 RepositoryUrl。 -->

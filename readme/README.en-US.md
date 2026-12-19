@@ -88,10 +88,10 @@ Absentia along one main line: **camera frame capture → YuNet detection → SFa
 <a id="install"></a>
 ## Installation
 
-Download the current release (`v0.7.0`) from [Releases](https://github.com/Dynesshely/Absentia/releases):
+Download the current release (`v0.8.0`) from [Releases](https://github.com/Dynesshely/Absentia/releases):
 
 ```text
-Absentia-0.7.0-Setup.exe
+Absentia-0.8.0-Setup.exe
 ```
 
 The installer will:

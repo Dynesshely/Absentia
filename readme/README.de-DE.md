@@ -88,10 +88,10 @@ Absentia in einer Linie: **Kamera-Frame aufnehmen → YuNet-Detektion → SFace-
 <a id="install"></a>
 ## Installation
 
-Aktuelle Version (`v0.7.0`) von den [Releases](https://github.com/Dynesshely/Absentia/releases) herunterladen:
+Aktuelle Version (`v0.8.0`) von den [Releases](https://github.com/Dynesshely/Absentia/releases) herunterladen:
 
 ```text
-Absentia-0.7.0-Setup.exe
+Absentia-0.8.0-Setup.exe
 ```
 
 Der Installer:

@@ -88,10 +88,10 @@
 <a id="install"></a>
 ## 安装
 
-从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.7.0`）：
+从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.8.0`）：
 
 ```text
-Absentia-0.7.0-Setup.exe
+Absentia-0.8.0-Setup.exe
 ```
 
 安装器会：

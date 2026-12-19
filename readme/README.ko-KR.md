@@ -88,10 +88,10 @@ Absentia를 한 줄로 읽기: **카메라 프레임 캡처 → YuNet 감지 →
 <a id="install"></a>
 ## 설치
 
-[Releases](https://github.com/Dynesshely/Absentia/releases)에서 현재 버전(`v0.7.0`)을 내려받습니다:
+[Releases](https://github.com/Dynesshely/Absentia/releases)에서 현재 버전(`v0.8.0`)을 내려받습니다:
 
 ```text
-Absentia-0.7.0-Setup.exe
+Absentia-0.8.0-Setup.exe
 ```
 
 설치 프로그램은 다음을 수행합니다:

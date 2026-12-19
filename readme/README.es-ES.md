@@ -88,10 +88,10 @@ Absentia en una sola línea: **captura de fotogramas de la cámara → detecció
 <a id="install"></a>
 ## Instalación
 
-Descarga la versión actual (`v0.7.0`) desde [Releases](https://github.com/Dynesshely/Absentia/releases):
+Descarga la versión actual (`v0.8.0`) desde [Releases](https://github.com/Dynesshely/Absentia/releases):
 
 ```text
-Absentia-0.7.0-Setup.exe
+Absentia-0.8.0-Setup.exe
 ```
 
 El instalador:
