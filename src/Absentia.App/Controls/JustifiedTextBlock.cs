@@ -7,12 +7,10 @@ namespace Absentia.App.Controls;
 /// <summary>
 /// 真正会把「显式换行前的行」也撑满宽度的两端对齐文本控件。
 /// <para>
-/// WPF 的 TextBlock.TextAlignment=Justify 把每个硬换行都视为段落末尾，最后一行不拉伸；
-/// 图 1 → 图 2 的反馈就是这个问题。这里只在 Align=Justify 时替换 TextBlock：
-/// 按 \n 拆行，除最后一行外，把剩余宽度平均分到相邻字素簇之间。
-/// </para>
-/// <para>
-/// 最后一行保持左对齐（标准两端对齐）；普通 Left/Center/Right 仍由 TextBlock 渲染。
+/// WPF 的 TextBlock.TextAlignment=Justify 把每个硬换行都视为段落末尾、最后一行不拉伸；
+/// 用户要的是组件里**每一行**（包括单行组件的唯一一行）都顶到左右两端。
+/// 这里只在 Align=Justify 时替换 TextBlock：按 \n 拆行，每行剩余宽度均匀分到字间。
+/// <para>普通 Left/Center/Right 仍由 TextBlock 渲染。</para>
 /// 只用于 TextBlock 的 Justify 分支，所以不承担其它对齐 / 空白折叠逻辑。
 /// </para>
 /// </summary>
@@ -128,11 +126,8 @@ public sealed class JustifiedTextBlock : FrameworkElement
 
             if (line.Length > 0)
             {
-                // 最后一行不拉伸（标准两端对齐）；前面的每一行都参与拉伸。
-                if (i < lines.Count - 1)
-                    DrawJustifiedLine(drawingContext, line, typeface, dpi, ActualWidth, y);
-                else
-                    drawingContext.DrawText(Format(line, typeface, dpi, true), new Point(0, y));
+                // 每一行（包括最后一行 / 单行组件的唯一一行）都撑满组件宽度。
+                DrawJustifiedLine(drawingContext, line, typeface, dpi, ActualWidth, y);
             }
 
             y += height;
@@ -141,7 +136,7 @@ public sealed class JustifiedTextBlock : FrameworkElement
 
     /// <summary>
     /// 按硬换行拆段，再按字素簇贪心折行（CJK 可逐字断行；有空格时优先在最近空格后断）。
-    /// 折行后只有整个文本最后一行不拉伸，其余（包括被折出来的）都参与 Justify。
+    /// 折行后每一行（包括最后一行）都参与 Justify。
     /// </summary>
     private List<string> WrapLines(string text, double maxWidth, Typeface typeface, double pixelsPerDip)
     {

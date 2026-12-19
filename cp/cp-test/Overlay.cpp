@@ -1967,10 +1967,10 @@ static size_t JustifyUnitLength(const std::wstring& text, size_t i)
 
 // 单行文字：按 align 在 [x, x+boxW) 里定位。不用 DrawTextW 是因为 Canvas 里的 TextBlock 不裁剪，
 // 文本超宽时 WPF 会溢出显示，DrawTextW 会把它裁掉。
-// align == 3（Justify）：非末行把多出来的宽度按空格数平均摊开；没有空格时（如纯中文）
-// 均匀摊到相邻字之间；末行保持左对齐。文字本身已经超宽时退回左对齐（不压缩）。
-static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, int align,
-    bool lastLine = true)
+// align == 3（Justify）：每行的多余宽度优先按空格数平均摊开；没有空格时（如纯中文）
+// 均匀摊到相邻字之间。每一行（包括最后一行 / 单行组件）都撑满 boxW；
+// 文字本身已经超宽时退回左对齐（不压缩）。
+static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, int align)
 {
     if (text.empty())
         return;
@@ -1981,7 +1981,7 @@ static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, i
 
     if (align == 3)
     {
-        if (!lastLine && boxW > size.cx)
+        if (boxW > size.cx)
         {
             int spaces = 0;
             for (wchar_t ch : text)
@@ -2060,7 +2060,7 @@ static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, i
                 return;
             }
         }
-        // 末行 / 单行 / 没有可扩张的空格或只有一个字：Justify 语义下按左对齐。
+        // 只有一个字 / 没有可扩张的空格：无法拉开，按左对齐兜底。
         TextOutW(dc, x, y, text.c_str(), (int)text.size());
         return;
     }
@@ -4730,8 +4730,8 @@ static void PaintFrame(HDC dc, const RECT& rc)
         HGDIOBJ oldFont = SelectObject(dc, font);
         SetTextColor(dc, c.hasColor ? c.color : BlendOnBg(FG_ARGB, OVERLAY_BG));
 
-        // 单行仍走原来的绘制路径（结果与加多行之前逐像素一致）；含换行时逐行按 align 排，
-        // 行高取当前字体 GetTextMetrics 的 tmHeight。Justify 只拉伸非末行，末行左对齐。
+        // 单行仍走原来的绘制路径；含换行时逐行按 align 排，
+        // 行高取当前字体 GetTextMetrics 的 tmHeight。Justify 每一行（含末行/单行）都撑满 boxW。
         const std::vector<std::wstring> lines = SplitTextLines(text);
         if (lines.size() == 1)
         {
@@ -4743,7 +4743,7 @@ static void PaintFrame(HDC dc, const RECT& rc)
             int lineY = py;
             for (size_t i = 0; i < lines.size(); ++i)
             {
-                TextLine(dc, lines[i], px, lineY, pw, c.align, i + 1 == lines.size());
+                TextLine(dc, lines[i], px, lineY, pw, c.align);
                 lineY += lineHeight;
             }
         }
