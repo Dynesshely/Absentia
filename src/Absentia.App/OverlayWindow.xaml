@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:core="clr-namespace:Absentia.Core;assembly=Absentia.Core"
         xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
+        xmlns:controls="clr-namespace:Absentia.App.Controls"
         WindowStyle="None"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
@@ -62,6 +63,25 @@
             </Style.Triggers>
         </Style>
 
+        <!-- Align=Justify 时替换 Label 的自绘两端对齐：WPF TextBlock 不会拉伸硬换行前的行。 -->
+        <Style x:Key="ComponentJustifiedTextBlock" TargetType="controls:JustifiedTextBlock">
+            <Setter Property="Foreground" Value="{Binding Color, Converter={StaticResource HexBrush}}"/>
+            <Setter Property="FontFamilyName" Value="{Binding FontFamily}"/>
+            <Setter Property="FontSize" Value="{Binding FontSize}"/>
+            <Setter Property="FontWeight" Value="{Binding Kind, Converter={StaticResource KindWeight}}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Bold}" Value="True">
+                    <Setter Property="FontWeight" Value="Bold"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Italic}" Value="True">
+                    <Setter Property="FontStyle" Value="Italic"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Underline}" Value="True">
+                    <Setter Property="Underline" Value="True"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <DataTemplate x:Key="ComponentTemplate" DataType="{x:Type core:LockScreenComponent}">
             <Grid x:Name="ComponentRoot" Width="{Binding Width}" Height="{Binding Height}"
                   Visibility="{Binding Visible, Converter={StaticResource BoolToVis}}">
@@ -102,6 +122,18 @@
                         </MultiBinding>
                     </TextBlock.Text>
                 </TextBlock>
+
+                <!-- Justify：自绘的行内分散（图 2 效果）；其余对齐/底色不变，仍走上面的 TextBlock。 -->
+                <controls:JustifiedTextBlock x:Name="JustifiedLabel" Grid.Column="1" Visibility="Collapsed"
+                                              Style="{StaticResource ComponentJustifiedTextBlock}">
+                    <controls:JustifiedTextBlock.Text>
+                        <MultiBinding Converter="{StaticResource ComponentText}">
+                            <Binding/>
+                            <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType={x:Type Window}}"/>
+                            <Binding Path="DataContext.Now" RelativeSource="{RelativeSource AncestorType={x:Type Window}}"/>
+                        </MultiBinding>
+                    </controls:JustifiedTextBlock.Text>
+                </controls:JustifiedTextBlock>
 
                 <!--
                     提示卡片：Kind=Hint 时替代上面的单行文本。
@@ -172,8 +204,17 @@
                 </Border>
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Align}" Value="Justify">
+                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Align}" Value="justify">
+                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Hint}">
                     <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="HintCard" Property="Visibility" Value="Visible"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Status}">

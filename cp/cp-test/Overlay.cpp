@@ -1955,10 +1955,20 @@ static bool IsJustifySpace(wchar_t ch)
     return ch == L' ' || ch == L'\u3000';
 }
 
+// 无空格 Justify 的字距单位：一个 UTF-16 码元算一个字，代理对算一个字
+// （BMP 内的中文每字一个码元；不把代理对拆成两半绘制）。
+static size_t JustifyUnitLength(const std::wstring& text, size_t i)
+{
+    if (i + 1 < text.size() && text[i] >= 0xD800 && text[i] <= 0xDBFF &&
+        text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF)
+        return 2;
+    return 1;
+}
+
 // 单行文字：按 align 在 [x, x+boxW) 里定位。不用 DrawTextW 是因为 Canvas 里的 TextBlock 不裁剪，
 // 文本超宽时 WPF 会溢出显示，DrawTextW 会把它裁掉。
-// align == 3（Justify）：非末行把多出来的宽度按空格数平均摊开；末行保持左对齐。
-// 行内没有空格、或文字本身已经超宽时也退回左对齐（不压缩）。
+// align == 3（Justify）：非末行把多出来的宽度按空格数平均摊开；没有空格时（如纯中文）
+// 均匀摊到相邻字之间；末行保持左对齐。文字本身已经超宽时退回左对齐（不压缩）。
 static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, int align,
     bool lastLine = true)
 {
@@ -2017,8 +2027,40 @@ static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, i
                 }
                 return;
             }
+
+            // 没有任何空格（如纯中文）：把 extra 均匀摊到相邻字之间，使行尾墨迹接近 x + boxW。
+            // 字按 UTF-16 码元计，代理对算一个字（BMP 中文每字一个码元）。
+            size_t units = 0;
+            for (size_t i = 0; i < text.size(); i += JustifyUnitLength(text, i))
+                ++units;
+            if (units > 1)
+            {
+                const int gaps = (int)(units - 1);
+                const int perGap = extra / gaps;
+                int remaining = extra % gaps;
+                int cx = x;
+                for (size_t i = 0; i < text.size();)
+                {
+                    const size_t len = JustifyUnitLength(text, i);
+                    SIZE run = {};
+                    if (GetTextExtentPoint32W(dc, text.c_str() + i, (int)len, &run))
+                    {
+                        TextOutW(dc, cx, y, text.c_str() + i, (int)len);
+                        cx += run.cx;
+                    }
+                    i += len;
+                    if (i < text.size())
+                    {
+                        // 余数从前往后各 +1 px，保证行尾正好落在 x + boxW。
+                        cx += perGap + (remaining > 0 ? 1 : 0);
+                        if (remaining > 0)
+                            --remaining;
+                    }
+                }
+                return;
+            }
         }
-        // 末行 / 单行 / 没有可扩张的空格：Justify 语义下按左对齐。
+        // 末行 / 单行 / 没有可扩张的空格或只有一个字：Justify 语义下按左对齐。
         TextOutW(dc, x, y, text.c_str(), (int)text.size());
         return;
     }

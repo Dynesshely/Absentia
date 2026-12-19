@@ -4,6 +4,7 @@
              xmlns:core="clr-namespace:Absentia.Core;assembly=Absentia.Core"
              xmlns:mvvm="clr-namespace:Absentia.App.Mvvm"
              xmlns:vm="clr-namespace:Absentia.App.ViewModels"
+             xmlns:controls="clr-namespace:Absentia.App.Controls"
              Background="{StaticResource BgCanvas}"
              FontFamily="{StaticResource UiFont}"
              FontSize="{StaticResource FontSizeBody}"
@@ -272,6 +273,25 @@
             </Style.Triggers>
         </Style>
 
+        <!-- Align=Justify 时替换 Label 的自绘两端对齐（硬换行前的行也要撑满宽度）。 -->
+        <Style x:Key="PreviewJustified" TargetType="controls:JustifiedTextBlock">
+            <Setter Property="Foreground" Value="{Binding Color, Converter={StaticResource HexBrush}}"/>
+            <Setter Property="FontFamilyName" Value="{Binding FontFamily}"/>
+            <Setter Property="FontSize" Value="{Binding ScreenFontSize}"/>
+            <Setter Property="FontWeight" Value="{Binding Kind, Converter={StaticResource KindWeight}}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Bold}" Value="True">
+                    <Setter Property="FontWeight" Value="Bold"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Italic}" Value="True">
+                    <Setter Property="FontStyle" Value="Italic"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Underline}" Value="True">
+                    <Setter Property="Underline" Value="True"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <DataTemplate x:Key="EditorComponentTemplate" DataType="{x:Type vm:ComponentItemViewModel}">
             <!-- 透明背景是必需的：整块矩形都要能点中，没文字的小组件才好选 -->
             <Grid x:Name="ComponentRoot"
@@ -283,6 +303,8 @@
 
                 <!-- 单行文本：Brand / Clock / Date / Status / Subtitle / ModeLabel / Text -->
                 <TextBlock x:Name="Label" Style="{StaticResource PreviewText}" Text="{Binding PreviewText}"/>
+                <controls:JustifiedTextBlock x:Name="JustifiedLabel" Style="{StaticResource PreviewJustified}"
+                                              Text="{Binding PreviewText}" Visibility="Collapsed"/>
 
                 <!--
                     提示卡片：Kind=Hint 时替代单行文本。
@@ -352,8 +374,17 @@
                         ToolTip="{loc:Loc editor.layer.resizeTip}"/>
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Align}" Value="Justify">
+                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Align}" Value="justify">
+                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Hint}">
                     <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="HintCard" Property="Visibility" Value="Visible"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
@@ -370,6 +401,7 @@
                 <!-- 背景：隐藏文本、显示标记；标记用固定像素尺寸（不跟随画布缩放），并禁用缩放手柄 -->
                 <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Background}">
                     <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="JustifiedLabel" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="BackgroundChip" Property="Visibility" Value="Visible"/>
                     <Setter TargetName="ResizeHandle" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="ComponentRoot" Property="Width" Value="Auto"/>
