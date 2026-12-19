@@ -177,6 +177,38 @@ public sealed class LockScreenEditorViewModel : ObservableObject
     /// <summary>从「打开设置页构造 VM」到现在过了多少毫秒（诊断日志用）。</summary>
     public double MillisecondsSinceCreated => _sinceCreated.Elapsed.TotalMilliseconds;
 
+    /// <summary>设置页 ViewModel：顶部「锁屏配置」下拉共享它的配置列表与当前选中项。</summary>
+    public SettingsViewModel? Owner { get; set; }
+
+    /// <summary>
+    /// 切换到另一套锁屏配置时，由 SettingsViewModel 调用：原地替换画布组件，
+    /// 保留同一个 VM 实例（窗口 DataContext、预览时钟和视图订阅都不用重挂）。
+    /// </summary>
+    public void LoadLayout(LockScreenLayout layout, string? statusText = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+
+        ClearSelection();
+        foreach (var item in Components.ToList())
+            RemoveItem(item);
+        _dragOrigins.Clear();
+
+        CanvasWidth = layout.CanvasWidth > 0 ? layout.CanvasWidth : LockScreenLayout.BaseCanvasWidth;
+        CanvasHeight = layout.CanvasHeight > 0 ? layout.CanvasHeight : LockScreenLayout.BaseCanvasHeight;
+
+        if (layout.Components is not null)
+            foreach (var component in layout.Components)
+                AddItem(new ComponentItemViewModel(LockScreenComponentFactory.Clone(component), _previewScale));
+
+        RefreshPreviews();
+        RefreshCanvasBackground();
+        IsDirty = false;
+        _showingVideoCropStatus = false;
+        StatusText = statusText ?? Loc.Get("editor.status.profileLoaded");
+        StatusIsError = false;
+        Log.Info($"编辑器：已加载锁屏配置（{Components.Count} 个组件）");
+    }
+
     // ---------------- 画布 ----------------
 
     /// <summary>设计稿宽度（设计坐标 = 主屏物理像素）。启动时按主屏对齐；重置默认 / 换屏时按比例缩放。</summary>

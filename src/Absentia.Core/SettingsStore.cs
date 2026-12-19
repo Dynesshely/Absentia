@@ -122,6 +122,8 @@ public sealed class SettingsStore
         settings.Logging ??= new LoggingSettings();
         settings.LockScreen ??= LockScreenLayout.Default();
         settings.LockScreen.Components ??= new List<LockScreenComponent>();
+        // 旧 settings.json 只有 lockScreen：迁移成第一套配置，并让 LockScreen 始终指向激活配置的 Layout。
+        LockScreenProfileManager.Ensure(settings);
     }
 
     public void Save(Settings settings)

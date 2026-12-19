@@ -126,6 +126,15 @@ public sealed class Settings
     /// settings.json 里是 <c>lockScreen</c> 段；旧配置没有该段时保持这里的默认值。
     /// </summary>
     public LockScreenLayout LockScreen { get; set; } = LockScreenLayout.Default();
+    /// <summary>
+    /// 多套具名锁屏配置。旧配置没有这一段时，<see cref="LockScreenProfileManager.Ensure"/>
+    /// 会把 <see cref="LockScreen"/> 迁移成第一套「默认锁屏」。
+    /// </summary>
+    public List<LockScreenProfile> LockScreenProfiles { get; set; } = new();
+
+    /// <summary>当前使用（激活）的配置 Id；见 <see cref="LockScreenProfileManager"/>。</summary>
+    public string ActiveLockScreenProfileId { get; set; } = string.Empty;
+
     public PauseSettings Pause { get; set; } = new();
     public StartupSettings Startup { get; set; } = new();
 

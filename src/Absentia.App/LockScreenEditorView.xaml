@@ -342,6 +342,15 @@
 
                     <Border Style="{StaticResource ToolbarSeparator}"/>
 
+                    <TextBlock Text="{loc:Loc editor.profile.label}" Style="{StaticResource ToolbarGroupLabel}"/>
+                    <ComboBox Width="152" Height="28" VerticalAlignment="Center" Margin="0,0,4,0"
+                              ItemsSource="{Binding Owner.LockScreenProfiles}"
+                              ItemTemplate="{StaticResource DisplayNameItemTemplate}"
+                              SelectedItem="{Binding Owner.SelectedLockScreenProfile, Mode=TwoWay}"
+                              ToolTip="{loc:Loc editor.profile.tip}"/>
+
+                    <Border Style="{StaticResource ToolbarSeparator}"/>
+
                     <TextBlock Text="{loc:Loc common.add}" Style="{StaticResource ToolbarGroupLabel}"/>
                     <ComboBox Width="108" Height="28" VerticalAlignment="Center" Margin="0,0,5,0"
                               ItemsSource="{Binding AddKindOptions}"

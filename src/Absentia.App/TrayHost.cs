@@ -32,6 +32,13 @@ public sealed class TrayHost : IDisposable
     public event Action? ResumeRequested;
     public event Action? EnrollRequested;
     public event Action? ExitRequested;
+    public event Action<string>? LockScreenProfileSelected;
+
+    /// <summary>右键菜单打开时读取当前所有锁屏配置（由 AppHost 提供；设置改过会实时生效）。</summary>
+    public Func<IReadOnlyList<LockScreenProfile>>? LockScreenProfilesProvider { get; set; }
+
+    /// <summary>当前激活的锁屏配置 Id（用于菜单项的勾选状态）。</summary>
+    public Func<string?>? ActiveLockScreenProfileIdProvider { get; set; }
 
     public void Start()
     {
@@ -169,6 +176,12 @@ public sealed class TrayHost : IDisposable
 
         menu.Items.Add(CreateItem(Loc.Get("tray.menu.settings"), () => OpenSettingsRequested?.Invoke()));
         menu.Items.Add(CreateItem(Loc.Get("tray.menu.enroll"), () => EnrollRequested?.Invoke()));
+        var lockScreens = CreateLockScreenProfilesMenu();
+        if (lockScreens is not null)
+        {
+            menu.Items.Add(CreateDivider());
+            menu.Items.Add(lockScreens);
+        }
         menu.Items.Add(CreateDivider());
         menu.Items.Add(CreateItem(Loc.Format("tray.menu.pauseFormat", 30), () => PauseRequested?.Invoke()));
         menu.Items.Add(CreateItem(Loc.Get("tray.menu.resume"), () => ResumeRequested?.Invoke()));
@@ -193,6 +206,28 @@ public sealed class TrayHost : IDisposable
         };
 
         menu.IsOpen = true;
+    }
+
+    /// <summary>「锁屏配置」子菜单：列出全部配置并勾选当前项；只有一套时不显示。</summary>
+    private MenuItem? CreateLockScreenProfilesMenu()
+    {
+        var profiles = LockScreenProfilesProvider?.Invoke();
+        if (profiles is null || profiles.Count < 2)
+            return null;
+
+        var activeId = ActiveLockScreenProfileIdProvider?.Invoke();
+        var root = new MenuItem { Header = Loc.Get("tray.menu.lockScreens") };
+        foreach (var profile in profiles)
+        {
+            var id = profile.Id;
+            var item = CreateItem(profile.Name, () => LockScreenProfileSelected?.Invoke(id));
+            item.IsCheckable = true;
+            item.IsChecked = string.Equals(profile.Id, activeId, StringComparison.Ordinal);
+            root.Items.Add(item);
+        }
+        root.Items.Add(CreateDivider());
+        root.Items.Add(CreateItem(Loc.Get("tray.menu.lockScreensManage"), () => OpenSettingsRequested?.Invoke()));
+        return root;
     }
 
     /// <summary>

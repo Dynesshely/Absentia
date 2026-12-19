@@ -912,6 +912,55 @@
 
                         <!-- ==================== ④ 锁屏布局 ==================== -->
                         <StackPanel Visibility="{Binding IsLayout, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{loc:Loc settings.layout.profiles.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{loc:Loc settings.layout.profiles.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
+
+                            <Grid Margin="0,15,0,15">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="388"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
+                                    <TextBlock Text="{loc:Loc settings.layout.profiles.current}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.layout.profiles.current.hint}" Style="{StaticResource RowHintStyle}"/>
+                                </StackPanel>
+                                <Grid Grid.Column="1" VerticalAlignment="Top">
+                                    <ComboBox ItemsSource="{Binding LockScreenProfiles}"
+                                              ItemTemplate="{StaticResource DisplayNameItemTemplate}"
+                                              SelectedItem="{Binding SelectedLockScreenProfile, Mode=TwoWay}"
+                                              HorizontalAlignment="Stretch"/>
+                                </Grid>
+                            </Grid>
+
+                            <Border Style="{StaticResource HairlineStyle}"/>
+                            <Grid Margin="0,15,0,15">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="388"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,32,0" VerticalAlignment="Top">
+                                    <TextBlock Text="{loc:Loc settings.layout.profiles.name}" Style="{StaticResource RowLabelStyle}"/>
+                                    <TextBlock Text="{loc:Loc settings.layout.profiles.name.hint}" Style="{StaticResource RowHintStyle}"/>
+                                </StackPanel>
+                                <Grid Grid.Column="1" VerticalAlignment="Top">
+                                    <TextBox Text="{Binding SelectedLockScreenProfile.Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             MaxLength="40" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Grid>
+
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="{loc:Loc settings.layout.profiles.new}" Style="{StaticResource SecondaryButton}"
+                                        Command="{Binding NewLockScreenProfileCommand}"
+                                        ToolTip="{loc:Loc settings.layout.profiles.newTip}"/>
+                                <Button Content="{loc:Loc settings.layout.profiles.delete}" Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                                        Command="{Binding DeleteLockScreenProfileCommand}"
+                                        ToolTip="{loc:Loc settings.layout.profiles.deleteTip}"/>
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource HintText}" Margin="0,10,0,0" HorizontalAlignment="Left" MaxWidth="620"
+                                       Text="{loc:Loc settings.layout.profiles.manageHint}"/>
+
+                            <Border Style="{StaticResource HairlineStyle}" Margin="0,24,0,24"/>
+
                             <TextBlock Text="{loc:Loc common.canvas}" Style="{StaticResource SectionTitle}" Margin="0,0,0,4" HorizontalAlignment="Left"/>
                             <TextBlock Text="{loc:Loc settings.layout.subtitle}" Style="{StaticResource HintText}" Margin="0,0,0,6" HorizontalAlignment="Left"/>
                             <Grid Margin="0,15,0,15">

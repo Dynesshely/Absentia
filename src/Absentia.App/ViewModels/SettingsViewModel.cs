@@ -77,6 +77,7 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _statusIsError;
     private HidProfileInfo? _selectedHidProfile;
     private string _hidProfilesNote = string.Empty;
+    private LockScreenProfile? _selectedLockScreenProfile;
     // ---------------- 导航 / 概览状态 ----------------
 
     private SettingsSection _selectedSection = SettingsSection.Overview;
@@ -464,6 +465,7 @@ public sealed class SettingsViewModel : ObservableObject
         _cameraDevices = cameraDevices ?? new CameraDeviceProvider();
         _uiDispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
 
+        LockScreenProfileManager.Ensure(_settings);
         // 显示器分辨率可能在主程序运行期间被改过：每次打开设置时按当前主屏重新对齐布局画布（等比缩放）。
         LockScreenCanvas.SyncToPrimaryScreen(_settings.LockScreen);
 
@@ -475,11 +477,21 @@ public sealed class SettingsViewModel : ObservableObject
         OpenHidProfilesDirectoryCommand = new RelayCommand(OpenHidProfilesDirectory);
         OpenLockScreenEditorCommand = new RelayCommand(
             () => OpenLockScreenEditorRequested?.Invoke(this, EventArgs.Empty));
+        NewLockScreenProfileCommand = new RelayCommand(
+            CreateLockScreenProfileCopy,
+            () => LockScreenProfiles.Count < LockScreenProfileManager.MaxProfiles);
+        DeleteLockScreenProfileCommand = new RelayCommand(
+            DeleteLockScreenProfile,
+            () => LockScreenProfiles.Count > 1);
         Diagnostics = new DiagnosticsViewModel(_store);
 
         AppVersion = FormatVersion();
         LoadFromSettings();
-        LockScreenEditor = new LockScreenEditorViewModel(_settings.LockScreen, SaveLockScreenLayout);
+        foreach (var profile in _settings.LockScreenProfiles)
+            LockScreenProfiles.Add(profile);
+        _selectedLockScreenProfile = LockScreenProfiles.FirstOrDefault(p => p.Id == _settings.ActiveLockScreenProfileId)
+            ?? LockScreenProfiles.FirstOrDefault();
+        LockScreenEditor = new LockScreenEditorViewModel(_settings.LockScreen, SaveLockScreenLayout) { Owner = this };
         LoadCameraDevices();
         LoadHidProfiles();
     }
@@ -508,6 +520,27 @@ public sealed class SettingsViewModel : ObservableObject
 
     /// <summary>「打开锁屏布局编辑器」按钮的命令。</summary>
     public RelayCommand OpenLockScreenEditorCommand { get; }
+
+    /// <summary>所有已保存的锁屏配置（与 <see cref="Settings.LockScreenProfiles"/> 同一批对象）。</summary>
+    public ObservableCollection<LockScreenProfile> LockScreenProfiles { get; } = [];
+
+    /// <summary>
+    /// 当前使用的锁屏配置（设置页 ComboBox 与编辑器顶部下拉共享）。
+    /// 选择新配置时会先把编辑器里的改动写回旧配置，再切换 / 落盘 / 重新加载编辑器。
+    /// </summary>
+    public LockScreenProfile? SelectedLockScreenProfile
+    {
+        get => _selectedLockScreenProfile;
+        set
+        {
+            if (value is null || ReferenceEquals(_selectedLockScreenProfile, value))
+                return;
+            SwitchLockScreenProfile(value);
+        }
+    }
+
+    public RelayCommand NewLockScreenProfileCommand { get; }
+    public RelayCommand DeleteLockScreenProfileCommand { get; }
 
     /// <summary>诊断分组：只读自检项、复制诊断信息、导出诊断包。</summary>
     public DiagnosticsViewModel Diagnostics { get; }
@@ -1166,11 +1199,145 @@ public CameraDevice? SelectedCameraDevice
     /// </summary>
     private void SaveLockScreenLayout(LockScreenLayout layout)
     {
-        _settings.LockScreen = layout;
+        LockScreenProfileManager.SetActiveLayout(_settings, layout);
         _store.Save(_settings);
         _applier.ApplySettings();
         StatusText = Loc.Get("common.saved");
         StatusIsError = false;
+    }
+
+    /// <summary>
+    /// 切到另一套锁屏配置：先把编辑器里尚未保存的布局写回旧配置（避免切换丢改动），
+    /// 再激活新配置、对齐画布、落盘并让编辑器加载新布局。
+    /// </summary>
+    private void SwitchLockScreenProfile(LockScreenProfile target)
+    {
+        if (!LockScreenProfiles.Contains(target))
+            return;
+
+        var previous = LockScreenProfiles.FirstOrDefault(p => p.Id == _settings.ActiveLockScreenProfileId);
+        if (previous is not null && !ReferenceEquals(previous, target))
+        {
+            previous.Layout = LockScreenEditor.ToLayout();
+            if (previous.Id == _settings.ActiveLockScreenProfileId)
+                _settings.LockScreen = previous.Layout;
+        }
+
+        if (!LockScreenProfileManager.Activate(_settings, target.Id))
+            return;
+
+        LockScreenCanvas.SyncToPrimaryScreen(target.Layout);
+        _selectedLockScreenProfile = target;
+        OnPropertyChanged(nameof(SelectedLockScreenProfile));
+        LockScreenEditor.LoadLayout(target.Layout);
+
+        try
+        {
+            _store.Save(_settings);
+            _applier.ApplySettings();
+        }
+        catch (Exception ex)
+        {
+            Fail(Loc.Get("settings.layout.profiles.saveFailedPrefix") + ex.Message);
+            return;
+        }
+
+        StatusText = Loc.Format("settings.layout.profiles.switchedFormat", target.Name);
+        StatusIsError = false;
+        RaiseLockScreenProfileCommands();
+    }
+
+    private void CreateLockScreenProfileCopy()
+    {
+        if (LockScreenProfiles.Count >= LockScreenProfileManager.MaxProfiles)
+        {
+            Fail(Loc.Format("settings.layout.profiles.maxFormat", LockScreenProfileManager.MaxProfiles));
+            return;
+        }
+
+        if (_selectedLockScreenProfile is not null)
+        {
+            _selectedLockScreenProfile.Layout = LockScreenEditor.ToLayout();
+            _settings.LockScreen = _selectedLockScreenProfile.Layout;
+        }
+
+        var name = NextLockScreenProfileName();
+        var copy = LockScreenProfileManager.CreateCopy(_settings, name);
+        if (copy is null)
+        {
+            Fail(Loc.Format("settings.layout.profiles.maxFormat", LockScreenProfileManager.MaxProfiles));
+            return;
+        }
+
+        LockScreenProfiles.Add(copy);
+        SwitchLockScreenProfile(copy);
+        StatusText = Loc.Format("settings.layout.profiles.createdFormat", copy.Name);
+        StatusIsError = false;
+        RaiseLockScreenProfileCommands();
+    }
+
+    private string NextLockScreenProfileName()
+    {
+        for (var n = 1; n < 10000; n++)
+        {
+            var candidate = Loc.Format("settings.layout.profiles.copyNameFormat", n);
+            if (!LockScreenProfiles.Any(p => string.Equals(p.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                return candidate;
+        }
+        return Loc.Get("settings.layout.profiles.unnamed");
+    }
+
+    private void DeleteLockScreenProfile()
+    {
+        var target = _selectedLockScreenProfile;
+        if (target is null)
+            return;
+        if (LockScreenProfiles.Count <= 1)
+        {
+            Fail(Loc.Get("settings.layout.profiles.deleteLast"));
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            Loc.Format("settings.layout.profiles.deleteConfirmFormat", target.Name),
+            Loc.Get("settings.layout.profiles.deleteConfirmTitle"),
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        var wasActive = _settings.ActiveLockScreenProfileId == target.Id;
+        if (!LockScreenProfileManager.Delete(_settings, target.Id))
+        {
+            Fail(Loc.Get("settings.layout.profiles.deleteLast"));
+            return;
+        }
+        LockScreenProfiles.Remove(target);
+
+        if (wasActive || ReferenceEquals(_selectedLockScreenProfile, target))
+        {
+            var next = LockScreenProfiles.FirstOrDefault(p => p.Id == _settings.ActiveLockScreenProfileId)
+                ?? LockScreenProfiles.FirstOrDefault();
+            if (next is not null)
+            {
+                _selectedLockScreenProfile = next;
+                OnPropertyChanged(nameof(SelectedLockScreenProfile));
+                LockScreenCanvas.SyncToPrimaryScreen(next.Layout);
+                LockScreenEditor.LoadLayout(next.Layout);
+            }
+        }
+
+        _store.Save(_settings);
+        _applier.ApplySettings();
+        StatusText = Loc.Format("settings.layout.profiles.deletedFormat", target.Name);
+        StatusIsError = false;
+        RaiseLockScreenProfileCommands();
+    }
+
+    private void RaiseLockScreenProfileCommands()
+    {
+        NewLockScreenProfileCommand.RaiseCanExecuteChanged();
+        DeleteLockScreenProfileCommand.RaiseCanExecuteChanged();
     }
 
     private void Save()
@@ -1233,6 +1400,29 @@ public CameraDevice? SelectedCameraDevice
 
         var url = string.IsNullOrWhiteSpace(CameraUrl) ? null : CameraUrl.Trim();
 
+        if (_selectedLockScreenProfile is { } selectedProfile)
+        {
+            var profileName = (selectedProfile.Name ?? string.Empty).Trim();
+            if (profileName.Length == 0)
+            {
+                Fail(Loc.Get("settings.layout.profiles.nameEmpty"));
+                return;
+            }
+            if (profileName.Length > LockScreenProfileManager.MaxNameLength)
+            {
+                Fail(Loc.Format("settings.layout.profiles.nameTooLongFormat", LockScreenProfileManager.MaxNameLength));
+                return;
+            }
+            if (LockScreenProfiles.Any(p => !ReferenceEquals(p, selectedProfile)
+                    && string.Equals((p.Name ?? string.Empty).Trim(), profileName, StringComparison.OrdinalIgnoreCase)))
+            {
+                Fail(Loc.Get("settings.layout.profiles.nameDuplicate"));
+                return;
+            }
+            if (!string.Equals(selectedProfile.Name, profileName, StringComparison.Ordinal))
+                selectedProfile.Name = profileName;
+        }
+
         _settings.Camera.Index = camera;
         _settings.Camera.Url = url;
         _settings.Detection.LeaveTimeoutSec = leave;
@@ -1273,7 +1463,7 @@ public CameraDevice? SelectedCameraDevice
         }
 
         // 编辑器里拖过 / 改过但没点它自己的保存时，底部「保存」一并写入
-        _settings.LockScreen = LockScreenEditor.ToLayout();
+        LockScreenProfileManager.SetActiveLayout(_settings, LockScreenEditor.ToLayout());
         LockScreenEditor.MarkSaved();
 
         _store.Save(_settings);

@@ -174,6 +174,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _tray.ResumeRequested += Resume;
         _tray.EnrollRequested += OpenEnroll;
         _tray.ExitRequested += Exit;
+        _tray.LockScreenProfilesProvider = () => _settings.LockScreenProfiles;
+        _tray.ActiveLockScreenProfileIdProvider = () => _settings.ActiveLockScreenProfileId;
+        _tray.LockScreenProfileSelected += SwitchLockScreenProfileFromTray;
         _tray.Start();
     }
 
@@ -980,6 +983,39 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             _state.Resume(DateTime.UtcNow);
             _ui.ShowToast(Loc.Get("toast.resumed.title"), Loc.Get("toast.resumed.body"));
         });
+    }
+
+    /// <summary>
+    /// 托盘右键 →「锁屏配置」：切换到另一套锁屏布局。
+    /// 若设置窗口正开着，交给它的 SettingsViewModel（它会先把编辑器里的未保存改动写回旧配置，
+    /// 再切换、落盘并重新加载编辑器），避免两边选中状态错位。
+    /// </summary>
+    private void SwitchLockScreenProfileFromTray(string id)
+    {
+        if (string.IsNullOrEmpty(id))
+            return;
+
+        var settingsWindow = Application.Current?.Windows.OfType<SettingsWindow>().FirstOrDefault();
+        if (settingsWindow?.DataContext is ViewModels.SettingsViewModel openViewModel)
+        {
+            var target = openViewModel.LockScreenProfiles.FirstOrDefault(p => p.Id == id);
+            if (target is not null)
+                openViewModel.SelectedLockScreenProfile = target;
+            return;
+        }
+
+        if (string.Equals(_settings.ActiveLockScreenProfileId, id, StringComparison.Ordinal))
+            return;
+        if (!LockScreenProfileManager.Activate(_settings, id))
+            return;
+
+        LockScreenCanvas.SyncToPrimaryScreen(_settings.LockScreen);
+        _settingsStore.Save(_settings);
+        ApplySettings();
+
+        var name = _settings.LockScreenProfiles.FirstOrDefault(p => p.Id == id)?.Name ?? id;
+        Log.Info($"托盘：切换锁屏配置 → {name}");
+        _ui.ShowToast(Loc.Get("toast.lockScreenSwitched.title"), Loc.Format("toast.lockScreenSwitched.bodyFormat", name));
     }
 
     public void ApplySettings()
