@@ -222,13 +222,13 @@ public sealed class TrayHost : IDisposable
         foreach (var profile in profiles)
         {
             var id = profile.Id;
-            var item = CreateItem(profile.Name, () => LockScreenProfileSelected?.Invoke(id));
+            var item = CreateItem(profile.Name, () => LockScreenProfileSelected?.Invoke(id), "TrayMenuCheckableItemStyle");
             item.IsCheckable = true;
             item.IsChecked = string.Equals(profile.Id, activeId, StringComparison.Ordinal);
             root.Items.Add(item);
         }
         root.Items.Add(CreateDivider());
-        root.Items.Add(CreateItem(Loc.Get("tray.menu.lockScreensManage"), () => OpenSettingsRequested?.Invoke()));
+        root.Items.Add(CreateItem(Loc.Get("tray.menu.lockScreensManage"), () => OpenSettingsRequested?.Invoke(), "TrayMenuCheckableItemStyle"));
         return root;
     }
 

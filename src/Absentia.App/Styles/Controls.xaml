@@ -1444,6 +1444,46 @@
         </Setter>
     </Style>
 
+    <!-- 锁屏配置子菜单项：item 左侧固定列——当前在用的配置显示勾号（IsChecked），其余留空但文字对齐。 -->
+    <Style x:Key="TrayMenuCheckableItemStyle" TargetType="MenuItem"
+           BasedOn="{StaticResource {x:Type MenuItem}}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="Bd" Background="Transparent"
+                            CornerRadius="{StaticResource RadiusSm}"
+                            Padding="10,6"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="CheckGlyph" Grid.Column="0" Text="&#xE73E;"
+                                       FontFamily="{StaticResource GlyphFont}" FontSize="11"
+                                       Foreground="{StaticResource Accent}"
+                                       VerticalAlignment="Center" HorizontalAlignment="Left"
+                                       Visibility="Collapsed"/>
+                            <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True"
+                                              VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgHover}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 危险菜单项：文字用危险色，悬停给 12% 危险底（不是白底） -->
     <Style x:Key="TrayMenuDangerItemStyle" TargetType="MenuItem"
            BasedOn="{StaticResource {x:Type MenuItem}}">
