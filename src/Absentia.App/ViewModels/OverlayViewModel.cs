@@ -78,6 +78,7 @@ public sealed class OverlayViewModel : ObservableObject
     private bool _showBackgroundVideo;
     private bool _wallpaperAttached;
     private bool _showWindowScrim = true;
+    private bool _showBackgroundScrim = true;
 
     // ---- 四态与逃生提示（设计稿 ④）----
     private OverlayState _state = OverlayState.Absent;
@@ -182,6 +183,17 @@ public sealed class OverlayViewModel : ObservableObject
     {
         get => _showWindowScrim;
         private set => SetProperty(ref _showWindowScrim, value);
+    }
+
+    /// <summary>
+    /// 背景压暗 + 左侧渐变蒙版（BackgroundScrim）是否显示。仅「没有自定义背景」的默认遮罩
+    /// （mode=none）保留它；一旦用户显式设置纯色 / 图片 / WE / 视频背景，这个渐变会让纯色出现
+    /// 明显的左右色差，也与编辑器画布和 C++ overlay 不一致，所以隐藏。
+    /// </summary>
+    public bool ShowBackgroundScrim
+    {
+        get => _showBackgroundScrim;
+        private set => SetProperty(ref _showBackgroundScrim, value);
     }
 
     /// <summary>纯色背景（color 模式，以及 image / wallpaperEngine 的兜底与占位）。</summary>
@@ -317,6 +329,8 @@ public sealed class OverlayViewModel : ObservableObject
 
         // transparent：整窗一个像素都不画（窗口本身已经是透明分层窗口）
         ShowWindowScrim = mode != BackgroundMode.Transparent;
+        // 自定义背景（纯色等）不再叠默认遮罩的压暗+左侧渐变，避免纯色在预览里出现很大色差。
+        ShowBackgroundScrim = mode == BackgroundMode.None;
         if (mode == BackgroundMode.Transparent)
             BackgroundBrush = Brushes.Transparent;
 

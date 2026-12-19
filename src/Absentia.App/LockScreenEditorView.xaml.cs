@@ -308,6 +308,7 @@ public partial class LockScreenEditorView : UserControl
             return;
 
         e.Handled = true;
+        DesignSurface.Focus();
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
             viewModel.ToggleSelection(item);
         else
@@ -366,6 +367,7 @@ public partial class LockScreenEditorView : UserControl
         if (ViewModel is not { } viewModel)
             return;
 
+        DesignSurface.Focus();
         e.Handled = true;
         viewModel.ClosePropertyPanel();
         viewModel.ClearSelection();
@@ -400,6 +402,10 @@ public partial class LockScreenEditorView : UserControl
     {
         if (ViewModel is not { } viewModel)
             return;
+
+        // 点击画布（包括开始拖动）把键盘焦点从属性面板的文本框移过来，
+        // 否则之后按 Ctrl+Z 仍然是 TextBox 自己的撤销，编辑器的 Undo 收不到。
+        DesignSurface.Focus();
 
         var source = e.OriginalSource as DependencyObject;
         var item = FindItem(source);

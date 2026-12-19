@@ -292,7 +292,7 @@
         -->
         <Grid x:Name="BackgroundScrim" IsHitTestVisible="False"
               Opacity="{Binding ScrimOpacity}"
-              Visibility="{Binding ShowWindowScrim, Converter={StaticResource BoolToVis}}">
+              Visibility="{Binding ShowBackgroundScrim, Converter={StaticResource BoolToVis}}">
             <Rectangle x:Name="BackgroundDim" Fill="{StaticResource OverlayDim}"/>
             <Rectangle x:Name="BackgroundShade" Fill="{StaticResource OverlayScrim}"/>
         </Grid>

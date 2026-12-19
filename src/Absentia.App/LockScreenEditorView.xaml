@@ -620,6 +620,7 @@
             <Border HorizontalAlignment="Center" VerticalAlignment="Center"
                     BorderBrush="{StaticResource Line2}" BorderThickness="1">
                 <Canvas x:Name="DesignSurface"
+                        Focusable="True" FocusVisualStyle="{x:Null}"
                         Width="{Binding PreviewCanvasWidth}"
                         Height="{Binding PreviewCanvasHeight}"
                         Background="{StaticResource BgCanvas}"
