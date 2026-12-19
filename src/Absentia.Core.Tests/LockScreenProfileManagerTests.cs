@@ -152,6 +152,32 @@ public class LockScreenProfileManagerTests
     }
 
     [Fact]
+    public void Text_style_fields_roundtrip_with_profiles()
+    {
+        using var temp = new TempFolder("absentia-profiles");
+        var store = new SettingsStore(temp.Path);
+        var settings = new Settings();
+        LockScreenProfileManager.Ensure(settings);
+        var text = LockScreenComponentFactory.CreateDefault(ComponentKind.Text);
+        settings.LockScreen.Components.Add(text);
+        text.Text = "line one\nline two";
+        text.Bold = true;
+        text.Italic = true;
+        text.Underline = true;
+        text.Align = "Justify";
+        store.Save(settings);
+
+        var loaded = store.Load();
+        var reread = loaded.LockScreen.Components.First(c => c.Kind == ComponentKind.Text);
+
+        Assert.Equal("line one\nline two", reread.Text);
+        Assert.True(reread.Bold);
+        Assert.True(reread.Italic);
+        Assert.True(reread.Underline);
+        Assert.Equal("Justify", reread.Align);
+    }
+
+    [Fact]
     public void Ensure_is_idempotent_and_keeps_ids()
     {
         var settings = new Settings();

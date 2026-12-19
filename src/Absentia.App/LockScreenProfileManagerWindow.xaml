@@ -1,0 +1,62 @@
+<chrome:ChromeWindow x:Class="Absentia.App.LockScreenProfileManagerWindow"
+                      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                      xmlns:chrome="clr-namespace:Absentia.App.Chrome"
+                      xmlns:loc="clr-namespace:Absentia.App.Localization"
+                      Title="{loc:Loc editor.profiles.title}"
+                      Width="540" Height="580" MinWidth="480" MinHeight="460"
+                      WindowStartupLocation="CenterOwner"
+                      Background="{StaticResource BgWindow}"
+                      Icon="pack://application:,,,/assets/app.ico">
+    <Grid Margin="24,16,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="{loc:Loc editor.profiles.title}" Style="{StaticResource TitleTextStyle}"/>
+            <TextBlock Style="{StaticResource HintText}" Margin="0,8,0,0"
+                       Text="{loc:Loc editor.profiles.subtitle}"/>
+            <Border Style="{StaticResource HairlineStyle}" Margin="0,14,0,0"/>
+        </StackPanel>
+
+        <ListBox x:Name="ProfilesList" Grid.Row="1" Margin="0,14,0,0"
+                 Style="{StaticResource ListPanelStyle}"
+                 ItemContainerStyle="{StaticResource ListRowStyle}"
+                 ItemsSource="{Binding LockScreenProfiles}"
+                 SelectedItem="{Binding SelectedLockScreenProfile, Mode=TwoWay}"
+                 DisplayMemberPath="DisplayName"
+                 SelectionChanged="ProfilesList_SelectionChanged"/>
+
+        <StackPanel Grid.Row="2" Margin="0,14,0,0">
+            <TextBlock Text="{loc:Loc settings.layout.profiles.name}" Style="{StaticResource FieldLabel}" Margin="0,0,0,5"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="NameBox" Grid.Column="0" MaxLength="40"
+                         Text="{Binding SelectedLockScreenProfile.Name, Mode=OneWay}"
+                         KeyDown="NameBox_KeyDown"/>
+                <Button Grid.Column="1" Content="{loc:Loc editor.profiles.rename}"
+                        Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                        Click="Rename_Click"/>
+            </Grid>
+            <TextBlock x:Name="FeedbackText" Style="{StaticResource HintText}" Margin="0,6,0,0"/>
+        </StackPanel>
+
+        <Grid Grid.Row="3" Margin="0,14,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                <Button Content="{loc:Loc settings.layout.profiles.new}" Style="{StaticResource SecondaryButton}"
+                        Command="{Binding NewLockScreenProfileCommand}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc settings.layout.profiles.delete}" Style="{StaticResource DangerButton}"
+                        Command="{Binding DeleteLockScreenProfileCommand}"/>
+            </StackPanel>
+            <Button Content="{loc:Loc editor.profiles.close}" Style="{StaticResource PrimaryButton}"
+                    HorizontalAlignment="Right" Click="Close_Click"/>
+        </Grid>
+    </Grid>
+</chrome:ChromeWindow>

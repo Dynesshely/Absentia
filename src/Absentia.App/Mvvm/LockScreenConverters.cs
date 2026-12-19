@@ -122,7 +122,7 @@ public sealed class FontFamilyNameConverter : IValueConverter
         throw new NotSupportedException();
 }
 
-/// <summary>Left / Center / Right → TextAlignment（大小写不敏感，未知值按 Left）。</summary>
+/// <summary>Left / Center / Right / Justify → TextAlignment（大小写不敏感，未知值按 Left）。</summary>
 public sealed class TextAlignConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
@@ -131,12 +131,24 @@ public sealed class TextAlignConverter : IValueConverter
             {
                 "center" => TextAlignment.Center,
                 "right" => TextAlignment.Right,
+                "justify" => TextAlignment.Justify,
                 _ => TextAlignment.Left,
             }
             : TextAlignment.Left;
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
+}
+
+/// <summary>把一个字符串值（如 Align）与 ConverterParameter 比较成 bool，用于图标 ToggleButton 的选中态。</summary>
+public sealed class StringEqualsConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is string text && parameter is string expected &&
+        string.Equals(text, expected, StringComparison.OrdinalIgnoreCase);
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Binding.DoNothing;
 }
 
 /// <summary>

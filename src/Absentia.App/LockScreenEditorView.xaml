@@ -32,6 +32,7 @@
         <mvvm:HexColorToBrushConverter x:Key="HexBrush"/>
         <mvvm:FontFamilyNameConverter x:Key="FontFamilyName"/>
         <mvvm:TextAlignConverter x:Key="TextAlign"/>
+        <mvvm:StringEqualsConverter x:Key="StringEquals"/>
         <mvvm:ComponentKindFontWeightConverter x:Key="KindWeight"/>
         <mvvm:DoubleOffsetConverter x:Key="FontOffset"/>
         <mvvm:CropMaskGeometryConverter x:Key="CropMask"/>
@@ -111,6 +112,57 @@
         <Style x:Key="ToolbarGroupLabel" TargetType="TextBlock" BasedOn="{StaticResource EyebrowTextStyle}">
             <Setter Property="Margin" Value="0,0,5,0"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- 工具栏里的图标按钮（无文字，ToolTip 说明用途） -->
+        <Style x:Key="ToolbarIconButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="FontFamily" Value="{StaticResource GlyphFont}"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+
+        <!-- 属性面板的图标切换按钮：选中态用青瓷 tint + 描边表示当前对齐/字形 -->
+        <Style x:Key="IconToggleButton" TargetType="ToggleButton">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Fg2}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontFamily" Value="{StaticResource GlyphFont}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{StaticResource RadiusXs}" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource RowHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentTint}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentLine}"/>
+                                <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <!-- 图层行尾部的显隐开关：小眼睛图标（勾选 = 可见），只负责切换组件 Visible -->
@@ -204,6 +256,20 @@
             <Setter Property="FontWeight" Value="{Binding Kind, Converter={StaticResource KindWeight}}"/>
             <Setter Property="TextWrapping" Value="NoWrap"/>
             <Setter Property="VerticalAlignment" Value="Top"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Bold}" Value="True">
+                    <Setter Property="FontWeight" Value="Bold"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Italic}" Value="True">
+                    <Setter Property="FontStyle" Value="Italic"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Underline}" Value="True">
+                    <Setter Property="TextDecorations" Value="Underline"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="{x:Static core:ComponentKind.Text}">
+                    <Setter Property="TextWrapping" Value="Wrap"/>
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
 
         <DataTemplate x:Key="EditorComponentTemplate" DataType="{x:Type vm:ComponentItemViewModel}">
@@ -348,6 +414,12 @@
                               ItemTemplate="{StaticResource DisplayNameItemTemplate}"
                               SelectedItem="{Binding Owner.SelectedLockScreenProfile, Mode=TwoWay}"
                               ToolTip="{loc:Loc editor.profile.tip}"/>
+                    <Button Content="&#xE713;" Style="{StaticResource ToolbarIconButton}"
+                            Click="ManageProfiles_Click" ToolTip="{loc:Loc editor.profiles.manage}"/>
+                    <Button Content="&#xE7A7;" Style="{StaticResource ToolbarIconButton}"
+                            Command="{Binding UndoCommand}" ToolTip="{loc:Loc editor.undo.tip}"/>
+                    <Button Content="&#xE7A6;" Style="{StaticResource ToolbarIconButton}"
+                            Command="{Binding RedoCommand}" ToolTip="{loc:Loc editor.redo.tip}" Margin="0,0,4,0"/>
 
                     <Border Style="{StaticResource ToolbarSeparator}"/>
 
@@ -370,24 +442,33 @@
                     <Border Style="{StaticResource ToolbarSeparator}"/>
 
                     <TextBlock Text="{loc:Loc common.align}" Style="{StaticResource ToolbarGroupLabel}"/>
-                    <Button Content="{loc:Loc align.left}" Style="{StaticResource ToolbarButton}"
+                    <Button Content="&#xE8E4;" Style="{StaticResource ToolbarIconButton}"
                             Command="{Binding AlignCommand}" CommandParameter="Left"
                             ToolTip="{loc:Loc editor.align.left.tip}"/>
-                    <Button Content="{loc:Loc align.hcenter}" Style="{StaticResource ToolbarButton}"
+                    <Button Content="&#xE8E3;" Style="{StaticResource ToolbarIconButton}"
                             Command="{Binding AlignCommand}" CommandParameter="Center"
                             ToolTip="{loc:Loc editor.align.hcenter.tip}"/>
-                    <Button Content="{loc:Loc align.right}" Style="{StaticResource ToolbarButton}"
+                    <Button Content="&#xE8E2;" Style="{StaticResource ToolbarIconButton}"
                             Command="{Binding AlignCommand}" CommandParameter="Right"
                             ToolTip="{loc:Loc editor.align.right.tip}"/>
-                    <Button Content="{loc:Loc align.top}" Style="{StaticResource ToolbarButton}"
+                    <Button Style="{StaticResource ToolbarIconButton}"
                             Command="{Binding AlignCommand}" CommandParameter="Top"
-                            ToolTip="{loc:Loc editor.align.top.tip}"/>
-                    <Button Content="{loc:Loc align.vcenter}" Style="{StaticResource ToolbarButton}"
+                            ToolTip="{loc:Loc editor.align.top.tip}">
+                        <Path Width="14" Height="14" Stretch="Uniform" Data="M2,2 H14 V3.5 H2 Z M4,5 H7 V13 H4 Z M9,5 H12 V10 H9 Z"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
+                    <Button Style="{StaticResource ToolbarIconButton}"
                             Command="{Binding AlignCommand}" CommandParameter="Middle"
-                            ToolTip="{loc:Loc editor.align.vcenter.tip}"/>
-                    <Button Content="{loc:Loc align.bottom}" Style="{StaticResource ToolbarButton}"
+                            ToolTip="{loc:Loc editor.align.vcenter.tip}">
+                        <Path Width="14" Height="14" Stretch="Uniform" Data="M2,7.25 H14 V8.75 H2 Z M4,3 H7 V13 H4 Z M9,5 H12 V11 H9 Z"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
+                    <Button Style="{StaticResource ToolbarIconButton}"
                             Command="{Binding AlignCommand}" CommandParameter="Bottom"
-                            ToolTip="{loc:Loc editor.align.bottom.tip}"/>
+                            ToolTip="{loc:Loc editor.align.bottom.tip}">
+                        <Path Width="14" Height="14" Stretch="Uniform" Data="M2,12.5 H14 V14 H2 Z M4,3 H7 V11 H4 Z M9,6 H12 V11 H9 Z"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
 
                     <Border Style="{StaticResource ToolbarSeparator}"/>
 
@@ -622,7 +703,7 @@
 
                     <!-- 画布下方的一行操作提示 -->
                     <Grid Grid.Row="1" Margin="28,0,28,14">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="{loc:Loc editor.hint.drag}" Style="{StaticResource HintText}"
                                        Foreground="{StaticResource Fg3}" FontSize="{StaticResource FontSizeMicro}"/>
                             <TextBlock Text="·" Margin="8,0" Foreground="{StaticResource Line3}" FontSize="{StaticResource FontSizeMicro}"/>
@@ -632,9 +713,15 @@
                             <TextBlock Text="{loc:Loc editor.hint.multiselect}" Style="{StaticResource HintText}"
                                        Foreground="{StaticResource Fg3}" FontSize="{StaticResource FontSizeMicro}"/>
                             <TextBlock Text="·" Margin="8,0" Foreground="{StaticResource Line3}" FontSize="{StaticResource FontSizeMicro}"/>
+                            <TextBlock Text="{loc:Loc editor.hint.nudge}" Style="{StaticResource HintText}"
+                                       Foreground="{StaticResource Fg3}" FontSize="{StaticResource FontSizeMicro}"/>
+                            <TextBlock Text="·" Margin="8,0" Foreground="{StaticResource Line3}" FontSize="{StaticResource FontSizeMicro}"/>
+                            <TextBlock Text="{loc:Loc editor.hint.undo}" Style="{StaticResource HintText}"
+                                       Foreground="{StaticResource Fg3}" FontSize="{StaticResource FontSizeMicro}"/>
+                            <TextBlock Text="·" Margin="8,0" Foreground="{StaticResource Line3}" FontSize="{StaticResource FontSizeMicro}"/>
                             <TextBlock Text="{loc:Loc editor.hint.escape}" Style="{StaticResource HintText}"
                                        Foreground="{StaticResource Fg3}" FontSize="{StaticResource FontSizeMicro}"/>
-                        </StackPanel>
+                        </WrapPanel>
                     </Grid>
                 </Grid>
             </Grid>
@@ -741,8 +828,15 @@
                                             Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="{loc:Loc editor.prop.fontFamily}" Style="{StaticResource PropertyLabel}"/>
                                     <ComboBox ItemsSource="{Binding SelectedItem.FontOptions}"
-                                              ItemTemplate="{StaticResource LabelItemTemplate}"
-                                              SelectedItem="{Binding SelectedItem.SelectedFont, Mode=TwoWay}"/>
+                                              SelectedItem="{Binding SelectedItem.SelectedFont, Mode=TwoWay}"
+                                              MaxDropDownHeight="320">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding Label}"
+                                                           FontFamily="{Binding Value, Converter={StaticResource FontFamilyName}}"/>
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
                                 </StackPanel>
 
                                 <!-- 颜色：hex 输入 + 预设色块（Fg / Muted / Accent）；背景用下面自己的「纯色」 -->
@@ -770,13 +864,49 @@
                                     </ItemsControl>
                                 </StackPanel>
 
-                                <!-- 对齐 -->
+                                <!-- 文本对齐：图标文本按钮（左 / 居中 / 右 / 两端），不再用下拉框 -->
                                 <StackPanel Margin="0,12,0,0"
                                             Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="{loc:Loc common.align}" Style="{StaticResource PropertyLabel}"/>
-                                    <ComboBox ItemsSource="{Binding SelectedItem.AlignOptions}"
-                                              ItemTemplate="{StaticResource LabelItemTemplate}"
-                                              SelectedItem="{Binding SelectedItem.SelectedAlign, Mode=TwoWay}"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8E4;"
+                                                      Command="{Binding SelectedItem.SetAlignCommand}" CommandParameter="Left"
+                                                      IsChecked="{Binding SelectedItem.Align, Converter={StaticResource StringEquals}, ConverterParameter=Left, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.left}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8E3;"
+                                                      Command="{Binding SelectedItem.SetAlignCommand}" CommandParameter="Center"
+                                                      IsChecked="{Binding SelectedItem.Align, Converter={StaticResource StringEquals}, ConverterParameter=Center, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.center}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8E2;"
+                                                      Command="{Binding SelectedItem.SetAlignCommand}" CommandParameter="Right"
+                                                      IsChecked="{Binding SelectedItem.Align, Converter={StaticResource StringEquals}, ConverterParameter=Right, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.right}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}"
+                                                      Command="{Binding SelectedItem.SetAlignCommand}" CommandParameter="Justify"
+                                                      IsChecked="{Binding SelectedItem.Align, Converter={StaticResource StringEquals}, ConverterParameter=Justify, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.justify}">
+                                            <Path Width="14" Height="14" Stretch="Uniform"
+                                                  Data="M2,3 H14 V4.5 H2 Z M2,7.25 H14 V8.75 H2 Z M2,11.5 H14 V13 H2 Z"
+                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
+                                        </ToggleButton>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- 字形：加粗 / 斜体 / 下划线（图标切换按钮） -->
+                                <StackPanel Margin="0,12,0,0"
+                                            Visibility="{Binding SelectedItem.ShowTextAppearance, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="{loc:Loc editor.prop.textStyle}" Style="{StaticResource PropertyLabel}"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8DD;"
+                                                      IsChecked="{Binding SelectedItem.Bold, Mode=TwoWay}"
+                                                      ToolTip="{loc:Loc editor.prop.bold}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8DB;"
+                                                      IsChecked="{Binding SelectedItem.Italic, Mode=TwoWay}"
+                                                      ToolTip="{loc:Loc editor.prop.italic}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8DC;"
+                                                      IsChecked="{Binding SelectedItem.Underline, Mode=TwoWay}"
+                                                      ToolTip="{loc:Loc editor.prop.underline}"/>
+                                    </StackPanel>
                                 </StackPanel>
 
                                 <!-- 格式字符串：只对 Clock / Date 显示 -->
@@ -794,7 +924,14 @@
                                 <StackPanel Margin="0,12,0,0"
                                             Visibility="{Binding SelectedItem.IsStaticText, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="{loc:Loc editor.prop.text}" Style="{StaticResource PropertyLabel}"/>
-                                    <TextBox Text="{Binding SelectedItem.Text, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBox Text="{Binding SelectedItem.Text, UpdateSourceTrigger=PropertyChanged}"
+                                             AcceptsReturn="True" TextWrapping="Wrap"
+                                             MinHeight="72" MaxHeight="180"
+                                             VerticalContentAlignment="Top"
+                                             VerticalScrollBarVisibility="Auto"
+                                             ToolTip="{loc:Loc editor.prop.text.multilineTip}"/>
+                                    <TextBlock Style="{StaticResource HintText}" Margin="0,5,0,0"
+                                               Text="{loc:Loc editor.prop.text.multilineHint}"/>
                                 </StackPanel>
 
                                 <!-- ===== 背景（Kind=Background）：铺满画布，不参与 z-order ===== -->
@@ -1099,9 +1236,28 @@
 
                                 <StackPanel Margin="0,12,0,0">
                                     <TextBlock Text="{loc:Loc common.align}" Style="{StaticResource PropertyLabel}"/>
-                                    <ComboBox ItemsSource="{Binding AlignOptions}"
-                                              ItemTemplate="{StaticResource LabelItemTemplate}"
-                                              SelectedItem="{Binding MultiSelectedAlign, Mode=TwoWay}"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8E4;"
+                                                      Command="{Binding SetMultiAlignCommand}" CommandParameter="Left"
+                                                      IsChecked="{Binding MultiAlignValue, Converter={StaticResource StringEquals}, ConverterParameter=Left, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.left}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8E3;"
+                                                      Command="{Binding SetMultiAlignCommand}" CommandParameter="Center"
+                                                      IsChecked="{Binding MultiAlignValue, Converter={StaticResource StringEquals}, ConverterParameter=Center, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.center}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}" Content="&#xE8E2;"
+                                                      Command="{Binding SetMultiAlignCommand}" CommandParameter="Right"
+                                                      IsChecked="{Binding MultiAlignValue, Converter={StaticResource StringEquals}, ConverterParameter=Right, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.right}"/>
+                                        <ToggleButton Style="{StaticResource IconToggleButton}"
+                                                      Command="{Binding SetMultiAlignCommand}" CommandParameter="Justify"
+                                                      IsChecked="{Binding MultiAlignValue, Converter={StaticResource StringEquals}, ConverterParameter=Justify, Mode=OneWay}"
+                                                      ToolTip="{loc:Loc align.justify}">
+                                            <Path Width="14" Height="14" Stretch="Uniform"
+                                                  Data="M2,3 H14 V4.5 H2 Z M2,7.25 H14 V8.75 H2 Z M2,11.5 H14 V13 H2 Z"
+                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
+                                        </ToggleButton>
+                                    </StackPanel>
                                 </StackPanel>
                             </StackPanel>
                         </Grid>

@@ -40,13 +40,14 @@ public sealed record VideoStretchOption(string Value, string Label);
 /// </summary>
 public sealed class ComponentItemViewModel : ObservableObject
 {
-    private static readonly string[] AlignValues = ["Left", "Center", "Right"];
+    private static readonly string[] AlignValues = ["Left", "Center", "Right", "Justify"];
 
     private static AlignOption[] AlignChoiceList =>
     [
         new("Left", Loc.Get("align.left")),
         new("Center", Loc.Get("align.center")),
         new("Right", Loc.Get("align.right")),
+        new("Justify", Loc.Get("align.justify")),
     ];
 
     /// <summary>对齐候选项：所有组件共用一套，属性面板与多选共有属性都从这里取。</summary>
@@ -75,6 +76,47 @@ public sealed class ComponentItemViewModel : ObservableObject
         new("DengXian", Loc.Get("editor.font.dengxian")),
         new("Microsoft JhengHei", Loc.Get("editor.font.jhenghei")),
     ];
+
+    private static IReadOnlyList<string>? _systemFontFamilyNames;
+
+    private static IReadOnlyList<string> SystemFontFamilyNames()
+    {
+        if (_systemFontFamilyNames is not null)
+            return _systemFontFamilyNames;
+
+        try
+        {
+            _systemFontFamilyNames = System.Windows.Media.Fonts.SystemFontFamilies
+                .Select(family => family.Source)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+        }
+        catch
+        {
+            // 字体枚举失败时保留常用字体列表即可，不能让编辑器打不开。
+            _systemFontFamilyNames = Array.Empty<string>();
+        }
+
+        return _systemFontFamilyNames;
+    }
+
+    private static List<FontOption> BuildFontOptions(string? currentFamily)
+    {
+        var options = new List<FontOption>(CommonFonts);
+        var seen = new HashSet<string>(options.Select(o => o.Value), StringComparer.OrdinalIgnoreCase);
+        foreach (var family in SystemFontFamilyNames())
+        {
+            if (seen.Add(family))
+                options.Add(new FontOption(family, family));
+        }
+
+        if (!string.IsNullOrEmpty(currentFamily) && seen.Add(currentFamily))
+            options.Insert(0, new FontOption(currentFamily, Loc.Format("editor.font.currentSuffixFormat", currentFamily)));
+
+        return options;
+    }
 
     private static ColorPreset[] CommonColors =>
     [
@@ -150,9 +192,7 @@ public sealed class ComponentItemViewModel : ObservableObject
         // 对齐值大小写 / 未知值按渲染层同样的规则收敛，避免下拉框选不中当前值
         _component.Align = NormalizeAlign(_component.Align);
 
-        _fontOptions = [.. CommonFonts];
-        if (!_fontOptions.Any(o => string.Equals(o.Value, _component.FontFamily, StringComparison.Ordinal)))
-            _fontOptions.Insert(0, new FontOption(_component.FontFamily, Loc.Format("editor.font.currentSuffixFormat", _component.FontFamily)));
+        _fontOptions = BuildFontOptions(_component.FontFamily);
 
         _xText = FormatNumber(_component.X);
         _yText = FormatNumber(_component.Y);
@@ -161,6 +201,12 @@ public sealed class ComponentItemViewModel : ObservableObject
         _fontSizeText = FormatNumber(_component.FontSize);
         _backgroundOpacityText = FormatNumber(_component.BackgroundOpacity);
         _backgroundBlurText = FormatNumber(_component.BackgroundBlur);
+
+        SetAlignCommand = new RelayCommand<string>(value =>
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                Align = value;
+        });
 
         SetColorCommand = new RelayCommand<string>(value =>
         {
@@ -183,6 +229,8 @@ public sealed class ComponentItemViewModel : ObservableObject
     public event EventHandler? ModelChanged;
 
     public LockScreenComponent Model => _component;
+
+    public RelayCommand<string> SetAlignCommand { get; }
 
     public RelayCommand<string> SetColorCommand { get; }
 
@@ -431,6 +479,45 @@ public sealed class ComponentItemViewModel : ObservableObject
             _component.Align = next;
             OnPropertyChanged();
             OnPropertyChanged(nameof(SelectedAlign));
+            MarkChanged();
+        }
+    }
+
+    public bool Bold
+    {
+        get => _component.Bold;
+        set
+        {
+            if (_component.Bold == value)
+                return;
+            _component.Bold = value;
+            OnPropertyChanged();
+            MarkChanged();
+        }
+    }
+
+    public bool Italic
+    {
+        get => _component.Italic;
+        set
+        {
+            if (_component.Italic == value)
+                return;
+            _component.Italic = value;
+            OnPropertyChanged();
+            MarkChanged();
+        }
+    }
+
+    public bool Underline
+    {
+        get => _component.Underline;
+        set
+        {
+            if (_component.Underline == value)
+                return;
+            _component.Underline = value;
+            OnPropertyChanged();
             MarkChanged();
         }
     }
@@ -1243,6 +1330,7 @@ public sealed class ComponentItemViewModel : ObservableObject
     {
         "center" => "Center",
         "right" => "Right",
+        "justify" => "Justify",
         _ => "Left",
     };
 

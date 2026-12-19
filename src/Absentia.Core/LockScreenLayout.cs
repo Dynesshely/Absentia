@@ -115,8 +115,17 @@ public sealed class LockScreenComponent
     /// <summary>Text 的静态内容（其余 Kind 忽略）。</summary>
     public string? Text { get; set; }
 
-    /// <summary>Left / Center / Right。用字符串是为了让 Core 不依赖 WPF 的 TextAlignment。</summary>
+    /// <summary>Left / Center / Right / Justify（两端对齐）。用字符串是为了让 Core 不依赖 WPF 的 TextAlignment。</summary>
     public string Align { get; set; } = "Left";
+
+    /// <summary>文字是否加粗（对所有文字类组件生效；旧配置缺失=false）。</summary>
+    public bool Bold { get; set; }
+
+    /// <summary>文字是否倾斜（旧配置缺失=false）。</summary>
+    public bool Italic { get; set; }
+
+    /// <summary>文字是否带下划线（旧配置缺失=false）。</summary>
+    public bool Underline { get; set; }
 
     public bool Visible { get; set; } = true;
 

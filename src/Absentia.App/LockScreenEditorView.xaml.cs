@@ -752,4 +752,14 @@ public partial class LockScreenEditorView : UserControl
 
     private static DependencyObject? ParentOf(DependencyObject node) =>
         node is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(node) : null;
+
+    private void ManageProfiles_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel?.Owner is not { } owner)
+            return;
+
+        var dialog = new LockScreenProfileManagerWindow(owner) { Owner = Window.GetWindow(this) };
+        dialog.ShowDialog();
+    }
+
 }

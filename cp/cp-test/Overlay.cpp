@@ -860,8 +860,13 @@ struct LayoutComponent
     COLORREF color = RGB(0xE7, 0xE9, 0xEC);
     std::wstring format;   // Clock / Date 的 .NET 格式串
     std::wstring text;     // Text 的静态内容
-    int align = 0;         // 0=Left 1=Center 2=Right
+    int align = 0;         // 0=Left 1=Center 2=Right 3=Justify
     bool visible = true;
+    // 文本样式（与 C# LockScreenComponent.Bold/Italic/Underline 对应，JSON 小驼峰；
+    // 旧配置没有这些键时全部 false，渲染保持原有行为）
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
 
     // ---- 背景专用（只有 kind == CK_Background 使用；其余 kind 忽略）----
     int backgroundMode = 0;                 // 0=none 1=color 2=image 3=wallpaperEngine
@@ -1181,6 +1186,8 @@ struct FontEntry
     std::wstring face;
     int height;
     int weight;
+    bool italic;
+    bool underline;
     bool grayscale;
     HFONT font;
 };
@@ -1197,13 +1204,15 @@ static void ClearFontCache()
     g_fonts.clear();
 }
 
-// height 传负数＝字符高度（em size），与 WPF 的 FontSize 语义一致
-static HFONT GetFont(const std::wstring& family, int height, int weight)
+// height 传负数＝字符高度（em size），与 WPF 的 FontSize 语义一致。
+// italic / underline 进入缓存键；旧的普通调用传 false, false 时与原来的字体完全相同。
+static HFONT GetFont(const std::wstring& family, int height, int weight, bool italic, bool underline)
 {
     const std::wstring face = FirstFamilyName(family);
     for (const auto& e : g_fonts)
     {
-        if (e.height == height && e.weight == weight && e.grayscale == g_grayscaleText &&
+        if (e.height == height && e.weight == weight && e.italic == italic &&
+            e.underline == underline && e.grayscale == g_grayscaleText &&
             _wcsicmp(e.face.c_str(), face.c_str()) == 0)
             return e.font;
     }
@@ -1212,13 +1221,14 @@ static HFONT GetFont(const std::wstring& family, int height, int weight)
     if (height < -4000) height = -4000;
 
     const DWORD quality = g_grayscaleText ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY;
-    HFONT font = CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+    HFONT font = CreateFontW(height, 0, 0, 0, weight, italic ? TRUE : FALSE,
+        underline ? TRUE : FALSE, FALSE, DEFAULT_CHARSET,
         OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, quality,
         DEFAULT_PITCH | FF_DONTCARE, face.c_str());
     if (!font)
         font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
-    FontEntry entry = { face, height, weight, g_grayscaleText, font };
+    FontEntry entry = { face, height, weight, italic, underline, g_grayscaleText, font };
     g_fonts.push_back(entry);
     return font;
 }
@@ -1250,6 +1260,13 @@ static std::string JStr(const nlohmann::json& j, const char* key)
     if (it == j.end() || !it->is_string())
         return std::string();
     return it->get<std::string>();
+}
+
+// 只接受 JSON bool；缺失 / null / 字符串 / 数字等一律按 false（与 C# 的 bool 默认值一致）。
+static bool JBool(const nlohmann::json& j, const char* key)
+{
+    auto it = j.find(key);
+    return it != j.end() && it->is_boolean() && it->get<bool>();
 }
 
 static int ParseKind(const std::string& text)
@@ -1297,6 +1314,7 @@ static int ParseAlign(const std::string& text)
     }
     if (align == "center") return 1;
     if (align == "right") return 2;
+    if (align == "justify" || align == "justified") return 3;
     return 0;
 }
 
@@ -1513,6 +1531,9 @@ static bool ParseLayout(const std::string& text, LockLayout& out, std::wstring& 
             c.format = Utf8ToWide(JStr(jc, "format"));
             c.text = Utf8ToWide(JStr(jc, "text"));
             c.align = ParseAlign(JStr(jc, "align"));
+            c.bold = JBool(jc, "bold");
+            c.italic = JBool(jc, "italic");
+            c.underline = JBool(jc, "underline");
 
             auto visible = jc.find("visible");
             if (visible != jc.end() && visible->is_boolean())
@@ -1929,9 +1950,17 @@ static std::wstring ComponentText(const LayoutComponent& c, const SYSTEMTIME& st
     }
 }
 
+static bool IsJustifySpace(wchar_t ch)
+{
+    return ch == L' ' || ch == L'\u3000';
+}
+
 // 单行文字：按 align 在 [x, x+boxW) 里定位。不用 DrawTextW 是因为 Canvas 里的 TextBlock 不裁剪，
 // 文本超宽时 WPF 会溢出显示，DrawTextW 会把它裁掉。
-static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, int align)
+// align == 3（Justify）：非末行把多出来的宽度按空格数平均摊开；末行保持左对齐。
+// 行内没有空格、或文字本身已经超宽时也退回左对齐（不压缩）。
+static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, int align,
+    bool lastLine = true)
 {
     if (text.empty())
         return;
@@ -1940,6 +1969,60 @@ static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, i
     if (!GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &size))
         return;
 
+    if (align == 3)
+    {
+        if (!lastLine && boxW > size.cx)
+        {
+            int spaces = 0;
+            for (wchar_t ch : text)
+                if (IsJustifySpace(ch))
+                    ++spaces;
+
+            const int extra = boxW - size.cx;
+            if (spaces > 0 && extra > 0)
+            {
+                const int perSpace = extra / spaces;
+                int remaining = extra % spaces;
+                int cx = x;
+                size_t i = 0;
+                while (i < text.size())
+                {
+                    size_t j = i;
+                    while (j < text.size() && !IsJustifySpace(text[j]))
+                        ++j;
+                    if (j > i)
+                    {
+                        SIZE run = {};
+                        if (GetTextExtentPoint32W(dc, text.c_str() + i, (int)(j - i), &run))
+                        {
+                            TextOutW(dc, cx, y, text.c_str() + i, (int)(j - i));
+                            cx += run.cx;
+                        }
+                    }
+                    while (j < text.size() && IsJustifySpace(text[j]))
+                    {
+                        SIZE space = {};
+                        if (GetTextExtentPoint32W(dc, text.c_str() + j, 1, &space))
+                        {
+                            TextOutW(dc, cx, y, text.c_str() + j, 1);
+                            cx += space.cx;
+                        }
+                        // 余数从前往后各 +1 px，保证行尾正好落在 x + boxW。
+                        cx += perSpace + (remaining > 0 ? 1 : 0);
+                        if (remaining > 0)
+                            --remaining;
+                        ++j;
+                    }
+                    i = j;
+                }
+                return;
+            }
+        }
+        // 末行 / 单行 / 没有可扩张的空格：Justify 语义下按左对齐。
+        TextOutW(dc, x, y, text.c_str(), (int)text.size());
+        return;
+    }
+
     int dx = x;
     if (align == 1)
         dx = x + (boxW - size.cx) / 2;
@@ -1947,6 +2030,30 @@ static void TextLine(HDC dc, const std::wstring& text, int x, int y, int boxW, i
         dx = x + boxW - size.cx;
 
     TextOutW(dc, dx, y, text.c_str(), (int)text.size());
+}
+
+// Text 里的换行按 WPF TextBlock 的语义拆成多行：\r\n / \r / \n 都算一次换行。
+static std::vector<std::wstring> SplitTextLines(const std::wstring& text)
+{
+    std::vector<std::wstring> lines;
+    std::wstring line;
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const wchar_t ch = text[i];
+        if (ch == L'\r' || ch == L'\n')
+        {
+            if (ch == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n')
+                ++i;
+            lines.push_back(line);
+            line.clear();
+        }
+        else
+        {
+            line.push_back(ch);
+        }
+    }
+    lines.push_back(line);
+    return lines;
 }
 
 // 一段圆角矩形的路径：四段 AddArc 拼起来，半径按像素取整，四角几何完全相同。
@@ -2073,21 +2180,21 @@ static void PaintHintCard(HDC dc, const LayoutComponent& c, int x, int y, int w,
     int ty = y + padY;
 
     // 第一行：标题（SemiBold，组件字号）
-    HFONT titleFont = GetFont(c.fontFamily, -(int)lround(c.fontSize * scale), FW_SEMIBOLD);
+    HFONT titleFont = GetFont(c.fontFamily, -(int)lround(c.fontSize * scale), FW_SEMIBOLD, false, false);
     SelectObject(dc, titleFont);
     SetTextColor(dc, baseColor);
     TextLine(dc, L"无法恢复？", tx, ty, textWidth, 0);
     ty += FontLineHeight(dc, titleFont) + (int)lround(HINT_TITLE_GAP * scale);
 
     // 第二行（高亮）：逃生按键序列，字号比正文大 2.5
-    HFONT keyFont = GetFont(c.fontFamily, -(int)lround((c.fontSize + HINT_KEY_FONT_DELTA) * scale), FW_SEMIBOLD);
+    HFONT keyFont = GetFont(c.fontFamily, -(int)lround((c.fontSize + HINT_KEY_FONT_DELTA) * scale), FW_SEMIBOLD, false, false);
     SelectObject(dc, keyFont);
     SetTextColor(dc, accent);
     TextLine(dc, GetLayout().escapeHint, tx, ty, textWidth, 0);
     ty += FontLineHeight(dc, keyFont) + (int)lround(HINT_FOOTNOTE_GAP * scale);
 
     // 第三行：兜底手段，字号比正文小 0.5
-    HFONT footFont = GetFont(c.fontFamily, -(int)lround((c.fontSize + HINT_FOOT_FONT_DELTA) * scale), FW_NORMAL);
+    HFONT footFont = GetFont(c.fontFamily, -(int)lround((c.fontSize + HINT_FOOT_FONT_DELTA) * scale), FW_NORMAL, false, false);
     SelectObject(dc, footFont);
     SetTextColor(dc, baseColor);
     TextLine(dc, L"或 Ctrl+Alt+Del 后用系统密码解锁", tx, ty, textWidth, 0);
@@ -4572,12 +4679,32 @@ static void PaintFrame(HDC dc, const RECT& rc)
         if (text.empty())
             continue;
 
-        // 字重与 WPF 的 ComponentKindFontWeightConverter 一致：Clock / Status 是 Light
-        const int weight = (c.kind == CK_Clock || c.kind == CK_Status) ? FW_LIGHT : FW_NORMAL;
-        HFONT font = GetFont(c.fontFamily, -(int)lround(c.fontSize * scale), weight);
+        // 字重与 WPF 的 ComponentKindFontWeightConverter 一致：Clock / Status 是 Light；
+        // 组件级 bold 优先，覆盖 Light/Normal，统一用 FW_BOLD。
+        int weight = (c.kind == CK_Clock || c.kind == CK_Status) ? FW_LIGHT : FW_NORMAL;
+        if (c.bold)
+            weight = FW_BOLD;
+        HFONT font = GetFont(c.fontFamily, -(int)lround(c.fontSize * scale), weight, c.italic, c.underline);
         HGDIOBJ oldFont = SelectObject(dc, font);
         SetTextColor(dc, c.hasColor ? c.color : BlendOnBg(FG_ARGB, OVERLAY_BG));
-        TextLine(dc, text, px, py, pw, c.align);
+
+        // 单行仍走原来的绘制路径（结果与加多行之前逐像素一致）；含换行时逐行按 align 排，
+        // 行高取当前字体 GetTextMetrics 的 tmHeight。Justify 只拉伸非末行，末行左对齐。
+        const std::vector<std::wstring> lines = SplitTextLines(text);
+        if (lines.size() == 1)
+        {
+            TextLine(dc, lines[0], px, py, pw, c.align);
+        }
+        else
+        {
+            const int lineHeight = FontLineHeight(dc, font);
+            int lineY = py;
+            for (size_t i = 0; i < lines.size(); ++i)
+            {
+                TextLine(dc, lines[i], px, lineY, pw, c.align, i + 1 == lines.size());
+                lineY += lineHeight;
+            }
+        }
         SelectObject(dc, oldFont);
     }
 }

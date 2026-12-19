@@ -65,6 +65,10 @@ public class LockScreenComponentFactoryTests
     public void Clone_copies_every_field_and_keeps_the_original_untouched()
     {
         var original = LockScreenLayout.Default().Components[1];
+        original.Align = "Justify";
+        original.Bold = true;
+        original.Italic = true;
+        original.Underline = true;
         var clone = LockScreenComponentFactory.Clone(original);
 
         Assert.NotSame(original, clone);
@@ -80,6 +84,9 @@ public class LockScreenComponentFactoryTests
         Assert.Equal(original.Format, clone.Format);
         Assert.Equal(original.Text, clone.Text);
         Assert.Equal(original.Align, clone.Align);
+        Assert.Equal(original.Bold, clone.Bold);
+        Assert.Equal(original.Italic, clone.Italic);
+        Assert.Equal(original.Underline, clone.Underline);
         Assert.Equal(original.Visible, clone.Visible);
 
         // 改副本不能影响原件（设置窗口「取消」依赖这一点）
@@ -87,12 +94,20 @@ public class LockScreenComponentFactoryTests
         clone.FontSize = 12;
         clone.Format = "HH:mm:ss";
         clone.Color = "#000000";
+        clone.Align = "Right";
+        clone.Bold = false;
+        clone.Italic = false;
+        clone.Underline = false;
         clone.Visible = false;
 
         Assert.Equal(64d, original.X);
         Assert.Equal(64d, original.FontSize);
         Assert.Equal("HH:mm", original.Format);
         Assert.Equal("#E7E9EC", original.Color);
+        Assert.Equal("Justify", original.Align);
+        Assert.True(original.Bold);
+        Assert.True(original.Italic);
+        Assert.True(original.Underline);
         Assert.True(original.Visible);
     }
 

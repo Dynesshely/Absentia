@@ -38,16 +38,59 @@ public partial class LockScreenEditorWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape)
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+
+            // Esc 的第一处理人是编辑器视图：属性面板开着就只关面板、框选进行中就只取消框选，
+            // 都没有才退出编辑器（窗口自己不做「是否在编辑」的判断）。
+            if (Editor.TryHandleEscape())
+                return;
+
+            Close();
+            return;
+        }
+
+        if (DataContext is not LockScreenEditorViewModel vm)
+            return;
+        // 正在文本框里打字 / 在下拉框里选择时，把方向键与 Ctrl+Z 留给控件自己。
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase
+            or System.Windows.Controls.ComboBox
+            or System.Windows.Controls.ComboBoxItem
+            or System.Windows.Controls.PasswordBox)
             return;
 
-        e.Handled = true;
+        var modifiers = Keyboard.Modifiers;
+        var ctrl = (modifiers & ModifierKeys.Control) != 0;
+        if (ctrl && e.Key == Key.Z)
+        {
+            e.Handled = true;
+            var command = (modifiers & ModifierKeys.Shift) != 0 ? vm.RedoCommand : vm.UndoCommand;
+            if (command.CanExecute(null))
+                command.Execute(null);
+            return;
+        }
+        if (ctrl && e.Key == Key.Y)
+        {
+            e.Handled = true;
+            if (vm.RedoCommand.CanExecute(null))
+                vm.RedoCommand.Execute(null);
+            return;
+        }
 
-        // Esc 的第一处理人是编辑器视图：属性面板开着就只关面板、框选进行中就只取消框选，
-        // 都没有才退出编辑器（窗口自己不做「是否在编辑」的判断）。
-        if (Editor.TryHandleEscape())
+        if (modifiers != ModifierKeys.None && modifiers != ModifierKeys.Shift)
             return;
 
-        Close();
+        var step = (modifiers & ModifierKeys.Shift) != 0 ? 10d : 1d;
+        var (dx, dy) = e.Key switch
+        {
+            Key.Left => (-step, 0d),
+            Key.Right => (step, 0d),
+            Key.Up => (0d, -step),
+            Key.Down => (0d, step),
+            _ => (0d, 0d),
+        };
+        if ((dx != 0 || dy != 0) && vm.NudgeSelection(dx, dy))
+            e.Handled = true;
     }
 }

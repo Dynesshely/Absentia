@@ -30,7 +30,7 @@ namespace Absentia.App.ViewModels;
 /// 位置由 <see cref="PlacePropertyPanel"/> 按窗口大小避让边缘。</item>
 /// </list>
 /// </summary>
-public sealed class LockScreenEditorViewModel : ObservableObject
+public sealed partial class LockScreenEditorViewModel : ObservableObject
 {
     private static ComponentKindOption[] Kinds =>
     [
@@ -153,6 +153,9 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         SaveCommand = new RelayCommand(Save);
         AlignCommand = new RelayCommand<string>(AlignSelection, _ => HasSelection);
         DistributeCommand = new RelayCommand<string>(DistributeSelection, _ => SelectionCount >= 3);
+        UndoCommand = new RelayCommand(Undo, () => CanUndo);
+        RedoCommand = new RelayCommand(Redo, () => CanRedo);
+        SetMultiAlignCommand = new RelayCommand<string>(SetMultiAlign);
 
         // 抓帧是后台活，结果要回到 UI 线程；这里必须拿到「真正在跑消息泵」的那个 Dispatcher
         _dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
@@ -169,6 +172,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
 
         RefreshPreviews();
         RefreshCanvasBackground();
+        ResetHistory();
 
         // 诊断：构造本身花了多久（附件 / 背景 / 视频帧请求都在这一步发起）
         Log.Info($"编辑器：ViewModel 构造完成，用时 {_sinceCreated.Elapsed.TotalMilliseconds:F0} ms");
@@ -207,6 +211,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         StatusText = statusText ?? Loc.Get("editor.status.profileLoaded");
         StatusIsError = false;
         Log.Info($"编辑器：已加载锁屏配置（{Components.Count} 个组件）");
+        ResetHistory();
     }
 
     // ---------------- 画布 ----------------
@@ -787,6 +792,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(PreviewCanvasHeight));
         RefreshCanvasVideoBounds();
         IsDirty = true;
+        ResetHistory();
     }
 
     /// <summary>把当前编辑结果导出成布局模型。组件逐个复制，外部的设置对象拿到的是快照。</summary>
@@ -1384,6 +1390,8 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         // 背景组件的任何字段变化都要重算画布背景层（换模式 / 换图片 / 拖透明度）
         if (sender is ComponentItemViewModel { IsBackground: true })
             RefreshCanvasBackground();
+
+        RecordHistoryChange();
     }
 
     private void AddSelectedKind()
@@ -1402,6 +1410,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         IsDirty = true;
         StatusText = Loc.Format("editor.status.addedFormat", item.KindLabel);
         StatusIsError = false;
+        RecordHistoryChange();
     }
 
     /// <summary>工具条「背景」：没有就加一个，有就选中它，避免用户点两次。</summary>
@@ -1424,6 +1433,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         IsDirty = true;
         StatusText = Loc.Get("editor.status.backgroundAdded");
         StatusIsError = false;
+        RecordHistoryChange();
     }
 
     /// <summary>
@@ -1459,6 +1469,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         IsDirty = true;
         StatusText = Loc.Format("editor.status.deletedFormat", summary);
         StatusIsError = false;
+        RecordHistoryChange();
     }
 
     private void ResetToDefault()
@@ -1482,6 +1493,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         IsDirty = true;
         StatusText = Loc.Get("editor.status.reset");
         StatusIsError = false;
+        RecordHistoryChange();
     }
 
     private void Save()
@@ -1564,6 +1576,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(MultiFontSizeText));
         OnPropertyChanged(nameof(MultiColor));
         OnPropertyChanged(nameof(MultiSelectedAlign));
+        OnPropertyChanged(nameof(MultiAlignValue));
         OnPropertyChanged(nameof(MultiVisible));
         OnPropertyChanged(nameof(MultiSelectionKindsText));
     }
@@ -1626,6 +1639,48 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         }
     }
 
+    /// <summary>多选：各组件共有的文本对齐值；不一致时为 null。</summary>
+    public string? MultiAlignValue => _selection.Count == 0 ? null : CommonValue(item => item.Align);
+
+    /// <summary>多选时点对齐图标：给选中的全部组件设置同一个文本对齐。</summary>
+    public RelayCommand<string> SetMultiAlignCommand { get; private set; } = null!;
+
+    private void SetMultiAlign(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || _selection.Count == 0)
+            return;
+
+        foreach (var item in _selection)
+            item.Align = value;
+        NotifyMultiSelectionProperties();
+        RecordHistoryChange();
+    }
+
+    /// <summary>
+    /// 方向键微调：所有选中组件按设计像素平移。dx/dy 为 1 是普通方向键，10 是 Shift+方向键。
+    /// 返回 false 表示当前没有可移动的选中项（调用方不吞键）。
+    /// </summary>
+    public bool NudgeSelection(double dx, double dy)
+    {
+        if (_selection.Count == 0)
+            return false;
+
+        foreach (var item in _selection)
+        {
+            item.X += dx;
+            item.Y += dy;
+        }
+
+        IsDirty = true;
+        StatusText = Loc.Format("editor.status.nudgedFormat", FormatNumber(dx), FormatNumber(dy));
+        StatusIsError = false;
+        RecordHistoryChange();
+        return true;
+    }
+
+    private static string FormatNumber(double value) =>
+        value.ToString("0.##", CultureInfo.InvariantCulture);
+
     private void AlignSelection(string? mode)
     {
         if (_selection.Count == 0 || string.IsNullOrWhiteSpace(mode))
@@ -1639,6 +1694,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         IsDirty = true;
         StatusText = Loc.Format("editor.status.alignedFormat", AlignLabel(mode), SelectionSummary);
         StatusIsError = false;
+        RecordHistoryChange();
     }
 
     /// <summary>单选：相对于画布对齐。</summary>
@@ -1743,6 +1799,7 @@ public sealed class LockScreenEditorViewModel : ObservableObject
         IsDirty = true;
         StatusText = Loc.Format("editor.status.distributedFormat", vertical ? Loc.Get("editor.vertical") : Loc.Get("editor.horizontal"), SelectionSummary);
         StatusIsError = false;
+        RecordHistoryChange();
     }
 
     private static string AlignLabel(string mode) => mode switch

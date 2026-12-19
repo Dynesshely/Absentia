@@ -1247,6 +1247,60 @@ public CameraDevice? SelectedCameraDevice
         RaiseLockScreenProfileCommands();
     }
 
+    /// <summary>
+    /// 重命名当前选中的锁屏配置（供编辑器里的「管理锁屏配置」对话框使用）。
+    /// 成功时落盘并返回 true；失败时 error 是已本地化的原因。
+    /// </summary>
+    public bool TryRenameSelectedLockScreenProfile(string newName, out string error)
+    {
+        error = string.Empty;
+        var profile = _selectedLockScreenProfile;
+        if (profile is null)
+        {
+            error = Loc.Get("settings.layout.profiles.nameEmpty");
+            return false;
+        }
+
+        var name = (newName ?? string.Empty).Trim();
+        if (name.Length == 0)
+        {
+            error = Loc.Get("settings.layout.profiles.nameEmpty");
+            return false;
+        }
+        if (name.Length > LockScreenProfileManager.MaxNameLength)
+        {
+            error = Loc.Format("settings.layout.profiles.nameTooLongFormat", LockScreenProfileManager.MaxNameLength);
+            return false;
+        }
+        if (LockScreenProfiles.Any(p => !ReferenceEquals(p, profile)
+                && string.Equals((p.Name ?? string.Empty).Trim(), name, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = Loc.Get("settings.layout.profiles.nameDuplicate");
+            return false;
+        }
+
+        if (string.Equals(profile.Name, name, StringComparison.Ordinal))
+            return true;
+
+        var previous = profile.Name;
+        profile.Name = name;
+        try
+        {
+            _store.Save(_settings);
+            _applier.ApplySettings();
+        }
+        catch (Exception ex)
+        {
+            profile.Name = previous;
+            error = Loc.Get("settings.layout.profiles.saveFailedPrefix") + ex.Message;
+            return false;
+        }
+
+        StatusText = Loc.Format("settings.layout.profiles.renamedFormat", name);
+        StatusIsError = false;
+        return true;
+    }
+
     private void CreateLockScreenProfileCopy()
     {
         if (LockScreenProfiles.Count >= LockScreenProfileManager.MaxProfiles)

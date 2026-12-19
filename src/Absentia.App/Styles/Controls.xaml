@@ -1393,6 +1393,57 @@
         </Setter>
     </Style>
 
+    <!-- 带子菜单的托盘菜单项：主菜单模板没有 Popup，这里给「锁屏配置」专用模板；
+         右侧 chevron 表示还有二级菜单。子菜单项仍用上面的默认样式。 -->
+    <Style x:Key="TrayMenuSubmenuItemStyle" TargetType="MenuItem"
+           BasedOn="{StaticResource {x:Type MenuItem}}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Grid>
+                        <Border x:Name="Bd" Background="Transparent"
+                                CornerRadius="{StaticResource RadiusSm}"
+                                Padding="10,6"
+                                SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"
+                                                  VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SubmenuArrow" Grid.Column="1" Text="&#xE76C;"
+                                           FontFamily="{StaticResource GlyphFont}" FontSize="9"
+                                           Foreground="{StaticResource Fg3}"
+                                           VerticalAlignment="Center" Margin="20,0,0,0"/>
+                            </Grid>
+                        </Border>
+                        <Popup x:Name="PART_Popup" Placement="Right" AllowsTransparency="True" Focusable="False"
+                               PopupAnimation="None"
+                               PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                               IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                            <Border Background="{StaticResource BgRaised}" BorderBrush="{StaticResource Line2}"
+                                    BorderThickness="1" CornerRadius="{StaticResource RadiusLg}"
+                                    Padding="6,4" SnapsToDevicePixels="True">
+                                <StackPanel IsItemsHost="True" MinWidth="160"/>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgHover}"/>
+                            <Setter TargetName="SubmenuArrow" Property="Foreground" Value="{StaticResource Fg}"/>
+                        </Trigger>
+                        <Trigger Property="IsSubmenuOpen" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgHover}"/>
+                            <Setter TargetName="SubmenuArrow" Property="Foreground" Value="{StaticResource Fg}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 危险菜单项：文字用危险色，悬停给 12% 危险底（不是白底） -->
     <Style x:Key="TrayMenuDangerItemStyle" TargetType="MenuItem"
            BasedOn="{StaticResource {x:Type MenuItem}}">

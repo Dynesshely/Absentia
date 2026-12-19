@@ -217,6 +217,8 @@ public sealed class TrayHost : IDisposable
 
         var activeId = ActiveLockScreenProfileIdProvider?.Invoke();
         var root = new MenuItem { Header = Loc.Get("tray.menu.lockScreens") };
+        if (Application.Current?.TryFindResource("TrayMenuSubmenuItemStyle") is Style submenuStyle)
+            root.Style = submenuStyle;
         foreach (var profile in profiles)
         {
             var id = profile.Id;
