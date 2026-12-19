@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "已微調：水平 {0}，垂直 {1}",
   "settings.layout.profiles.renamedFormat": "已重新命名為「{0}」",
   "editor.hint.nudge": "方向鍵微調 · Shift×10",
-  "editor.hint.undo": "Ctrl+Z 復原 · Ctrl+Y 重做"
+  "editor.hint.undo": "Ctrl+Z 復原 · Ctrl+Y 重做",
+  "overlay.escape.previewHintFormat": "按 {0} 離開預覽",
+  "mode.preview.label": "預覽模式",
+  "editor.preview.button": "預覽",
+  "editor.preview.tip": "用目前編輯中的版面全螢幕預覽（按解除按鍵序列返回；預覽不會透過人臉辨識解鎖）",
+  "editor.preview.unavailable": "目前的環境不支援鎖定畫面預覽。",
+  "editor.preview.uiThread": "請在介面執行緒啟動預覽。",
+  "editor.preview.already": "鎖定畫面預覽已在進行中。",
+  "editor.preview.locked": "目前處於鎖定畫面，無法啟動預覽。",
+  "editor.status.previewStarted": "鎖定畫面預覽已啟動，按解除按鍵序列返回編輯器。",
+  "editor.status.previewFailedPrefix": "無法啟動鎖定畫面預覽："
 }

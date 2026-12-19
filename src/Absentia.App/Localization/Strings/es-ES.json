@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "Ajustado: horizontal {0}, vertical {1}",
   "settings.layout.profiles.renamedFormat": "Se ha cambiado el nombre a «{0}»",
   "editor.hint.nudge": "Flechas para ajustar · Mayús×10",
-  "editor.hint.undo": "Ctrl+Z deshacer · Ctrl+Y rehacer"
+  "editor.hint.undo": "Ctrl+Z deshacer · Ctrl+Y rehacer",
+  "overlay.escape.previewHintFormat": "Pulsa {0} para salir de la vista previa",
+  "mode.preview.label": "Modo de vista previa",
+  "editor.preview.button": "Vista previa",
+  "editor.preview.tip": "Vista previa a pantalla completa de la disposición que estás editando (vuelve con la secuencia de escape; el reconocimiento facial no la desbloquea)",
+  "editor.preview.unavailable": "La vista previa de la pantalla de bloqueo no está disponible en este entorno.",
+  "editor.preview.uiThread": "Inicia la vista previa desde el hilo de la interfaz.",
+  "editor.preview.already": "Ya hay una vista previa de la pantalla de bloqueo en curso.",
+  "editor.preview.locked": "No se puede iniciar la vista previa mientras la pantalla de bloqueo esté activa.",
+  "editor.status.previewStarted": "Vista previa de la pantalla de bloqueo iniciada — usa la secuencia de escape para volver al editor.",
+  "editor.status.previewFailedPrefix": "No se pudo iniciar la vista previa de la pantalla de bloqueo: "
 }

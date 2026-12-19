@@ -151,6 +151,7 @@ public sealed partial class LockScreenEditorViewModel : ObservableObject
         DeleteCommand = new RelayCommand(DeleteSelected, () => HasSelection);
         ResetCommand = new RelayCommand(ResetToDefault);
         SaveCommand = new RelayCommand(Save);
+        PreviewCommand = new RelayCommand(PreviewCurrentLayout);
         AlignCommand = new RelayCommand<string>(AlignSelection, _ => HasSelection);
         DistributeCommand = new RelayCommand<string>(DistributeSelection, _ => SelectionCount >= 3);
         UndoCommand = new RelayCommand(Undo, () => CanUndo);
@@ -401,6 +402,9 @@ public sealed partial class LockScreenEditorViewModel : ObservableObject
     public RelayCommand ResetCommand { get; }
 
     public RelayCommand SaveCommand { get; }
+
+    /// <summary>用当前编辑中的布局（含未保存改动）启动一次全屏锁屏预览。</summary>
+    public RelayCommand PreviewCommand { get; }
 
     /// <summary>对齐命令，参数是 "Left" / "Center" / "Right" / "Top" / "Middle" / "Bottom"。</summary>
     public RelayCommand<string> AlignCommand { get; }
@@ -1494,6 +1498,27 @@ public sealed partial class LockScreenEditorViewModel : ObservableObject
         StatusText = Loc.Get("editor.status.reset");
         StatusIsError = false;
         RecordHistoryChange();
+    }
+
+    private void PreviewCurrentLayout()
+    {
+        if (Owner is null)
+        {
+            StatusText = Loc.Get("editor.preview.unavailable");
+            StatusIsError = true;
+            return;
+        }
+
+        if (Owner.TryStartLockScreenPreview(out var error))
+        {
+            StatusText = Loc.Get("editor.status.previewStarted");
+            StatusIsError = false;
+        }
+        else
+        {
+            StatusText = Loc.Get("editor.status.previewFailedPrefix") + error;
+            StatusIsError = true;
+        }
     }
 
     private void Save()

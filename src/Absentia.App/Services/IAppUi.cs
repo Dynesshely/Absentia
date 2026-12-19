@@ -12,7 +12,7 @@ public interface IAppUi
 {
     void ShowToast(string title, string body, int seconds = 6);
 
-    void ShowOverlay(string escapeHint, string modeLabel = "");
+    void ShowOverlay(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null);
 
     void HideOverlay();
 
@@ -52,8 +52,8 @@ public sealed class AppUiService : IAppUi
 
     public void ShowToast(string title, string body, int seconds = 6) => _toast.Show(title, body, seconds);
 
-    public void ShowOverlay(string escapeHint, string modeLabel = "") =>
-        _overlay.ShowAll(escapeHint, modeLabel, _settings.LockScreen);
+    public void ShowOverlay(string escapeHint, string modeLabel = "", LockScreenLayout? layout = null) =>
+        _overlay.ShowAll(escapeHint, modeLabel, layout ?? _settings.LockScreen);
 
     public void HideOverlay() => _overlay.HideAll();
 

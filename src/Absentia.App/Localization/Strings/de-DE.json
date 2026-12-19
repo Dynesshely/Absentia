@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "Feinjustiert: horizontal {0}, vertikal {1}",
   "settings.layout.profiles.renamedFormat": "In „{0}“ umbenannt",
   "editor.hint.nudge": "Pfeiltasten zum Feinjustieren · Umschalt×10",
-  "editor.hint.undo": "Strg+Z rückgängig · Strg+Y wiederholen"
+  "editor.hint.undo": "Strg+Z rückgängig · Strg+Y wiederholen",
+  "overlay.escape.previewHintFormat": "{0} drücken, um die Vorschau zu beenden",
+  "mode.preview.label": "Vorschaumodus",
+  "editor.preview.button": "Vorschau",
+  "editor.preview.tip": "Vollbild-Vorschau des aktuell bearbeiteten Layouts (mit der Fluchtsequenz zurückkehren; die Gesichtserkennung entsperrt die Vorschau nicht)",
+  "editor.preview.unavailable": "Die Sperrbildschirm-Vorschau ist in dieser Umgebung nicht verfügbar.",
+  "editor.preview.uiThread": "Vorschau aus dem UI-Thread starten.",
+  "editor.preview.already": "Eine Sperrbildschirm-Vorschau läuft bereits.",
+  "editor.preview.locked": "Solange der Sperrbildschirm aktiv ist, kann keine Vorschau gestartet werden.",
+  "editor.status.previewStarted": "Sperrbildschirm-Vorschau gestartet – mit der Fluchtsequenz zum Editor zurückkehren.",
+  "editor.status.previewFailedPrefix": "Sperrbildschirm-Vorschau konnte nicht gestartet werden: "
 }

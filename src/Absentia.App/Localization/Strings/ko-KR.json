@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "미세 조정됨: 가로 {0}, 세로 {1}",
   "settings.layout.profiles.renamedFormat": "“{0}”(으)로 이름을 변경했습니다",
   "editor.hint.nudge": "방향키로 미세 조정 · Shift×10",
-  "editor.hint.undo": "Ctrl+Z 실행 취소 · Ctrl+Y 다시 실행"
+  "editor.hint.undo": "Ctrl+Z 실행 취소 · Ctrl+Y 다시 실행",
+  "overlay.escape.previewHintFormat": "{0} 눌러 미리보기 종료",
+  "mode.preview.label": "미리보기 모드",
+  "editor.preview.button": "미리보기",
+  "editor.preview.tip": "현재 편집 중인 레이아웃의 전체 화면 미리보기(에스케이프 시퀀스로 돌아오며, 미리보기는 얼굴 인식으로 잠금 해제되지 않습니다).",
+  "editor.preview.unavailable": "현재 환경에서는 잠금 화면 미리보기를 사용할 수 없습니다.",
+  "editor.preview.uiThread": "UI 스레드에서 미리보기를 시작하세요.",
+  "editor.preview.already": "잠금 화면 미리보기가 이미 진행 중입니다.",
+  "editor.preview.locked": "현재 잠금 화면 상태여서 미리보기를 시작할 수 없습니다.",
+  "editor.status.previewStarted": "잠금 화면 미리보기가 시작되었습니다 — 에스케이프 시퀀스로 편집기로 돌아가세요.",
+  "editor.status.previewFailedPrefix": "잠금 화면 미리보기 시작 실패: "
 }

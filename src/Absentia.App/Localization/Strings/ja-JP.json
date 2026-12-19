@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "微調整しました：水平 {0}、垂直 {1}",
   "settings.layout.profiles.renamedFormat": "「{0}」に名前を変更しました",
   "editor.hint.nudge": "矢印キーで微調整 · Shift×10",
-  "editor.hint.undo": "Ctrl+Z で元に戻す · Ctrl+Y でやり直す"
+  "editor.hint.undo": "Ctrl+Z で元に戻す · Ctrl+Y でやり直す",
+  "overlay.escape.previewHintFormat": "{0} を押してプレビューを終了",
+  "mode.preview.label": "プレビューモード",
+  "editor.preview.button": "プレビュー",
+  "editor.preview.tip": "現在編集中のレイアウトを全画面でプレビューします（エスケープシーケンスで戻ります。プレビューは顔認識ではロック解除されません）",
+  "editor.preview.unavailable": "この環境ではロック画面プレビューを使用できません。",
+  "editor.preview.uiThread": "UI スレッドからプレビューを開始してください。",
+  "editor.preview.already": "ロック画面プレビューは既に実行中です。",
+  "editor.preview.locked": "ロック画面の表示中はプレビューを開始できません。",
+  "editor.status.previewStarted": "ロック画面プレビューを開始しました。エスケープシーケンスでエディターに戻ります。",
+  "editor.status.previewFailedPrefix": "ロック画面プレビューの開始に失敗しました："
 }

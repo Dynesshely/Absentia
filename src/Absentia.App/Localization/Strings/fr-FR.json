@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "Ajusté : horizontal {0}, vertical {1}",
   "settings.layout.profiles.renamedFormat": "Renommé en « {0} »",
   "editor.hint.nudge": "Flèches pour ajuster · Maj×10",
-  "editor.hint.undo": "Ctrl+Z annuler · Ctrl+Y rétablir"
+  "editor.hint.undo": "Ctrl+Z annuler · Ctrl+Y rétablir",
+  "overlay.escape.previewHintFormat": "Appuyez sur {0} pour quitter l'aperçu",
+  "mode.preview.label": "Mode aperçu",
+  "editor.preview.button": "Aperçu",
+  "editor.preview.tip": "Aperçu plein écran de la disposition en cours d'édition (quittez avec la séquence d'échappement ; la reconnaissance faciale ne déverrouille pas l'aperçu)",
+  "editor.preview.unavailable": "L'aperçu de l'écran de verrouillage n'est pas disponible dans cet environnement.",
+  "editor.preview.uiThread": "Démarrez l'aperçu depuis le thread UI.",
+  "editor.preview.already": "Un aperçu de l'écran de verrouillage est déjà en cours.",
+  "editor.preview.locked": "Impossible de lancer l'aperçu tant que l'écran de verrouillage est actif.",
+  "editor.status.previewStarted": "Aperçu de l'écran de verrouillage lancé — utilisez la séquence d'échappement pour revenir à l'éditeur.",
+  "editor.status.previewFailedPrefix": "Impossible de lancer l'aperçu de l'écran de verrouillage : "
 }

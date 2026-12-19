@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "已微调：水平 {0}，垂直 {1}",
   "settings.layout.profiles.renamedFormat": "已重命名为「{0}」",
   "editor.hint.nudge": "方向键微调 · Shift×10",
-  "editor.hint.undo": "Ctrl+Z 撤销 · Ctrl+Y 重做"
+  "editor.hint.undo": "Ctrl+Z 撤销 · Ctrl+Y 重做",
+  "overlay.escape.previewHintFormat": "按 {0} 退出预览",
+  "mode.preview.label": "预览模式",
+  "editor.preview.button": "预览",
+  "editor.preview.tip": "用当前编辑中的布局全屏预览（按退出序列返回；预览不会通过人脸解锁）",
+  "editor.preview.unavailable": "当前环境不支持锁屏预览。",
+  "editor.preview.uiThread": "请在界面线程启动预览。",
+  "editor.preview.already": "锁屏预览已在进行中。",
+  "editor.preview.locked": "当前正在锁屏，无法启动预览。",
+  "editor.status.previewStarted": "锁屏预览已启动，按退出序列返回编辑器。",
+  "editor.status.previewFailedPrefix": "无法启动锁屏预览："
 }

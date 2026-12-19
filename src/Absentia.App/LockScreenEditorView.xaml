@@ -523,6 +523,9 @@
                                        Foreground="{StaticResource Fg2}" FontSize="{StaticResource FontSizeMicro}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
+                    <Button Content="{loc:Loc editor.preview.button}" Style="{StaticResource ToolbarSecondaryButton}"
+                            Command="{Binding PreviewCommand}"
+                            ToolTip="{loc:Loc editor.preview.tip}"/>
                     <Button Content="{loc:Loc editor.exit}" Style="{StaticResource ToolbarButton}"
                             Click="ExitButton_Click"
                             ToolTip="{loc:Loc editor.exit.tip}"/>

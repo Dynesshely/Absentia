@@ -40,6 +40,12 @@ public interface ISettingsApplier
     void ApplySettings();
 }
 
+/// <summary>编辑器「预览」按钮的宿主能力（AppHost 实现）：用编辑器当前布局直接启动一次预览。</summary>
+public interface ILockScreenPreviewHost
+{
+    bool TryStartLockScreenPreview(LockScreenLayout layout, out string error);
+}
+
 /// <summary>
 /// 设置窗口的 ViewModel：绑定 Settings 的全部可编辑字段，
 /// 校验规则 / 错误文案 / 保存语义与重构前逐条一致，新增的只有：摄像头下拉、启动项、日志、关于页。
@@ -1299,6 +1305,18 @@ public CameraDevice? SelectedCameraDevice
         StatusText = Loc.Format("settings.layout.profiles.renamedFormat", name);
         StatusIsError = false;
         return true;
+    }
+
+    /// <summary>编辑器「预览」：把当前编辑结果（含未保存改动）交给宿主显示，不改 settings。</summary>
+    public bool TryStartLockScreenPreview(out string error)
+    {
+        error = string.Empty;
+        if (_applier is not ILockScreenPreviewHost host)
+        {
+            error = Loc.Get("editor.preview.unavailable");
+            return false;
+        }
+        return host.TryStartLockScreenPreview(LockScreenEditor.ToLayout(), out error);
     }
 
     private void CreateLockScreenProfileCopy()

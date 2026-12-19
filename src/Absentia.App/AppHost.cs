@@ -15,7 +15,7 @@ namespace Absentia.App;
 /// 把配置、抓帧、状态机、遮罩、输入拦截、托盘串起来的宿主。
 /// 检测 / 状态机 / 计时逻辑保持原样；所有界面动作都经 <see cref="IAppUi"/> 出去。
 /// </summary>
-public sealed class AppHost : IDisposable, ISettingsApplier
+public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewHost
 {
     private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     private readonly InputBlocker _blocker = new();
@@ -55,6 +55,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     private int _watchdogTripped;
     private DateTime _lastWatchdogTickUtc = DateTime.UtcNow;
     private int _emergency;
+    private volatile bool _previewActive;
 
     /// <summary>任何形式的保护关闭：用户的 SafeMode、熔断安全态、或已执行过紧急撤销。</summary>
     private bool ProtectionDisabled =>
@@ -108,6 +109,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         _state.StateChanged += OnStateChanged;
         _state.FaceFailLimitReached += OnFaceFailLimitReached;
         _state.Start(DateTime.UtcNow);
+        _blocker.EscapeTriggered += OnBlockerEscapeTriggered;
 
         StartTray();
 
@@ -215,6 +217,14 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         if (_powerSuspended)
         {
             // 挂起后旧抓帧线程可能还会递来一帧（Join 超时）；此时不能上报 present，也不能更新状态机。
+            return;
+        }
+
+        if (_previewActive)
+        {
+            // 预览期间冻结状态机：人脸 / 缺脸都不能触发 ApplyState（否则 Present 会隐藏遮罩 = 人脸解锁）。
+            // 仍然推进观测时间，退出预览后的第一帧不会被当成“观测间隔过大”。
+            _lastObservationUtc = now;
             return;
         }
 
@@ -357,6 +367,12 @@ public sealed class AppHost : IDisposable, ISettingsApplier
     {
         var names = string.Join(" ", _settings.Lock.EscapeSequence);
         return Loc.Format("overlay.escape.hintFormat", names, Loc.Get("overlay.escape.toSystemLock"));
+    }
+
+    private string FormatPreviewEscapeHint()
+    {
+        var names = string.Join(" ", _settings.Lock.EscapeSequence);
+        return Loc.Format("overlay.escape.previewHintFormat", names);
     }
 
     private void ApplyLockMode()
@@ -608,6 +624,13 @@ public sealed class AppHost : IDisposable, ISettingsApplier
 
         _powerSuspended = true;
         var now = DateTime.UtcNow;
+        if (_previewActive)
+        {
+            if (_dispatcher.CheckAccess())
+                EndLockScreenPreview("会话/电源挂起");
+            else
+                _dispatcher.BeginInvoke(() => EndLockScreenPreview("会话/电源挂起"));
+        }
         Log.Info($"{reason}：撤下 present、暂停判定并停止抓帧");
 
         try
@@ -715,6 +738,11 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             return;
 
         Log.Error("紧急撤销保护：" + reason);
+        if (_previewActive)
+        {
+            _previewActive = false;
+            Log.Info("紧急撤销：结束锁屏预览");
+        }
 
         try { _state?.Pause(DateTime.UtcNow); } catch (Exception ex) { Log.Error("紧急撤销：暂停状态机失败：" + ex.Message); }
         try { SupervisorClient.Report(_state?.State ?? PresenceState.Paused, 0); } catch { }
@@ -792,6 +820,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             case SessionSwitchReason.SessionLock:
                 _dispatcher.BeginInvoke(() =>
                 {
+                    if (_previewActive)
+                        EndLockScreenPreview("系统锁屏事件");
+
                     // 自己调用 LockWorkStation 的几条路径已经在锁屏动作之前采过了；这里主要兜底
                     // 用户自己按 Win+L 的情况。事件到达时前台可能已经是 LogonUI，所以允许沿用
                     // 30 秒内的快照，别拿锁屏界面把真实状态盖掉。
@@ -810,6 +841,8 @@ public sealed class AppHost : IDisposable, ISettingsApplier
             case SessionSwitchReason.SessionUnlock:
                 _dispatcher.BeginInvoke(() =>
                 {
+                    if (_previewActive)
+                        EndLockScreenPreview("系统解锁事件");
                     StopWinlogonWeFramePump();
                     _state.MarkSystemUnlocked(DateTime.UtcNow);
                     StartInputStateRestore();
@@ -820,6 +853,8 @@ public sealed class AppHost : IDisposable, ISettingsApplier
                 _dispatcher.BeginInvoke(() =>
                 {
                     // 注销后会话即将结束：撤下遮罩 / 拦截、停止抓帧并释放摄像头，别把东西留在登录界面上。
+                    if (_previewActive)
+                        EndLockScreenPreview("会话注销");
                     Log.Warn("会话注销：停止保护并清理界面");
                     EnterSuspendedProtection("会话注销");
                     StopWinlogonWeFramePump();
@@ -1016,6 +1051,78 @@ public sealed class AppHost : IDisposable, ISettingsApplier
         var name = _settings.LockScreenProfiles.FirstOrDefault(p => p.Id == id)?.Name ?? id;
         Log.Info($"托盘：切换锁屏配置 → {name}");
         _ui.ShowToast(Loc.Get("toast.lockScreenSwitched.title"), Loc.Format("toast.lockScreenSwitched.bodyFormat", name));
+    }
+
+    /// <summary>
+    /// 用当前编辑器里的布局（可含未保存改动）启动全屏锁屏预览。
+    /// 预览不是真实锁定：不写 settings、不改 presence 状态、不走 Winlogon，且强制 hook 模式
+    /// （即使 lock.inputMode=blockInput）以便 Escape 序列仍能退出。
+    /// </summary>
+    public bool TryStartLockScreenPreview(LockScreenLayout layout, out string error)
+    {
+        error = string.Empty;
+        ArgumentNullException.ThrowIfNull(layout);
+
+        if (!_dispatcher.CheckAccess())
+        {
+            error = Loc.Get("editor.preview.uiThread");
+            return false;
+        }
+
+        if (_previewActive && _blocker.IsActive)
+        {
+            error = Loc.Get("editor.preview.already");
+            return false;
+        }
+        if (_previewActive)
+            EndLockScreenPreview("清理残留预览");
+        if (_blocker.IsActive || _state.State == PresenceState.Absent)
+        {
+            error = Loc.Get("editor.preview.locked");
+            return false;
+        }
+
+        try
+        {
+            _previewActive = true;
+            _ui.ShowOverlay(FormatPreviewEscapeHint(), Loc.Get("mode.preview.label"), layout);
+            _blocker.Activate(ParseEscapeSequence(), hardMode: false, lockOnEscape: false);
+            Log.Info("锁屏预览已启动：使用当前编辑器布局，不参与真实状态机与系统锁定");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _previewActive = false;
+            try { _blocker.Deactivate(); } catch { }
+            try { _ui.HideOverlay(); } catch { }
+            Log.Error("启动锁屏预览失败：" + ex);
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>InputBlocker 在 hook 线程上触发；切回 UI 线程关闭预览遮罩。</summary>
+    private void OnBlockerEscapeTriggered()
+    {
+        if (!_previewActive)
+            return;
+        _dispatcher.BeginInvoke(() => EndLockScreenPreview("escape 序列"));
+    }
+
+    /// <summary>结束预览：解除输入拦截、隐藏遮罩、恢复观测计时（不动 presence 状态与 settings）。</summary>
+    public bool EndLockScreenPreview(string reason = "")
+    {
+        if (!_previewActive)
+            return false;
+
+        _previewActive = false;
+        try { _blocker.Deactivate(); }
+        catch (Exception ex) { Log.Warn("结束锁屏预览：解除输入拦截失败：" + ex.Message); }
+        try { _ui.HideOverlay(); }
+        catch (Exception ex) { Log.Warn("结束锁屏预览：隐藏遮罩失败：" + ex.Message); }
+        _lastObservationUtc = DateTime.UtcNow;
+        Log.Info("锁屏预览已结束" + (string.IsNullOrEmpty(reason) ? "" : "：" + reason));
+        return true;
     }
 
     public void ApplySettings()

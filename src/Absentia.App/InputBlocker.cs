@@ -17,6 +17,7 @@ public sealed class InputBlocker : IDisposable
     private Action<InputEvent>? _inputHandler;
     private volatile bool _active;
     private bool _hardMode;
+    private volatile bool _lockOnEscape = true;
 
     // BlockInput 只有调用它的线程能解除（MS 文档）。记录所属线程，跨线程解不了的请求
     // 只能投递到该线程自己的隐藏窗口上，让它自己调 BlockInput(false)。
@@ -28,10 +29,12 @@ public sealed class InputBlocker : IDisposable
     public bool IsActive => _active;
     public bool IsHardMode => _hardMode;
 
-    public void Activate(IReadOnlyList<EscapeInput> sequence, bool hardMode = false)
+    public void Activate(IReadOnlyList<EscapeInput> sequence, bool hardMode = false, bool lockOnEscape = true)
     {
         if (_active)
             return;
+
+        _lockOnEscape = lockOnEscape;
 
         if (hardMode)
         {
@@ -93,6 +96,7 @@ public sealed class InputBlocker : IDisposable
         _inputHandler = null;
         _matcher = null;
         _active = false;
+        _lockOnEscape = true;
         Log.Info("输入拦截已关闭");
     }
 
@@ -177,8 +181,15 @@ public sealed class InputBlocker : IDisposable
         if (!matcher.OnDown(input))
             return;
 
-        Log.Warn("escape 序列命中，转入系统锁屏");
-        NativeMethods.LockWorkStation();
+        if (_lockOnEscape)
+        {
+            Log.Warn("escape 序列命中，转入系统锁屏");
+            NativeMethods.LockWorkStation();
+        }
+        else
+        {
+            Log.Info("escape 序列命中（预览：只通知退出，不进入系统锁屏）");
+        }
         EscapeTriggered?.Invoke();
     }
 

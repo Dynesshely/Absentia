@@ -61,6 +61,18 @@ public partial class LockScreenEditorWindow : Window
             return;
 
         var modifiers = Keyboard.Modifiers;
+
+        // 选中组件后按 Delete 直接删除；焦点在文本框/下拉框时上面的分支已经让给控件自己处理。
+        if (e.Key == Key.Delete && modifiers == ModifierKeys.None)
+        {
+            if (vm.HasSelection && vm.DeleteCommand.CanExecute(null))
+            {
+                e.Handled = true;
+                vm.DeleteCommand.Execute(null);
+            }
+            return;
+        }
+
         var ctrl = (modifiers & ModifierKeys.Control) != 0;
         if (ctrl && e.Key == Key.Z)
         {

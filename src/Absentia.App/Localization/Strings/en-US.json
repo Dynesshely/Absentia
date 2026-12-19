@@ -815,5 +815,15 @@
   "editor.status.nudgedFormat": "Nudged: horizontal {0}, vertical {1}",
   "settings.layout.profiles.renamedFormat": "Renamed to “{0}”",
   "editor.hint.nudge": "Arrow keys nudge · Shift ×10",
-  "editor.hint.undo": "Ctrl+Z undo · Ctrl+Y redo"
+  "editor.hint.undo": "Ctrl+Z undo · Ctrl+Y redo",
+  "overlay.escape.previewHintFormat": "Press {0} to exit preview",
+  "mode.preview.label": "Preview mode",
+  "editor.preview.button": "Preview",
+  "editor.preview.tip": "Full-screen preview of the current editing layout (exit with the escape sequence; face recognition will not unlock it)",
+  "editor.preview.unavailable": "Lock screen preview is not available in this environment.",
+  "editor.preview.uiThread": "Start preview from the UI thread.",
+  "editor.preview.already": "A lock screen preview is already running.",
+  "editor.preview.locked": "Cannot preview while the screen is locked.",
+  "editor.status.previewStarted": "Lock screen preview started — use the escape sequence to return to the editor.",
+  "editor.status.previewFailedPrefix": "Could not start lock screen preview: "
 }
