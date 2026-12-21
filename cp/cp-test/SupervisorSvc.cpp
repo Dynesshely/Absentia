@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "WeFrameShared.h"
+#include "InputGateShared.h"
 #include "LogRotate.h"
 
 #pragma comment(lib, "wtsapi32.lib")
@@ -53,6 +54,17 @@ static DWORD g_overlayPid = 0;
 static volatile LONG g_overlayPidHint = 0;
 // Overlay 主循环每 200ms 发一次 QUERY，这条时间戳就是它的存活心跳
 static volatile LONG64 g_lastOverlayQueryTick = 0;
+
+// ---- InputGate 共享页（服务独占写 lease；Overlay 写点击遥测） ----------------
+static HANDLE g_gateMapping = nullptr;
+static absentia::gate::Page* g_gatePage = nullptr;
+static uint64_t g_gateNextToken = 0;
+static uint64_t g_gateEpisode = 0;
+static bool g_gateAllowedByEpisode = false;   // 当前锁屏 episode 内允许开闸
+static bool g_gateBlockedByPresent = false;   // owner 在场：禁点
+static bool g_gateBlockedByUnlock = false;    // CP 解锁 barrier：禁点
+static bool g_serviceMode = false;            // true = 由 SCM 拉起；false = 手动调试运行
+static volatile bool g_stopRequested = false;
 
 static void Log(const char* fmt, ...)
 {
@@ -195,6 +207,221 @@ static void ResetOverlayShown(const char* why)
         Log("overlay shown 确认已清零（%s）", why);
 }
 
+// ============================================================================
+//  InputGate：锁屏期间「合成点击许可」的唯一权威
+//
+//  旧模型只有 presence 状态：Overlay 每 200ms 轮询、HidPoke 完全不知道状态，
+//  CP 又在 present 后最长 2.5s 就提交凭据。于是「锁屏瞬间抬头」会出现：
+//  CP 已经/即将解锁，Overlay 的点击子进程还在跑，最后一下落到用户桌面。
+//
+//  新模型把「状态」和「注入权」拆开：
+//    * Supervisor 在锁屏 episode 内生成 lease（非 0 token）；
+//    * present / CP 解锁 barrier / episode 结束，都先把 lease 置 0；
+//    * Overlay 点击前读 lease，点击期间写 inFlightLease，结束写 lastClickEndTick；
+//    * HidPoke 用 --lease 校验，lease 不匹配连设备都不创建；
+//    * CP 的 UNLOCK_PREPARE 等 inFlight 归零 + quiet window 后才允许提交。
+// ============================================================================
+
+static void GateResetPokeTelemetryLocked()
+{
+    if (!g_gatePage) return;
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->inFlightLease, 0);
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->lastClickEndTick, 0);
+    MemoryBarrier();
+}
+
+static void GateWriteMetaLocked(absentia::gate::Phase phase, absentia::gate::Reason reason)
+{
+    if (!g_gatePage) return;
+    g_gatePage->episode = g_gateEpisode;
+    g_gatePage->phase = (uint32_t)phase;
+    g_gatePage->reason = (uint32_t)reason;
+    g_gatePage->ownerPid = GetCurrentProcessId();
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->updatedTick, (LONG64)GetTickCount64());
+    MemoryBarrier();
+}
+
+static void GateCloseLocked(absentia::gate::Phase phase, absentia::gate::Reason reason)
+{
+    if (!g_gatePage) return;
+    const uint64_t had = g_gatePage->lease;
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->lease, 0);
+    g_gatePage->lastCloseTick = GetTickCount64();
+    GateWriteMetaLocked(phase, reason);
+    if (had != 0)
+        Log("input-gate: close phase=%u reason=%u episode=%llu（旧 lease=0x%016llX）",
+            (unsigned)phase, (unsigned)reason, (unsigned long long)g_gateEpisode, (unsigned long long)had);
+}
+
+static void GateOpenLocked(absentia::gate::Phase phase, absentia::gate::Reason reason)
+{
+    if (!g_gatePage) return;
+    if (!g_gateAllowedByEpisode || g_gateBlockedByPresent || g_gateBlockedByUnlock)
+    {
+        GateCloseLocked(phase, reason);
+        return;
+    }
+
+    const uint64_t token = ++g_gateNextToken == 0 ? ++g_gateNextToken : g_gateNextToken;
+    g_gatePage->lastOpenTick = GetTickCount64();
+    GateWriteMetaLocked(phase, reason);
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->lease, (LONG64)token);
+    MemoryBarrier();
+    Log("input-gate: open phase=%u reason=%u episode=%llu lease=0x%016llX",
+        (unsigned)phase, (unsigned)reason, (unsigned long long)g_gateEpisode, (unsigned long long)token);
+}
+
+static void GateEnsureOpenLocked(absentia::gate::Phase phase, absentia::gate::Reason reason)
+{
+    if (!g_gatePage) return;
+    if (g_gateBlockedByPresent || g_gateBlockedByUnlock || !g_gateAllowedByEpisode)
+    {
+        GateCloseLocked(phase, reason);
+        return;
+    }
+    if (g_gatePage->lease == 0)
+        GateOpenLocked(phase, reason);
+    else
+        GateWriteMetaLocked(phase, reason);
+}
+
+// 调用方持有 g.cs。返回 true = 当前没有在途点击，且距离最后一次点击结束
+// 已经超过 quiet window（从未点过也算静默）。
+static bool GatePokeQuietLocked(ULONGLONG now, ULONGLONG& quietMs)
+{
+    quietMs = 0;
+    if (!g_gatePage)
+        return true;
+
+    const uint64_t inFlight = g_gatePage->inFlightLease;
+    const uint64_t ended = g_gatePage->lastClickEndTick;
+    MemoryBarrier();
+    if (inFlight != 0)
+        return false;
+    if (ended != 0 && now >= ended)
+        quietMs = now - ended;
+    return quietMs >= absentia::gate::kQuietAfterClickMs;
+}
+
+// 只判断「没有在途点击」，不要求 quiet window。SHOWN 只需要前者；
+// CP 的 barrier 才需要后者（让最后一条 HID 报告落到仍然是安全桌面的输入队列里）。
+static bool GatePokeIdleLocked()
+{
+    if (!g_gatePage)
+        return true;
+    return g_gatePage->inFlightLease == 0;
+}
+
+// 调用方持有 g.cs；g.state 刚更新后调用。
+static void GateApplyStateLocked(const char* state, const char* prev)
+{
+    (void)prev;
+    const bool present = state != nullptr && strcmp(state, "present") == 0;
+    g_gateBlockedByPresent = present;
+    if (present)
+        GateCloseLocked(absentia::gate::Phase::Present, absentia::gate::Reason::PresencePresent);
+    else if (g_gateAllowedByEpisode && !g_gateBlockedByUnlock)
+        GateEnsureOpenLocked(absentia::gate::Phase::Armed, absentia::gate::Reason::PresenceAbsent);
+    else
+        GateCloseLocked(absentia::gate::Phase::Securing, absentia::gate::Reason::PresenceAbsent);
+}
+
+static void GateBeginEpisodeLocked()
+{
+    ++g_gateEpisode;
+    g_gateAllowedByEpisode = true;
+    g_gateBlockedByUnlock = false;
+    g_gateBlockedByPresent = (strcmp(g.state.c_str(), "present") == 0);
+    if (g_gateBlockedByPresent)
+        GateCloseLocked(absentia::gate::Phase::Present, absentia::gate::Reason::EpisodeBegin);
+    else
+        GateOpenLocked(absentia::gate::Phase::Securing, absentia::gate::Reason::EpisodeBegin);
+}
+
+static void GateEndEpisodeLocked(const char* why)
+{
+    const uint64_t oldEpisode = g_gateEpisode;
+    g_gateAllowedByEpisode = false;
+    g_gateBlockedByUnlock = false;
+    g_gateBlockedByPresent = false;
+    GateCloseLocked(absentia::gate::Phase::Unlocked, absentia::gate::Reason::EpisodeEnd);
+    GateResetPokeTelemetryLocked();
+    if (g_gatePage) g_gatePage->episode = g_gateEpisode;
+    Log("input-gate: episode end episode=%llu reason=%s",
+        (unsigned long long)oldEpisode, why ? why : "?");
+}
+
+static void CreateInputGate()
+{
+    const std::wstring name = absentia::gate::MappingName();
+    const SIZE_T size = absentia::gate::kPageSize;
+
+    // 生产模式（SCM 拉起，SYSTEM）：只给 SYSTEM/管理员读写。交互用户会话里的进程
+    // 不需要看到 lease，不授予 IU 读权限，避免用户态进程拿当前 token 去驱动 HidPoke。
+    // 独立调试模式（run-dev / 自检，非 SYSTEM）额外给 IU 只读，否则探针自己也读不到页。
+    const wchar_t* kSddl = g_serviceMode
+        ? L"D:(A;;GA;;;SY)(A;;GA;;;BA)"
+        : L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;IU)";
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, FALSE };
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(kSddl, SDDL_REVISION_1, &sd, nullptr))
+        sa.lpSecurityDescriptor = sd;
+
+    g_gateMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0,
+        (DWORD)size, name.c_str());
+    const DWORD createErr = GetLastError();
+    if (sd) LocalFree(sd);
+
+    if (!g_gateMapping)
+    {
+        Log("input-gate: 创建共享页 %ls 失败 err=%lu（Overlay 将拒绝点击）",
+            name.c_str(), (unsigned long)createErr);
+        return;
+    }
+
+    void* view = MapViewOfFile(g_gateMapping, FILE_MAP_ALL_ACCESS, 0, 0, size);
+    if (!view)
+    {
+        Log("input-gate: MapViewOfFile 失败 err=%lu", (unsigned long)GetLastError());
+        CloseHandle(g_gateMapping);
+        g_gateMapping = nullptr;
+        return;
+    }
+
+    g_gatePage = (absentia::gate::Page*)view;
+    memset(g_gatePage, 0, size);
+    // token 从时间 + pid 派生，避免服务重启后从 1 重新计数，和上一进程遗留的
+    // HidPoke 子进程撞同一个 lease（64 位 ABA）。
+    g_gateNextToken = (GetTickCount64() << 16) ^ (uint64_t)GetCurrentProcessId();
+    g_gatePage->magic = absentia::gate::kMagic;
+    g_gatePage->version = absentia::gate::kVersion;
+    g_gatePage->pageSize = (uint16_t)size;
+    g_gatePage->ownerPid = GetCurrentProcessId();
+    g_gatePage->phase = (uint32_t)absentia::gate::Phase::Unlocked;
+    g_gatePage->reason = (uint32_t)absentia::gate::Reason::None;
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->updatedTick, (LONG64)GetTickCount64());
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->lease, 0);
+
+    Log("input-gate: 共享页就绪 name=%ls size=%llu alreadyExists=%d pid=%lu",
+        name.c_str(), (unsigned long long)size, (createErr == ERROR_ALREADY_EXISTS) ? 1 : 0,
+        (unsigned long)GetCurrentProcessId());
+}
+
+DWORD WINAPI InputGateHeartbeatThread(LPVOID)
+{
+    // lease 的有效性不只看非 0，还要看服务还活着：updatedTick 每 500ms 推进一次。
+    // 服务崩溃/被挂起后 3 秒，Overlay 与 HidPoke 读到的心跳过期，自动停止点击。
+    while (!g_stopRequested)
+    {
+        EnterCriticalSection(&g.cs);
+        if (g_gatePage)
+            InterlockedExchange64((volatile LONG64*)&g_gatePage->updatedTick, (LONG64)GetTickCount64());
+        LeaveCriticalSection(&g.cs);
+        Sleep(500);
+    }
+    return 0;
+}
+
 // 调用方必须已持有 g_overlayCs
 static void StartOverlayLocked()
 {
@@ -206,6 +433,9 @@ static void StartOverlayLocked()
             (unsigned long)existingPid, (unsigned long)existingSession);
         g_overlayPid = existingPid;   // 记下来，解锁时仍会按路径收掉
         InterlockedExchange(&g_overlayPidHint, (LONG)existingPid);
+        EnterCriticalSection(&g.cs);
+        GateEnsureOpenLocked(absentia::gate::Phase::Armed, absentia::gate::Reason::OverlayStart);
+        LeaveCriticalSection(&g.cs);
         return;
     }
 
@@ -218,6 +448,9 @@ static void StartOverlayLocked()
         g_overlayPid = pi.dwProcessId;
         InterlockedExchange(&g_overlayPidHint, (LONG)g_overlayPid);
         Log("overlay launcher started pid=%lu", pi.dwProcessId);
+        EnterCriticalSection(&g.cs);
+        GateEnsureOpenLocked(absentia::gate::Phase::Armed, absentia::gate::Reason::OverlayStart);
+        LeaveCriticalSection(&g.cs);
         // 新拉起的 overlay 还一帧都没画过：锁屏这一轮的渲染确认从零开始
         ResetOverlayShown("新锁屏，overlay 刚拉起");
         CloseHandle(pi.hProcess);
@@ -285,6 +518,14 @@ static void StopOverlayLocked()
     InterlockedExchange(&g_overlayPidHint, 0);
 
     TerminateOverlaysLocked();
+
+    // Overlay 已经不在：先关闸门，再把遥测清零（防止上一轮 inFlight 卡住 barrier）。
+    // 注意 TerminateProcess 会连带关闭 Overlay 里每个 HidPoke 的 KILL_ON_JOB_CLOSE 作业句柄，
+    // 子进程随之被杀；这里不需要也不应该去逐个子进程找。
+    EnterCriticalSection(&g.cs);
+    GateCloseLocked(absentia::gate::Phase::Securing, absentia::gate::Reason::OverlayStop);
+    GateResetPokeTelemetryLocked();
+    LeaveCriticalSection(&g.cs);
 }
 
 // 两个拉起入口（WatchThread / WTS_SESSION_LOCK）都只走这里，临界区保证不会并发进 StartOverlay
@@ -302,6 +543,82 @@ static void StopOverlay()
     EnterCriticalSection(&g_overlayCs);
     StopOverlayLocked();
     LeaveCriticalSection(&g_overlayCs);
+}
+
+// CP 在提交凭据之前调用：关闭闸门，等 Overlay 的点击静默。
+// 返回 "READY|..." 才允许提交；"DENY|..." 表示人已经离开，不能凭旧 present 解锁。
+static std::string PrepareInputQuiescence()
+{
+    const ULONGLONG start = GetTickCount64();
+    ULONGLONG quietMs = 0;
+
+    EnterCriticalSection(&g.cs);
+    const bool episode = g_gateAllowedByEpisode;
+    const ULONGLONG updated = g.updated;
+    const bool before = updated != 0 && start >= updated &&
+        (start - updated) <= 90000 && strcmp(g.state.c_str(), "present") == 0;
+    if (episode)
+    {
+        g_gateBlockedByUnlock = true;
+        GateCloseLocked(absentia::gate::Phase::UnlockBarrier, absentia::gate::Reason::UnlockPrepare);
+    }
+    LeaveCriticalSection(&g.cs);
+
+    if (!episode)
+        return "READY|no-episode|0|0";   // 没有 overlay，也就没有可点的东西
+    if (!before)
+        return "DENY|not-present";
+
+    const ULONGLONG deadline = start + absentia::gate::kBarrierWaitMs;
+    for (;;)
+    {
+        const ULONGLONG now = GetTickCount64();
+        EnterCriticalSection(&g.cs);
+        const ULONGLONG upd = g.updated;
+        const bool present = upd != 0 && now >= upd && (now - upd) <= 90000 &&
+            strcmp(g.state.c_str(), "present") == 0;
+        const bool quiet = GatePokeQuietLocked(now, quietMs);
+        LeaveCriticalSection(&g.cs);
+
+        if (!present)
+            return "DENY|left-present";
+        if (quiet)
+            return "READY|quiet|" + std::to_string((unsigned long long)quietMs) + "|0";
+        if (now >= deadline)
+            break;
+        Sleep(10);
+    }
+
+    // 兜底：点击在途太久（HidPoke 卡住 / Overlay 被杀但作业还没收干净）。
+    // 这里硬停 Overlay，job 的 KILL_ON_JOB_CLOSE 会一起带走 HidPoke；
+    // 先关闸再停，停完再清遥测，绝不把「可能还有一击」留给解锁后的桌面。
+    Log("unlock-barrier: 等待 %ums 仍有在途点击，硬停 Overlay 后放行",
+        (unsigned)absentia::gate::kBarrierWaitMs);
+    StopOverlay();
+    Sleep(50);
+
+    EnterCriticalSection(&g.cs);
+    GateResetPokeTelemetryLocked();
+    const ULONGLONG upd = g.updated;
+    const ULONGLONG now = GetTickCount64();
+    const bool present = upd != 0 && now >= upd && (now - upd) <= 90000 &&
+        strcmp(g.state.c_str(), "present") == 0;
+    LeaveCriticalSection(&g.cs);
+
+    if (!present)
+        return "DENY|left-present";
+    return "READY|forced|" + std::to_string((unsigned long long)(GetTickCount64() - start)) + "|1";
+}
+
+static void AbortInputQuiescence()
+{
+    EnterCriticalSection(&g.cs);
+    g_gateBlockedByUnlock = false;
+    if (g_gateAllowedByEpisode && strcmp(g.state.c_str(), "present") != 0)
+        GateEnsureOpenLocked(absentia::gate::Phase::Armed, absentia::gate::Reason::UnlockAbort);
+    else
+        GateCloseLocked(absentia::gate::Phase::Present, absentia::gate::Reason::UnlockAbort);
+    LeaveCriticalSection(&g.cs);
 }
 
 // ============================================================================
@@ -346,6 +663,9 @@ static void BeginOverlayLockEpisodeLocked(const char* why)
     g_overlayGraceUntil = GetTickCount64() + kOverlayStartGraceMs;
     InterlockedExchange64(&g_lastOverlayQueryTick, 0);
     Log("lock state changed -> locked (%s)", why);
+    EnterCriticalSection(&g.cs);
+    GateBeginEpisodeLocked();
+    LeaveCriticalSection(&g.cs);
     StartOverlayLocked();
 }
 
@@ -361,6 +681,9 @@ static void EndOverlayLockEpisodeLocked(const char* why)
     g_overlayStaleSamples = 0;
     g_overlayGraceUntil = 0;
     StopOverlayLocked();
+    EnterCriticalSection(&g.cs);
+    GateEndEpisodeLocked(why);
+    LeaveCriticalSection(&g.cs);
 }
 
 // 调用方必须已持有 g_overlayCs。每次 WatchThread tick（以及 WTS_SESSION_LOCK）调用。
@@ -1125,6 +1448,9 @@ static DWORD WINAPI ClientThread(LPVOID param)
                 g.overlayShown = 0;
             const std::string cur = g.state;
             const double sim = g.sim;
+            // 在场状态一变，输入闸门跟着变：present 立即关闸；离开 present（且不在
+            // CP barrier 内）才重新签发 lease。心跳式的重复 absent 不会换 token。
+            GateApplyStateLocked(cur.c_str(), prev.c_str());
             LeaveCriticalSection(&g.cs);
             reply = "OK";
             Log("state=%s sim=%.3f", cur.c_str(), sim);
@@ -1134,8 +1460,21 @@ static DWORD WINAPI ClientThread(LPVOID param)
             // Overlay 在 present 那一帧真的画到屏幕之后发来的确认（cp-test/Overlay.cpp
             // 的 ReportPresentShown）。只在「当前状态就是 present」时接受：晚到的确认
             // 不能替新一轮 present 背书。
+            // 点击在途时绝不能确认「present 已经画完」：这等于告诉 CP 可以解锁了。
+            // 正常 Overlay 是同步点击，SHOWN 时 inFlight 已经是 0；这一层是跨进程兜底。
+            bool idle = false;
+            for (int i = 0; i < 50; ++i)
+            {
+                EnterCriticalSection(&g.cs);
+                idle = GatePokeIdleLocked();
+                LeaveCriticalSection(&g.cs);
+                if (idle)
+                    break;
+                Sleep(10);
+            }
+
             EnterCriticalSection(&g.cs);
-            const bool accepted = parts[1] == "present" && g.state == "present";
+            const bool accepted = parts[1] == "present" && g.state == "present" && idle;
             if (accepted)
                 g.overlayShown = GetTickCount64();
             const std::string cur = g.state;
@@ -1152,6 +1491,23 @@ static DWORD WINAPI ClientThread(LPVOID param)
                 reply = "OK|ignored";
                 Log("overlay SHOWN|%s 被忽略（state=%s，不是 present）", parts[1].c_str(), cur.c_str());
             }
+        }
+        else if (parts[0] == "UNLOCK_PREPARE")
+        {
+            // CP 在真正构造 KERB_INTERNAL_LOGON 之前调用。服务先关闸，再等
+            // 在途点击结束 + quiet window；只有 READY 才允许提交凭据。
+            const ULONGLONG t0 = GetTickCount64();
+            reply = PrepareInputQuiescence();
+            Log("unlock-barrier: reply=%s elapsed=%llums",
+                reply.c_str(), (unsigned long long)(GetTickCount64() - t0));
+        }
+        else if (parts[0] == "UNLOCK_ABORT")
+        {
+            // CP 构造凭据失败 / 登录失败：撤销 barrier，让锁屏继续可点击
+            // （present 仍在场时仍保持关闸，由 GateApplyStateLocked 决定）。
+            AbortInputQuiescence();
+            reply = "OK";
+            Log("unlock-barrier: aborted by CP");
         }
         else if (parts[0] == "QUERY")
         {
@@ -1446,9 +1802,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
 static SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 static SERVICE_STATUS g_status = {};
-static volatile bool g_stopRequested = false;
-
-static bool g_serviceMode = false;   // true = 由 SCM 拉起；false = 手动调试运行
 
 static DWORD WINAPI RunServiceBody(LPVOID)
 {
@@ -1459,6 +1812,11 @@ static DWORD WINAPI RunServiceBody(LPVOID)
     Log("supervisor service body start (pid=%lu session=%lu statePipe=%ls standalone=%d)",
         (unsigned long)GetCurrentProcessId(), (unsigned long)CurrentSessionId(),
         g_statePipe.c_str(), g_serviceMode ? 0 : 1);
+
+    // 输入闸门必须先于任何 overlay / CP 请求就绪（Overlay 打不开页面时会拒绝点击）。
+    CreateInputGate();
+    HANDLE gateHeartbeat = CreateThread(nullptr, 0, InputGateHeartbeatThread, nullptr, 0, nullptr);
+    if (gateHeartbeat) CloseHandle(gateHeartbeat);
 
     // WE 帧中转：先把 Global 共享内存建出来，再开帧管道（顺序反了会让第一帧找不到映射）
     CreateWeFrameChannel();

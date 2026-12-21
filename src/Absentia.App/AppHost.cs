@@ -209,6 +209,8 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
 
     private bool _lastHasFace;
     private DateTime _lastHeartbeatLogUtc = DateTime.UtcNow;
+    private bool _safeLockedOwnerReported;
+    private int _safeLockedOwnerMisses;
 
     private void OnObservation(PresenceObservation obs)
     {
@@ -255,9 +257,29 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
         _lastSimilarity = obs.Similarity;
 
         // 系统锁屏期间状态机停在 SafeLocked，不会自己回到 Present。
-        // 但 CP 需要 present 才会自动解锁，所以这里在识别到主人时直接上报。
-        if (_state.State == PresenceState.SafeLocked && obs.HasFace && obs.IsOwner)
-            SupervisorClient.Report(PresenceState.Present, obs.Similarity);
+        // 但 CP 需要 present 才会自动解锁，所以这里在识别到主人时直接上报；
+        // 主人离开时也必须撤销（否则旧的 present 在 90s 新鲜期内仍会被 CP 当成有效依据）。
+        if (_state.State == PresenceState.SafeLocked)
+        {
+            if (obs.HasFace && obs.IsOwner)
+            {
+                _safeLockedOwnerMisses = 0;
+                _safeLockedOwnerReported = true;
+                SupervisorClient.Report(PresenceState.Present, obs.Similarity);
+            }
+            else if (_safeLockedOwnerReported && ++_safeLockedOwnerMisses >= 3)
+            {
+                _safeLockedOwnerReported = false;
+                _safeLockedOwnerMisses = 0;
+                SupervisorClient.Report(PresenceState.SafeLocked, 0);
+                Log.Info("系统锁屏期间主人离开，撤销 present 上报");
+            }
+        }
+        else
+        {
+            _safeLockedOwnerReported = false;
+            _safeLockedOwnerMisses = 0;
+        }
         _state.Update(new FaceObservation(obs.HasFace, obs.IsOwner, obs.Similarity, obs.FaceCount), idle, now);
     }
 

@@ -40,6 +40,18 @@
   `Global\AbsentiaWeFrame` → overlay 读共享内存绘制（普通用户建不出 Global 对象，
   本机实测 win32=5；Local 对象又跨会话不可见）。见 `docs/LOCKSCREEN-BACKGROUND.md`。
 
+## 运行模型（2026-12-21）
+
+- **输入许可与在场状态分离。** SupervisorSvc 独占 `Global\AbsentiaInputGate` 的
+  `lease`；Overlay/HidPoke 只读校验。present、解锁 barrier、episode 结束都先撤销 lease。
+  详细协议见 `docs/RUNTIME-COORDINATION.md`。
+- **每次点击一个 KILL_ON_JOB_CLOSE 作业。** Overlay 不再把 HidPoke 子进程留在后台：
+  超时/撤销/被终止都会连带杀掉子进程，旧 token 也点不动新 episode。
+- **SHOWN 不是「可以解锁」的同义词。** CP 提交前还要 `UNLOCK_PREPARE`，服务等到
+  `inFlightLease==0` 且最后一次点击静默 200ms 才回 `READY`；等不到就硬停 Overlay。
+- **present 可撤销。** 锁屏期间主人离开时 App 上报 absent，避免旧 present 在 90s
+  新鲜期内继续被 CP 当作解锁依据。
+
 ## 打包注意（踩过的坑）
 
 - `installer/absentia.nsi` **必须带 UTF-8 BOM**，否则 `makensis` 报 `Bad text encoding` 并中止。

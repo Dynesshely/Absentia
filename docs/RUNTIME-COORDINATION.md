@@ -1,0 +1,184 @@
+# 锁屏运行模型：在场状态、输入租约与解锁屏障
+
+> 本文描述 Absentia 在「锁屏 / 安全桌面 / 自动解锁」这条链路上的运行模型。
+> 目标不是让点击更准，而是让**任何合成输入都不会在用户桌面已经出现之后才落下**。
+
+## 1. 问题：状态与注入权分离
+
+旧模型只有「在场状态」这一条跨进程信息：
+
+```text
+Absentia(App) --ABS|present/absent--> SupervisorSvc
+Overlay 每 200ms QUERY 读状态；点击由 HidPoke 子进程执行
+CP 读到 present + Overlay SHOWN 后提交 TPM 凭据
+```
+
+这会产生四个互相独立的时序漏洞：
+
+1. **Overlay 的点击不等于状态已经允许点击。** `PokeLogonUI` 在窗口创建前就可能等待 LogonUI 6 秒，等待结束后无条件补一击；这期间用户可能已经抬头，CP 已经开始解锁。
+2. **HidPoke 是独立子进程，Overlay 被 `TerminateProcess` 时它不会被一起收掉。** 旧代码在 `WaitForSingleObject` 超时后只关闭句柄，子进程仍然可能按原计划点击。
+3. **`SHOWN|present` 只代表「画面画完」，不代表「点击已经停」。** CP 拿到 SHOWN 就构造凭据，桌面切换比最后一击的 HID 报告更快时，点击落到用户桌面。
+4. **present 只上报不撤销。** 锁屏期间识别到主人后，App 每帧上报 present；主人离开后没有撤销，CP 的 90 秒新鲜期内仍可能把旧 present 当成有效依据。
+
+用户看到的现场就是：锁屏瞬间抬头，屏幕已经回到桌面，光标却还在被 HidPoke 点。
+
+## 2. 新模型：一个权威、三份只读/遥测
+
+```text
+                  ┌─────────────────────────────┐
+                  │ SupervisorSvc (SYSTEM)       │
+                  │ 唯一 InputGate 权威           │
+                  │ lease / episode / phase      │
+                  └───────┬──────────┬──────────┘
+         写 lease/phase     │          │ 读 lease + 写点击遥测
+                  ┌───────▼────┐  ┌──▼──────────────┐
+                  │ HidPoke    │  │ Overlay.exe      │
+                  │ 只读校验    │  │ 点击前取 lease    │
+                  └────────────┘  └──┬───────────────┘
+                                      │ 每击一个 KILL_ON_JOB_CLOSE 作业
+                                      ▼
+                                  HidPoke 子进程
+```
+
+### 2.1 责任边界
+
+| 组件 | 职责 | 不再负责 |
+| :--- | :--- | :--- |
+| `Absentia.App` | 在场识别；把 present/absent 上报给 Supervisor；主人离开时撤销 present | 不直接控制锁屏点击 |
+| `SupervisorSvc` | 锁屏 episode 生命周期；InputGate lease 的签发/撤销；解锁输入屏障；Overlay 看门狗 | 不判断人脸 |
+| `Overlay.exe` | 画锁屏；在 lease 有效时请求一次点击；把在途/结束时刻写回遥测 | 不自行决定是否允许点击 |
+| `HidPoke.exe` | 只读校验 lease；匹配才创建 HID 设备并点击 | 不再无条件执行 `click` |
+| `CredentialProvider` | 等 Overlay 渲染确认，再等输入静默 READY，才提交凭据 | 不再把 SHOWN 当作点击已停 |
+
+### 2.2 InputGate 共享页
+
+定义在 `cp/cp-test/InputGateShared.h`，HidPoke 侧的只读视图在 `cp/cp-test/HidPoke/InputGateProtocol.cs`。
+默认对象名 `Global\AbsentiaInputGate`，可用 `ABSENTIA_INPUT_GATE_MAPPING` 覆盖（自检用）。
+生产模式（服务由 SCM 以 SYSTEM 拉起）DACL 只给 SYSTEM/管理员；独立调试模式额外给
+交互用户只读，否则本地探针自己都读不到页。
+
+关键字段（偏移固定，C++ 侧有 `static_assert`）：
+
+| 偏移 | 字段 | 写者 | 语义 |
+| ---: | :--- | :--- | :--- |
+| 0 | `magic` / `version` | 服务 | 布局校验 |
+| 8 | `lease` | 服务 | 非 0 = 当前允许一次点击；0 = 禁点 |
+| 16 | `inFlightLease` | Overlay | 正在执行的 lease；0 = 无在途点击 |
+| 24 | `lastClickEndTick` | Overlay | 上一次点击结束时刻（`GetTickCount64`） |
+| 32 | `clickCount` | Overlay | 诊断计数 |
+| 40 | `episode` | 服务 | 锁屏 episode 序号 |
+| 48 | `updatedTick` | 服务 | 心跳；超过 3s 未推进则 lease 失效 |
+| 56 | `phase` / `reason` | 服务 | 诊断相位 |
+
+服务只写 `lease`/`episode`/`phase`；Overlay 只写遥测字段；HidPoke 只读。
+
+### 2.3 不变量
+
+**I1：没有 lease 就不会创建 HID 设备。**
+Overlay 点击前读 `lease`；HidPoke 在启动时和按下左键前各校验一次 `--lease`。lease 为 0 或与参数不一致时，HidPoke 直接退出（退出码 3）。
+
+**I2：lease 不能跨 episode 复用。**
+每次开闸都生成新的 64 位 token；present、解锁 barrier、episode 结束都先置 0。旧子进程即使还活着，它的 token 也已失效。
+
+**I2b：lease 还绑定服务心跳。**
+服务每 500ms 推进 `updatedTick`；Overlay/HidPoke 读到的心跳超过 3 秒未更新时，
+即使 `lease` 非 0 也按撤销处理。服务崩溃 / 被挂起后不会留下一个永远有效的点击许可。
+
+**I3：Overlay 的写入顺序防止「服务判定静默后刚开始点击」。**
+Overlay 先写 `inFlightLease`，再复核 `lease`：
+
+```text
+lease = read()
+if lease == 0: abort
+inFlightLease = lease
+if read(lease) != lease: inFlightLease = 0; abort
+launch HidPoke with --lease
+```
+
+服务先置 `lease=0`，再读 `inFlightLease`。两边至少有一边能看见对方，所以不会出现「barrier 已 READY，点击却刚开始」。
+
+**I4：SHOWN 只在没有在途点击时被接受。**
+服务收到 `SHOWN|present` 时会等 `inFlightLease` 归零（最多 500ms），否则拒绝记录渲染确认。Overlay 侧也有 `g_pokeBusy` 检查；真撞上就延后到下一帧再发。
+
+**I5：CP 只在输入静默后提交凭据。**
+`UNLOCK_PREPARE` 返回 `READY` 的条件是：当前仍是新鲜 present、没有在途点击、距离最后点击结束 ≥ 200ms。等不到就在 1.5 秒后硬停 Overlay（Job 会带走 HidPoke），再返回 READY。
+
+## 3. 时序：锁屏 → 抬头 → 自动解锁
+
+```text
+t0  WTS lock / WatchThread 发现锁屏
+    Supervisor: episode++，InputGate 开闸（lease=T1），启动 Overlay
+    Overlay: 建窗，PokeLogonUI 前先读 lease；点击时写 inFlight=T1
+    HidPoke: 读 lease=T1 → click → 退出
+    Overlay: lastClickEnd=now, inFlight=0
+
+t1  用户抬头，App 识别到主人
+    App: ABS|present → Supervisor
+    Supervisor: GateApplyState(present) → lease=0，phase=Present
+    Overlay: 200ms 内读到 present；不再发起新点击
+
+t2  Overlay 画出 present
+    Overlay: SHOWN|present（发送前确认 g_pokeBusy==0；服务再确认 inFlight==0）
+    Supervisor: 记录 overlayShown
+
+t3  CP 准备提交
+    CP: QUERY 看到 present + fresh shown
+    CP: UNLOCK_PREPARE → Supervisor 关闸、等待 inFlight=0 + quiet 200ms
+    Supervisor: READY
+    CP: 解封 TPM 密码，构造 KERB_INTERACTIVE_UNLOCK_LOGON
+    （此期间 lease=0，Overlay/HidPoke 都不可能再点）
+
+t4  LSA 验证通过，桌面切换
+    WTS unlock → 结束 episode、收 Overlay、lease 保持 0
+```
+
+如果 t3 的 barrier 等不到静默：Supervisor 在 1.5 秒时硬停 Overlay；Overlay 的 `KILL_ON_JOB_CLOSE` 作业让 HidPoke 子进程一起死，然后才回 READY。
+
+## 4. 协议扩展
+
+状态管道 `\\.\pipe\AbsentiaState` 原有命令不变，新增：
+
+| 命令 | 方向 | 应答 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `ABS\|<state>\|<sim>` | App → Supervisor | `OK` | 同旧协议；present 会立即关闸 |
+| `SHOWN\|present` | Overlay → Supervisor | `OK` / `OK\|ignored` | 现在还要满足 `inFlightLease==0` |
+| `QUERY` | CP/Overlay → Supervisor | `<state>\|<sim>\|<age>\|<shownAge>` | 字段不变 |
+| `UNLOCK_PREPARE` | CP → Supervisor | `READY\|...` / `DENY\|...` | 新增；提交凭据前的屏障 |
+| `UNLOCK_ABORT` | CP → Supervisor | `OK` | 新增；凭据构造/登录失败时撤销屏障 |
+
+`UNLOCK_PREPARE` 的 `READY` 前缀是唯一放行条件；`DENY` 表示人已离开，不提交。老版 Supervisor 返回 `ERR|bad-request` 时 CP 退回旧行为（兼容升级中版本）。
+
+## 5. 失败模式
+
+| 现象 | 新模型下的处理 |
+| :--- | :--- |
+| Overlay 在点击途中被终止 | 每击的 Job 句柄随进程关闭，`KILL_ON_JOB_CLOSE` 杀掉 HidPoke；不会孤儿点击 |
+| HidPoke 卡住/超时 | Overlay 先 `TerminateJobObject`/`TerminateProcess` 再关句柄；不再把子进程留在后台 |
+| 服务崩溃/重启 | 新服务重建共享页，lease=0；Overlay/HidPoke 读不到新 lease，拒绝点击 |
+| 共享页打不开 | Overlay 默认拒绝点击（安全优先）；开发自检可显式 `ABSENTIA_ALLOW_UNMANAGED_POKE=1` |
+| 主人离开锁屏 | App 连续 3 帧未识别到主人后上报 absent，撤销 present |
+| CP 登录失败 | `ReportResult` 非 0 或构造失败 → `UNLOCK_ABORT`，锁屏恢复可点击 |
+
+## 6. 涉及文件
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `cp/cp-test/InputGateShared.h` | 新增共享页布局与协议常量 |
+| `cp/cp-test/SupervisorSvc.cpp` | 创建共享页；lease 生命周期；`UNLOCK_PREPARE`/`ABORT`；SHOWN 在途检查；解锁屏障 |
+| `cp/cp-test/Overlay.cpp` | 读 lease；可取消 HidPoke；每击 Job；点击前复核；SHOWN 在途延后 |
+| `cp/cp-test/HidPoke/InputGateProtocol.cs` | HidPoke 只读共享页 |
+| `cp/cp-test/HidPoke/Program.cs` | `--lease` 参数；启动/按下前双重校验 |
+| `cp/AbsentiaCredentialProvider/Provider.cpp` | `UNLOCK_PREPARE` / `UNLOCK_ABORT`；提交前静默等待 |
+| `src/Absentia.App/SupervisorClient.cs` | 同状态 1s 合并；失败 500ms 重试 |
+| `src/Absentia.App/AppHost.cs` | 锁屏期间 present 的撤销 |
+
+## 7. 验证
+
+- C++：`SupervisorSvc`、`Overlay`、`AbsentiaCredentialProvider` 均以 Release x64 编译通过。
+- C#：`Absentia.App` Release 编译通过。
+- HidPoke：NativeAOT 发布成功；`HidPoke help` 运行正常。
+- 闸门拒绝路径：无共享页 + `--lease`、共享页 lease=0 两种情况下均返回退出码 3，不创建 HID 设备。
+- 服务独立模式：`QUERY` 返回 `unknown|0.000|99999|-1`；`UNLOCK_PREPARE` 在无 episode 时返回 `READY|no-episode|0|0`；共享页 magic/version/lease/phase 可读。
+- 心跳：服务运行 1.2s 内 `updatedTick` 持续推进；停止后 3.5s 读取仍停在最后值（配合 3s 过期阈值，旧 lease 自动失效）。
+
+> 端到端仍需在真机上锁屏一次验证「抬头瞬间」的时序；本仓库不能代替真实 Winlogon 桌面测试。

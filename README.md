@@ -74,6 +74,9 @@
 
 一条主线看懂 Absentia：**摄像头抓帧 → YuNet 检测 → SFace 识别 → 在场状态机 → 三种锁屏形态 → SYSTEM 协调层 → Winlogon Overlay → Credential Provider → TPM 解封 → LSA 登录**。右侧十项核心能力同图列出；可编辑矢量源见 [`assets/readme/architecture-core.svg`](assets/readme/architecture-core.svg)。
 
+锁屏期间的合成点击由 **InputGate 输入租约** 统一授权：present、解锁屏障、episode 结束都会先撤销 lease，
+CP 只有在 Overlay 点击静默后才提交凭据。运行模型与时序见 [`docs/RUNTIME-COORDINATION.md`](docs/RUNTIME-COORDINATION.md)。
+
 ## 关键设计决策
 
 | 决策 | 原因 |
@@ -84,6 +87,7 @@
 | **TPM 封装密码** | CP 需要明文密码才能构造 `KERB_INTERACTIVE_LOGON`；用 TPM machine key 加密存储，密钥不可导出 |
 | **HIDMaestro 虚拟鼠标** | 安全桌面会丢弃 `SendInput` 的合成输入（用户真实交互前），只有驱动级虚拟 HID 能穿透 |
 | **NativeAOT 发布 HidPoke** | 冷启动从 183 ms 降到 4 ms，锁屏响应明显更快 |
+| **InputGate 输入租约 + 解锁屏障** | SupervisorSvc 独占点击许可；Overlay/HidPoke 只在校验通过时注入；CP 等输入静默后才提交，避免解锁瞬间的最后一击落到桌面 |
 
 <a id="install"></a>
 ## 安装

@@ -199,12 +199,18 @@ static bool PipeIoWithBudget(HANDLE pipe, HANDLE ev, bool write, void* buf, DWOR
     return finished != FALSE;
 }
 
-// 有界 QUERY：连接用 WaitNamedPipeW 限在同一个 deadline 里；写、读各自用剩余预算。
-// 去掉了 FlushFileBuffers（客户端消息模式不需要，而且它会阻塞）。
-// 任何失败都返回 valid=false（等同 offline），绝不抛、不进入第二个预算周期。
-static SupervisorSnapshot QuerySupervisorBounded(DWORD budgetMs = kSupervisorIoBudgetMs)
+enum class SupervisorTalk
 {
-    SupervisorSnapshot out;
+    Unavailable,   // 服务没起 / 无权限（没有 overlay，可安全走旧逻辑）
+    Failed,        // 服务在，但连接 / 写 / 读超时（不能假设安全）
+    Ok,
+};
+
+// 有界的一次请求：连接用 WaitNamedPipeW 限在同一个 deadline 里；写、读各自用剩余预算。
+// 去掉了 FlushFileBuffers（客户端消息模式不需要，而且它会阻塞）。
+static SupervisorTalk TalkSupervisor(const char* request, DWORD budgetMs, std::string& reply)
+{
+    reply.clear();
     const ULONGLONG deadline = GetTickCount64() + (budgetMs ? budgetMs : 1);
 
     HANDLE pipe = INVALID_HANDLE_VALUE;
@@ -212,22 +218,29 @@ static SupervisorSnapshot QuerySupervisorBounded(DWORD budgetMs = kSupervisorIoB
     {
         pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-        if (pipe != INVALID_HANDLE_VALUE) break;
-        if (GetLastError() != ERROR_PIPE_BUSY) return out;   // 服务没起 / 无权限 → offline
+        if (pipe != INVALID_HANDLE_VALUE)
+            break;
+        if (GetLastError() != ERROR_PIPE_BUSY)
+            return SupervisorTalk::Unavailable;
         const ULONGLONG now = GetTickCount64();
-        if (now >= deadline) return out;
+        if (now >= deadline)
+            return SupervisorTalk::Failed;
         WaitNamedPipeW(PIPE_NAME, (DWORD)(deadline - now));
-        if (GetTickCount64() >= deadline) return out;
+        if (GetTickCount64() >= deadline)
+            return SupervisorTalk::Failed;
     }
 
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ev) { CloseHandle(pipe); return out; }
+    if (!ev)
+    {
+        CloseHandle(pipe);
+        return SupervisorTalk::Failed;
+    }
 
-    static const char kReq[] = "QUERY\n";
     char buf[256] = {};
     DWORD written = 0, got = 0;
-    const bool wrote = PipeIoWithBudget(pipe, ev, true, (void*)kReq, (DWORD)(sizeof(kReq) - 1),
-        &written, deadline);
+    const DWORD reqLen = (DWORD)strlen(request);
+    const bool wrote = PipeIoWithBudget(pipe, ev, true, (void*)request, reqLen, &written, deadline);
     bool readOk = false;
     if (wrote)
         readOk = PipeIoWithBudget(pipe, ev, false, buf, (DWORD)(sizeof(buf) - 1), &got, deadline);
@@ -236,13 +249,23 @@ static SupervisorSnapshot QuerySupervisorBounded(DWORD budgetMs = kSupervisorIoB
     CloseHandle(ev);
     CloseHandle(pipe);
 
-    if (!readOk || got == 0) return out;
+    if (!readOk || got == 0)
+        return SupervisorTalk::Failed;
     buf[got < sizeof(buf) ? got : sizeof(buf) - 1] = 0;
 
-    std::string reply(buf);
+    reply.assign(buf);
     while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n'))
         reply.pop_back();
-    if (reply.empty()) return out;
+    return reply.empty() ? SupervisorTalk::Failed : SupervisorTalk::Ok;
+}
+
+// 有界 QUERY：任何失败都返回 valid=false（等同 offline），绝不抛、不进入第二个预算周期。
+static SupervisorSnapshot QuerySupervisorBounded(DWORD budgetMs = kSupervisorIoBudgetMs)
+{
+    SupervisorSnapshot out;
+    std::string reply;
+    if (TalkSupervisor("QUERY\n", budgetMs, reply) != SupervisorTalk::Ok)
+        return out;
 
     std::vector<std::string> parts;
     size_t start = 0;
@@ -290,6 +313,58 @@ static SupervisorSnapshot RefreshSupervisorSnapshot()
     const SupervisorSnapshot s = QuerySupervisorBounded(kSupervisorIoBudgetMs);
     PublishSupervisorSnapshot(s);
     return s;
+}
+
+// ---------------------------------------------------------- 解锁前输入静默 barrier
+//
+// overlay 的「present 已画完」只代表画面就绪，不代表点击已经停。旧模型里 CP 拿到
+// SHOWN 就提交凭据，而 overlay 可能还有一次启动 PokeLogonUI / re-poke 在途；
+// 桌面一切换，这一击就落到用户桌面。现在提交前先向 Supervisor 要一个 READY：
+//   * 服务把 InputGate lease 置 0，拒绝新点击；
+//   * 服务等 Overlay 的 inFlightLease 归零 + quiet window；
+//   * 等不到就硬停 Overlay（job 会带走 HidPoke）再回 READY。
+// 只有 READY 才继续构造凭据。服务没起（没有 overlay）时按旧行为放行。
+static const DWORD kUnlockBarrierBudgetMs = 3000;
+
+static bool WaitForInputQuiescence()
+{
+    std::string reply;
+    switch (TalkSupervisor("UNLOCK_PREPARE\n", kUnlockBarrierBudgetMs, reply))
+    {
+    case SupervisorTalk::Unavailable:
+        LogLine("input barrier: supervisor 不可用（没有 overlay），按旧逻辑继续");
+        return true;
+    case SupervisorTalk::Failed:
+        LogLine("input barrier: 请求超时/失败，不能确认点击已停，放弃本次自动提交");
+        return false;
+    case SupervisorTalk::Ok:
+        break;
+    }
+
+    if (reply.rfind("READY", 0) == 0)
+    {
+        LogLine("input barrier: %s", reply.c_str());
+        return true;
+    }
+
+    // 老版 SupervisorSvc 不认识 UNLOCK_PREPARE：退回旧行为（它也没有新的 InputGate，
+    // Overlay 会走自己的旧路径；这里不能因为版本不匹配把用户锁在门外）。
+    if (reply == "ERR|bad-request" || reply.rfind("ERR", 0) == 0)
+    {
+        LogLine("input barrier: supervisor 不支持 barrier（%s），按旧逻辑继续", reply.c_str());
+        return true;
+    }
+
+    LogLine("input barrier: 服务拒绝提交（%s）", reply.c_str());
+    return false;
+}
+
+static void AbortInputQuiescence()
+{
+    std::string reply;
+    const SupervisorTalk r = TalkSupervisor("UNLOCK_ABORT\n", 300, reply);
+    if (r == SupervisorTalk::Ok)
+        LogLine("input barrier: abort reply=%s", reply.c_str());
 }
 
 // age 是「应答那一刻」的值；快照可能被缓存了一会儿，要把这段已过时间加上。
@@ -1651,6 +1726,7 @@ public:
         ZeroMemory(pcpcs, sizeof(*pcpcs));
         *pcpgsr = CPGSR_NO_CREDENTIAL_NOT_FINISHED;
         if (pcpsiOptionalStatusIcon) *pcpsiOptionalStatusIcon = CPSI_NONE;
+        bool barrierPrepared = false;
         try
         {
             // 提交前做一次有界刷新（≤120ms）拿最新状态；之后 WaitForOverlayShown 只读内存快照。
@@ -1684,9 +1760,23 @@ public:
                 return S_OK;
             }
 
+            // UI 已经画完还不够：必须先确认 Overlay 的点击管线已经静默。
+            // 这是「锁屏瞬间抬头，HidPoke 最后一击落到桌面」的修复点。
+            if (!WaitForInputQuiescence())
+            {
+                // barrier 没拿到 READY 时，服务可能已经把 gate 关上了；主动撤销，
+                // 避免一次失败把锁屏留在「永远不许点击」的状态。
+                AbortInputQuiescence();
+                if (ppszOptionalStatusText) DuplicateString(L"锁屏输入尚未就绪，请稍候或使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+            barrierPrepared = true;
+
             std::wstring password;
             if (!DecryptPassword(password))
             {
+                AbortInputQuiescence();
+                barrierPrepared = false;
                 if (ppszOptionalStatusText) DuplicateString(L"无法读取保存的凭据，请使用密码登录", ppszOptionalStatusText);
                 return S_OK;
             }
@@ -1701,10 +1791,18 @@ public:
                 *pcpgsr = CPGSR_RETURN_CREDENTIAL_FINISHED;
                 LogLine("serialization built for %ls\\%ls (%u bytes)", domain.c_str(), user.c_str(), pcpcs->cbSerialization);
             }
+            else
+            {
+                // 构造失败：撤销 barrier，锁屏继续可点击（present 仍在场时服务会保持关闸）
+                AbortInputQuiescence();
+                barrierPrepared = false;
+            }
             return S_OK;
         }
         catch (...)
         {
+            if (barrierPrepared)
+                AbortInputQuiescence();
             // 任何异常都不提交凭据：回调 S_OK + NO_CREDENTIAL_NOT_FINISHED，
             // 让 LogonUI 继续显示密码/PIN 磁贴（也不设 pbAutoLogon）。
             LogLine("GetSerialization 未处理异常 -> 不提交凭据");
@@ -1725,6 +1823,10 @@ public:
         try
         {
             LogLine("ReportResult status=0x%08X substatus=0x%08X", (unsigned)ntsStatus, (unsigned)ntsSubstatus);
+            // 自动提交失败（密码过期 / 账户限制 / LogonUI 拒绝）：撤销解锁 barrier，
+            // 让锁屏重新允许 Overlay 点击/显示；否则 gate 会一直停在 UnlockBarrier。
+            if (ntsStatus != 0)
+                AbortInputQuiescence();
         }
         catch (...)
         {

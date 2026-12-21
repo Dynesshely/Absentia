@@ -33,6 +33,7 @@
 #include <vector>
 #include "../third_party/nlohmann/json.hpp"
 #include "WeFrameShared.h"
+#include "InputGateShared.h"
 #include "LogRotate.h"
 
 // 在场状态管道：默认 \\.\pipe\AbsentiaState，测试实例可用 ABSENTIA_STATE_PIPE 覆盖
@@ -40,6 +41,7 @@
 static const std::wstring g_statePipePath = weframe::StatePipePath();
 
 static void Log(const char* fmt, ...);
+static void MaybeReportDeferredShown();
 
 // ---- GDI+ 生命周期 ---------------------------------------------------------
 // GDI 的 RoundRect 是整数像素填充，圆角处没有任何覆盖率混合，四个角只能是台阶；
@@ -185,7 +187,124 @@ static bool FindHidPoke(std::wstring& outPath)
     return false;
 }
 
-static bool PokeWithHidPoke(int timeoutMs)
+// ---- InputGate：锁屏输入许可 ------------------------------------------------
+//
+// 由 SupervisorSvc 独占写 lease；Overlay 只在 lease 非 0 时允许点击，并把自己
+// “正在点 / 上次点完”的遥测写回同一页。HidPoke 通过 --lease 再复核一次。
+// 页面打不开时默认拒绝点击（安全优先）；开发自检可显式设
+// ABSENTIA_ALLOW_UNMANAGED_POKE=1 恢复旧的“无闸门”点击。
+static HANDLE g_gateMapping = nullptr;
+static absentia::gate::Page* g_gatePage = nullptr;
+static bool g_gateOpenFailedLogged = false;
+static volatile LONG g_pokeBusy = 0;
+
+static bool EnvFlag(const wchar_t* name)
+{
+    wchar_t buf[16] = {};
+    const DWORD n = GetEnvironmentVariableW(name, buf, 16);
+    return n == 1 && buf[0] == L'1';
+}
+
+static bool OpenInputGate()
+{
+    if (g_gatePage)
+        return true;
+
+    const std::wstring name = absentia::gate::MappingName();
+    g_gateMapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.c_str());
+    if (!g_gateMapping)
+    {
+        if (!g_gateOpenFailedLogged)
+        {
+            g_gateOpenFailedLogged = true;
+            Log("input-gate: OpenFileMappingW(%ls) 失败 err=%lu；默认拒绝点击"
+                "（调试可设 ABSENTIA_ALLOW_UNMANAGED_POKE=1）",
+                name.c_str(), (unsigned long)GetLastError());
+        }
+        return false;
+    }
+
+    void* view = MapViewOfFile(g_gateMapping, FILE_MAP_ALL_ACCESS, 0, 0, absentia::gate::kPageSize);
+    if (!view)
+    {
+        Log("input-gate: MapViewOfFile 失败 err=%lu", (unsigned long)GetLastError());
+        CloseHandle(g_gateMapping);
+        g_gateMapping = nullptr;
+        return false;
+    }
+
+    g_gatePage = (absentia::gate::Page*)view;
+    if (g_gatePage->magic != absentia::gate::kMagic || g_gatePage->version != absentia::gate::kVersion)
+    {
+        Log("input-gate: 页头不匹配 magic=0x%08X version=%u，拒绝使用",
+            (unsigned)g_gatePage->magic, (unsigned)g_gatePage->version);
+        UnmapViewOfFile(g_gatePage);
+        g_gatePage = nullptr;
+        CloseHandle(g_gateMapping);
+        g_gateMapping = nullptr;
+        return false;
+    }
+
+    InterlockedExchange((volatile LONG*)&g_gatePage->overlayPid, (LONG)GetCurrentProcessId());
+    Log("input-gate: 映射就绪 name=%ls lease=0x%016llX phase=%u",
+        name.c_str(), (unsigned long long)g_gatePage->lease, (unsigned)g_gatePage->phase);
+    return true;
+}
+
+static bool PokeAllowed()
+{
+    if (OpenInputGate())
+        return absentia::gate::ReadLease(g_gatePage) != 0;
+    return EnvFlag(L"ABSENTIA_ALLOW_UNMANAGED_POKE");
+}
+
+// 先写“在途”，再复核 lease。服务的解锁 barrier 先置 lease=0，再读 inFlight：
+//   * Overlay 在 lease 置 0 前写了 inFlight → 服务会等它归零；
+//   * Overlay 在 lease 置 0 后才写 inFlight → 复核看到 0，撤销且不点。
+static bool MarkPokeBegin(uint64_t lease)
+{
+    if (!g_gatePage || lease == 0)
+        return false;
+
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->inFlightLease, (LONG64)lease);
+    MemoryBarrier();
+
+    if (absentia::gate::ReadLease(g_gatePage) != lease)
+    {
+        InterlockedExchange64((volatile LONG64*)&g_gatePage->inFlightLease, 0);
+        return false;
+    }
+    return true;
+}
+
+static void MarkPokeEnd()
+{
+    if (!g_gatePage)
+        return;
+
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->lastClickEndTick, (LONG64)GetTickCount64());
+    MemoryBarrier();
+    InterlockedExchange64((volatile LONG64*)&g_gatePage->inFlightLease, 0);
+    InterlockedIncrement64((volatile LONG64*)&g_gatePage->clickCount);
+}
+
+static HANDLE CreatePokeJob()
+{
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job)
+        return nullptr;
+
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info)))
+    {
+        Log("HidPoke: 设置 KILL_ON_JOB_CLOSE 失败 err=%lu（仍会在超时/撤销时 TerminateProcess）",
+            (unsigned long)GetLastError());
+    }
+    return job;
+}
+
+static bool PokeWithHidPoke(uint64_t lease, int timeoutMs)
 {
     std::wstring exe;
     if (!FindHidPoke(exe))
@@ -195,26 +314,83 @@ static bool PokeWithHidPoke(int timeoutMs)
     }
 
     std::wstring cmd = L"\"" + exe + L"\" click";
+    if (lease != 0)
+    {
+        wchar_t leaseArg[64] = {};
+        swprintf_s(leaseArg, L" --lease=0x%016llX", (unsigned long long)lease);
+        cmd += leaseArg;
+    }
     STARTUPINFOW si = { sizeof(si) };
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi = {};
 
+    // 先挂起创建，assign 到 job 后再放行：避免子进程在 assign 之前就点了。
+    HANDLE job = CreatePokeJob();
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+            CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi))
     {
         Log("HidPoke: CreateProcess failed %lu", GetLastError());
+        if (job) CloseHandle(job);
         return false;
     }
 
-    const DWORD wait = WaitForSingleObject(pi.hProcess, (DWORD)timeoutMs);
+    if (job && !AssignProcessToJobObject(job, pi.hProcess))
+    {
+        Log("HidPoke: AssignProcessToJobObject 失败 err=%lu（仍用 TerminateProcess 兜底）",
+            (unsigned long)GetLastError());
+    }
+    if (ResumeThread(pi.hThread) == (DWORD)-1)
+    {
+        Log("HidPoke: ResumeThread failed %lu", GetLastError());
+        if (job) TerminateJobObject(job, 1);
+        TerminateProcess(pi.hProcess, 1);
+    }
+
+    const ULONGLONG start = GetTickCount64();
+    bool canceled = false;
+    bool timedOut = false;
+    DWORD wait = WAIT_TIMEOUT;
+    while (true)
+    {
+        wait = WaitForSingleObject(pi.hProcess, 10);
+        if (wait == WAIT_OBJECT_0)
+            break;
+
+        if (lease != 0 && absentia::gate::ReadLease(g_gatePage) != lease)
+        {
+            canceled = true;
+            break;
+        }
+        if (GetTickCount64() - start >= (ULONGLONG)timeoutMs)
+        {
+            timedOut = true;
+            break;
+        }
+    }
+
+    if (canceled || timedOut)
+    {
+        // 关键：绝不能只关句柄把子进程丢在后台。job 里 KILL_ON_JOB_CLOSE 也会在
+        // 本进程退出时杀掉它，但这里显式杀一次，保证不留下“迟到的点击”。
+        if (job)
+            TerminateJobObject(job, canceled ? 2 : 3);
+        TerminateProcess(pi.hProcess, canceled ? 2 : 3);
+        WaitForSingleObject(pi.hProcess, 500);
+        Log("HidPoke: %s lease=0x%016llX；已终止子进程",
+            canceled ? "授权撤销，取消点击" : "超时，取消点击",
+            (unsigned long long)lease);
+    }
+
     DWORD code = (DWORD)-1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    if (job) CloseHandle(job);
 
-    Log("HidPoke: exe=%ls wait=%lu exit=%lu", exe.c_str(), wait, code);
-    return wait == WAIT_OBJECT_0 && code == 0;
+    Log("HidPoke: exe=%ls wait=%lu exit=%lu lease=0x%016llX canceled=%d timeout=%d",
+        exe.c_str(), wait, code, (unsigned long long)lease, canceled ? 1 : 0, timedOut ? 1 : 0);
+    return wait == WAIT_OBJECT_0 && code == 0 && !canceled && !timedOut;
 }
 
 // 送出一次点击：优先走 HidPoke（虚拟 HID 鼠标，内核输入栈级别），不可用时回退 SendInput。
@@ -222,28 +398,64 @@ static bool PokeWithHidPoke(int timeoutMs)
 // 返回值 = 至少有一条路径把点击交出去了（不一定保证它真的落在目标窗口上）。
 static bool SendPokeClickOnce(int hidPokeTimeoutMs)
 {
-    if (PokeWithHidPoke(hidPokeTimeoutMs))
+    if (!PokeAllowed())
+    {
+        Log("poke: input-gate 已关闭，跳过点击");
+        return false;
+    }
+
+    if (InterlockedExchange(&g_pokeBusy, 1) != 0)
+    {
+        Log("poke: 上一击尚未结束，跳过");
+        return false;
+    }
+
+    uint64_t lease = (g_gatePage != nullptr) ? absentia::gate::ReadLease(g_gatePage) : 0;
+    if (g_gatePage != nullptr && !MarkPokeBegin(lease))
+    {
+        InterlockedExchange(&g_pokeBusy, 0);
+        Log("poke: 写入 inFlight 后复核失败，授权已撤销，跳过");
+        return false;
+    }
+
+    bool sent = false;
+    if (PokeWithHidPoke(lease, hidPokeTimeoutMs))
     {
         Log("poke: virtual HID click sent via HidPoke");
         g_lastPokeSentAt = GetTickCount64();
-        return true;
+        sent = true;
+    }
+    else if (PokeAllowed())
+    {
+        // 驱动不可用时才回退；但回退同样必须在闸门仍开时进行。
+        Log("poke: HidPoke unavailable, fallback to SendInput");
+        SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
+        INPUT down = {};
+        down.type = INPUT_MOUSE;
+        down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        SendInput(1, &down, sizeof(INPUT));
+        Sleep(60);
+        INPUT up = {};
+        up.type = INPUT_MOUSE;
+        up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        SendInput(1, &up, sizeof(INPUT));
+        g_lastPokeSentAt = GetTickCount64();
+        sent = true;
+    }
+    else
+    {
+        Log("poke: HidPoke 失败且授权已撤销，不回退 SendInput");
     }
 
-    // 驱动不可用时才回退（结果可能无效，但至少保留原行为）
-    Log("poke: HidPoke unavailable, fallback to SendInput");
-    SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
-    INPUT down = {};
-    down.type = INPUT_MOUSE;
-    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    SendInput(1, &down, sizeof(INPUT));
-    Sleep(60);
-    INPUT up = {};
-    up.type = INPUT_MOUSE;
-    up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    SendInput(1, &up, sizeof(INPUT));
-    g_lastPokeSentAt = GetTickCount64();
-    return true;
+    MarkPokeEnd();
+    InterlockedExchange(&g_pokeBusy, 0);
+    MaybeReportDeferredShown();
+    return sent;
 }
+
+// 当前 supervisor 报的在场状态；定义提前到点击路径之前，PokeLogonUI 也要用它判断
+// 「主人已经到场 → 不再补点」。
+static char g_state[64] = "unknown";
 
 // 用户明确授权：用一次点击让 LogonUI 从「锁屏第一屏」切到凭据界面。
 // 实测点一下之后 overlay 就能稳定显示，所以这里把它自动化。
@@ -257,6 +469,13 @@ static bool PokeLogonUI()
     HWND logonUi = nullptr;
     for (int i = 0; i < 60; ++i)
     {
+        // 闸门可能因为「用户已经抬头、CP 准备解锁」而在这 6 秒里关闭。
+        // 一旦关闭就立刻放弃，绝不把等待结束后的那一下补点到桌面上。
+        if (!PokeAllowed() || strcmp(g_state, "present") == 0)
+        {
+            Log("PokeLogonUI: 闸门已关闭/主人已到场，放弃点击（i=%d state=%s）", i, g_state);
+            return false;
+        }
         logonUi = FindWindowW(L"LogonUI Logon Window", nullptr);
         if (logonUi) break;
         Sleep(100);
@@ -414,7 +633,6 @@ static bool AcquireSingleInstance()
     return true;
 }
 
-static char g_state[64] = "unknown";
 static double g_sim = 0.0;
 static volatile LONG g_running = 1;
 
@@ -656,6 +874,7 @@ static ULONGLONG g_presentShownSentAt = 0;   // 上一条确认的时刻（防�
 static bool g_shownFailLogged = false;       // 管道连不上只记一条，别把 overlay.log 刷满
 static long long g_shownAgeMs = -1;          // supervisor 报的「本轮 present 距确认多少毫秒」，-1 = 未确认
 static bool g_shownAgeKnown = false;         // supervisor 是不是带了这个字段（老版本没有）
+static volatile LONG g_presentShownDeferred = 0;  // 点击在途时先把 SHOWN 延后
 
 struct DwmFlushJob
 {
@@ -723,6 +942,16 @@ static void ReportPresentShown()
     if (strcmp(g_state, "present") != 0)
         return;
 
+    // 硬契约：SHOWN|present 一旦发出，就不允许还有一次点击在途。
+    // 当前调用都在 UI 线程、点击是同步的，正常不会撞上；这一层是给将来任何
+    // 异步点击路径兜底：真撞上就等这一击结束，下一帧再发。
+    if (InterlockedCompareExchange(&g_pokeBusy, 0, 0) != 0)
+    {
+        InterlockedExchange(&g_presentShownDeferred, 1);
+        Log("SHOWN 延后：仍有一次点击在途，等它结束再确认");
+        return;
+    }
+
     const ULONGLONG now = GetTickCount64();
     // supervisor 还没来得及记上时 RefreshState 会重新武装，这里限个频，
     // 免得被重发打成「每帧一次管道往返」。
@@ -764,6 +993,22 @@ static void ReportPresentShown()
     if (sent)
         g_shownFailLogged = false;
     Log("state=present 已渲染完成，SHOWN|present sent=%d（CP 收到后才解锁）", (int)sent);
+}
+
+static void MaybeReportDeferredShown()
+{
+    if (InterlockedCompareExchange(&g_presentShownDeferred, 0, 0) == 0)
+        return;
+    if (strcmp(g_state, "present") != 0)
+        return;
+    if (InterlockedCompareExchange(&g_pokeBusy, 0, 0) != 0)
+        return;
+    if (g_hwnd == nullptr || !IsWindow(g_hwnd))
+        return;
+
+    InterlockedExchange(&g_presentShownDeferred, 0);
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    UpdateWindow(g_hwnd);
 }
 
 static void RefreshState()
@@ -6192,6 +6437,19 @@ static void RepokeTick(HWND hwnd, ULONGLONG now)
         return;
     }
 
+    // present / 解锁 barrier / episode 结束后，输入闸门 lease 为 0。
+    // 这里在状态机推进之前再确认一次，避免状态轮询的 200ms 窗口内又开一轮点击。
+    if (!PokeAllowed())
+    {
+        if (g_repoke.phase != REPOKE_IDLE)
+        {
+            Log("repoke: abort reason=input-gate attempt=%d/%d", g_repoke.attempt, kRepokeMaxAttempts);
+            g_repoke.phase = REPOKE_IDLE;
+            g_repoke.lastRoundEnd = now;
+        }
+        return;
+    }
+
     if (g_repoke.phase == REPOKE_WAITING_CLICK)
     {
         if (OverlayReceivedClick())
@@ -6435,6 +6693,12 @@ static bool PokeUntilOverlayGetsClick(HWND hwnd)
 
     while (attempts < kMaxAttempts)
     {
+        if (!PokeAllowed() || strcmp(g_state, "present") == 0)
+        {
+            Log("poke-loop: abort——闸门已关闭/主人已到场（attempt=%d state=%s）", attempts, g_state);
+            return false;
+        }
+
         const ULONGLONG elapsed = GetTickCount64() - start;
         if (elapsed >= kTimeoutMs)
         {
@@ -6479,6 +6743,14 @@ static bool PokeUntilOverlayGetsClick(HWND hwnd)
             Log("poke-loop: OK attempt=%d/%d sent=%d elapsed=%llums —— overlay 已收到点击，位于最前",
                 attempts, kMaxAttempts, (int)sent, (unsigned long long)spent);
             return true;
+        }
+
+        // 点击等待期间闸门可能被 CP 的解锁 barrier 关掉：这代表后面不能再补点。
+        if (!PokeAllowed())
+        {
+            Log("poke-loop: abort——等待点击期间闸门已关闭（attempt=%d elapsed=%llums）",
+                attempts, (unsigned long long)spent);
+            return false;
         }
 
         // 透明模式提前收手：中心点在最近一帧里是 alpha=0，这一击注定穿透到 LogonUI，
@@ -6683,6 +6955,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     // escape 序列要被前一个钩子吞掉一次，用户就得按好几轮才能全部关掉。
     if (!AcquireSingleInstance())
         return 0;
+
+    // 先接上输入闸门，再走任何 PokeLogonUI / 点击循环。页面打不开时
+    // PokeAllowed() 默认返回 false（除非显式允许 unmanaged 自检）。
+    OpenInputGate();
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = WndProc;

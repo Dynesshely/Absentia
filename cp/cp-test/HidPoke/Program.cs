@@ -16,6 +16,7 @@
 //
 // 退出码：0 成功 / 1 失败 / 2 权限不足或用法错误 / 3 跳过（有保护条件未满足）
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Runtime.Versioning;
@@ -143,6 +144,7 @@ internal static class Program
             Say("  profile            打印 profile id 来源与导出目录（不注入输入）");
             Say("  bench [mode] [n]   只测 profile 加载耗时，mode = default | dir | both（默认 both）");
             Say("  --profile=<id>     临时指定 profile id（也可用 ABSENTIA_HID_PROFILE 环境变量）");
+            Say("  --lease=<hex>      Overlay 传入的输入闸门租约；与共享页不一致时拒绝点击");
             return 0;
         }
 
@@ -198,7 +200,7 @@ internal static class Program
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
-            if (arg is "--profile")
+            if (arg is "--profile" or "--lease")
             {
                 i++; // 跳过取值
                 continue;
@@ -237,6 +239,25 @@ internal static class Program
     {
         var positional = PositionalArgs(args);
 
+        if (!TryGetLease(args, out var lease, out var leaseError))
+        {
+            Say("[gate] 参数错误: " + leaseError);
+            return 2;
+        }
+
+        var gate = InputGate.Read();
+        if (!InputGate.Allows(gate, lease))
+        {
+            Say($"[gate] 拒绝点击：available={gate.Available} lease=0x{gate.Lease:X16} " +
+                $"requested={(lease is { } l ? $"0x{l:X16}" : "<none>")} phase={gate.Phase} " +
+                $"updated={gate.UpdatedTick} now={(ulong)Environment.TickCount64}");
+            return 3;
+        }
+        if (!gate.Available)
+            Say("[gate] 共享页不存在，按手工模式放行（仅用于开发/自检）");
+        else
+            Say($"[gate] allowed lease=0x{gate.Lease:X16} phase={gate.Phase}");
+
         var sw = GetSystemMetrics(SM_CXSCREEN);
         var sh = GetSystemMetrics(SM_CYSCREEN);
         var tx = sw / 2;
@@ -267,9 +288,45 @@ internal static class Program
         var placed = SetCursorPos(tx, ty);
         Say($"[cur] SetCursorPos({tx},{ty}) -> {placed}");
 
-        Click(mouse);
+        if (!ClickGated(mouse, lease))
+        {
+            Say("[gate] 按下左键前复核失败：授权已撤销，未注入点击");
+            return 3;
+        }
         Say("[act] 左键 down+up 已提交");
         return _exit;
+    }
+
+    // 解析 --lease=<hex>。没有参数返回 null（手工模式）；参数存在但非法返回 false。
+    private static bool TryGetLease(string[] args, out ulong? lease, out string? error)
+    {
+        lease = null;
+        error = null;
+
+        foreach (var arg in args)
+        {
+            if (arg == "--lease")
+            {
+                error = "--lease 必须写成 --lease=<十六进制>";
+                return false;
+            }
+            if (!arg.StartsWith("--lease=", StringComparison.Ordinal))
+                continue;
+
+            var raw = arg["--lease=".Length..].Trim();
+            if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                raw = raw[2..];
+
+            if (raw.Length == 0 || !ulong.TryParse(raw, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var parsed) || parsed == 0)
+            {
+                error = "lease 必须是非 0 的十六进制 64 位数";
+                return false;
+            }
+            lease = parsed;
+            return true;
+        }
+
+        return true;
     }
 
     private static int DoVerify()
@@ -506,6 +563,26 @@ internal static class Program
         Thread.Sleep(40);
         Submit(mouse, 0, 0);
         Thread.Sleep(40);
+    }
+
+    // 有闸门时：按下左键前再读一次共享页。lease 已被服务撤销（present / 解锁 barrier /
+    // episode 结束）就整次点击都不注入；如果窗口在 down/up 之间关闭，仍然发 up，
+    // 避免把左键留在按下状态。
+    private static bool ClickGated(HMController mouse, ulong? lease)
+    {
+        var gate = InputGate.Read();
+        if (!InputGate.Allows(gate, lease))
+        {
+            Say($"[gate] pre-down 复核失败：available={gate.Available} lease=0x{gate.Lease:X16} " +
+                $"updated={gate.UpdatedTick} now={(ulong)Environment.TickCount64}");
+            return false;
+        }
+
+        Submit(mouse, 0, 0, HMMouseButtons.Left);
+        Thread.Sleep(40);
+        Submit(mouse, 0, 0);
+        Thread.Sleep(40);
+        return true;
     }
 
     // 用反馈闭环把光标推到目标点：每次只发一小步，读回 GetCursorPos 再决定下一步
