@@ -92,10 +92,10 @@ CP 只有在 Overlay 点击静默后才提交凭据。运行模型与时序见 [
 <a id="install"></a>
 ## 安装
 
-从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.8.0`）：
+从 [Releases](https://github.com/Dynesshely/Absentia/releases) 下载当前版本（`v0.8.1`）：
 
 ```text
-Absentia-0.8.0-Setup.exe
+Absentia-0.8.1-Setup.exe
 ```
 
 安装器会：

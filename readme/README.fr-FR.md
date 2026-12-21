@@ -88,10 +88,10 @@ Absentia en une seule ligne : **capture des images de la caméra → détection 
 <a id="install"></a>
 ## Installation
 
-Téléchargez la version actuelle (`v0.8.0`) depuis [Releases](https://github.com/Dynesshely/Absentia/releases) :
+Téléchargez la version actuelle (`v0.8.1`) depuis [Releases](https://github.com/Dynesshely/Absentia/releases) :
 
 ```text
-Absentia-0.8.0-Setup.exe
+Absentia-0.8.1-Setup.exe
 ```
 
 L’installateur :

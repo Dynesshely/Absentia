@@ -88,10 +88,10 @@ Absentia の全体像を一本の流れで：**カメラ フレーム取得 → 
 <a id="install"></a>
 ## インストール
 
-[Releases](https://github.com/Dynesshely/Absentia/releases) から現行バージョン（`v0.8.0`）をダウンロードします：
+[Releases](https://github.com/Dynesshely/Absentia/releases) から現行バージョン（`v0.8.1`）をダウンロードします：
 
 ```text
-Absentia-0.8.0-Setup.exe
+Absentia-0.8.1-Setup.exe
 ```
 
 インストーラーは次の処理を行います：
