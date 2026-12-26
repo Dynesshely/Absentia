@@ -65,6 +65,9 @@ static bool g_gateBlockedByPresent = false;   // owner 在场：禁点
 static bool g_gateBlockedByUnlock = false;    // CP 解锁 barrier：禁点
 static bool g_serviceMode = false;            // true = 由 SCM 拉起；false = 手动调试运行
 static volatile bool g_stopRequested = false;
+// App 每 1s 发一次 ABS；连续 5s 没有任何上报就认为主程序已退出。
+// 这里必须显著小于 CP 的 90s present 新鲜期，否则 App 死后还能拿旧 present 自动解锁。
+static constexpr ULONGLONG kAppHeartbeatTimeoutMs = 5000;
 
 static void Log(const char* fmt, ...)
 {
@@ -312,6 +315,21 @@ static bool GatePokeIdleLocked()
     return g_gatePage->inFlightLease == 0;
 }
 
+// 调用方持有 g.cs。App 存活只由「最近一次 ABS 是否足够新」决定。
+static bool AppAliveLocked(ULONGLONG now)
+{
+    return g.updated != 0 && now >= g.updated && (now - g.updated) <= kAppHeartbeatTimeoutMs;
+}
+
+// 不持锁调用；lock order 为 g_overlayCs -> g.cs 时也安全。
+static bool AppAliveNow()
+{
+    EnterCriticalSection(&g.cs);
+    const bool alive = AppAliveLocked(GetTickCount64());
+    LeaveCriticalSection(&g.cs);
+    return alive;
+}
+
 // 调用方持有 g.cs；g.state 刚更新后调用。
 static void GateApplyStateLocked(const char* state, const char* prev)
 {
@@ -425,6 +443,13 @@ DWORD WINAPI InputGateHeartbeatThread(LPVOID)
 // 调用方必须已持有 g_overlayCs
 static void StartOverlayLocked()
 {
+    // App 不在线时绝不拉起 Overlay（也无从判断主人；锁屏交给系统原生界面）。
+    if (!AppAliveNow())
+    {
+        Log("start overlay skipped: app heartbeat not alive");
+        return;
+    }
+
     DWORD existingPid = 0;
     DWORD existingSession = 0;
     if (OverlayAlreadyRunning(&existingPid, &existingSession))
@@ -554,9 +579,7 @@ static std::string PrepareInputQuiescence()
 
     EnterCriticalSection(&g.cs);
     const bool episode = g_gateAllowedByEpisode;
-    const ULONGLONG updated = g.updated;
-    const bool before = updated != 0 && start >= updated &&
-        (start - updated) <= 90000 && strcmp(g.state.c_str(), "present") == 0;
+    const bool before = AppAliveLocked(start) && strcmp(g.state.c_str(), "present") == 0;
     if (episode)
     {
         g_gateBlockedByUnlock = true;
@@ -564,18 +587,17 @@ static std::string PrepareInputQuiescence()
     }
     LeaveCriticalSection(&g.cs);
 
-    if (!episode)
-        return "READY|no-episode|0|0";   // 没有 overlay，也就没有可点的东西
     if (!before)
         return "DENY|not-present";
+    if (!episode)
+        return "READY|no-episode|0|0";   // 没有 overlay，也就没有可点的东西
 
     const ULONGLONG deadline = start + absentia::gate::kBarrierWaitMs;
     for (;;)
     {
         const ULONGLONG now = GetTickCount64();
         EnterCriticalSection(&g.cs);
-        const ULONGLONG upd = g.updated;
-        const bool present = upd != 0 && now >= upd && (now - upd) <= 90000 &&
+        const bool present = AppAliveLocked(now) &&
             strcmp(g.state.c_str(), "present") == 0;
         const bool quiet = GatePokeQuietLocked(now, quietMs);
         LeaveCriticalSection(&g.cs);
@@ -599,9 +621,8 @@ static std::string PrepareInputQuiescence()
 
     EnterCriticalSection(&g.cs);
     GateResetPokeTelemetryLocked();
-    const ULONGLONG upd = g.updated;
     const ULONGLONG now = GetTickCount64();
-    const bool present = upd != 0 && now >= upd && (now - upd) <= 90000 &&
+    const bool present = AppAliveLocked(now) &&
         strcmp(g.state.c_str(), "present") == 0;
     LeaveCriticalSection(&g.cs);
 
@@ -614,7 +635,8 @@ static void AbortInputQuiescence()
 {
     EnterCriticalSection(&g.cs);
     g_gateBlockedByUnlock = false;
-    if (g_gateAllowedByEpisode && strcmp(g.state.c_str(), "present") != 0)
+    if (AppAliveLocked(GetTickCount64()) && g_gateAllowedByEpisode &&
+        strcmp(g.state.c_str(), "present") != 0)
         GateEnsureOpenLocked(absentia::gate::Phase::Armed, absentia::gate::Reason::UnlockAbort);
     else
         GateCloseLocked(absentia::gate::Phase::Present, absentia::gate::Reason::UnlockAbort);
@@ -649,6 +671,12 @@ static bool g_overlayGaveUp = false;
 static HANDLE g_watchWakeEvent = nullptr;   // WTS_CONSOLE_CONNECT 后叫醒 WatchThread 立即重判
 static bool g_awaitConsoleUnlock = false;   // LOGOFF/TERMINATE/DISCONNECT 后的判锁抑制：先等观察到 unlocked
                                             // （或显式 WTS_SESSION_LOCK / CONSOLE_CONNECT）再重新开始
+
+static void WakeWatchThread()
+{
+    if (g_watchWakeEvent)
+        SetEvent(g_watchWakeEvent);
+}
 
 // 调用方必须已持有 g_overlayCs
 static void BeginOverlayLockEpisodeLocked(const char* why)
@@ -1438,9 +1466,11 @@ static DWORD WINAPI ClientThread(LPVOID param)
         {
             EnterCriticalSection(&g.cs);
             const std::string prev = g.state;
+            const ULONGLONG now = GetTickCount64();
+            const bool wasAlive = AppAliveLocked(now);
             g.state = parts[1];
             g.sim = parts.size() >= 3 ? atof(parts[2].c_str()) : 0.0;
-            g.updated = GetTickCount64();
+            g.updated = now;
             // 「已渲染」的确认只在 present 期间有意义：
             //   * 从别的状态进入 present：上一轮的确认作废，必须等 overlay 重新画出来；
             //   * 离开 present：确认直接失效（别让晚到的读取方把它当成新一轮的证据）。
@@ -1454,6 +1484,23 @@ static DWORD WINAPI ClientThread(LPVOID param)
             LeaveCriticalSection(&g.cs);
             reply = "OK";
             Log("state=%s sim=%.3f", cur.c_str(), sim);
+            // App 从离线恢复：把 WatchThread 叫醒，锁着的话下一轮就重新拉 Overlay。
+            if (!wasAlive)
+                WakeWatchThread();
+        }
+        else if (parts[0] == "BYE")
+        {
+            // 主程序正常退出前主动上报：不等 5s 心跳过期，立即让 overlay / CP 退出。
+            EnterCriticalSection(&g.cs);
+            g.updated = 0;
+            g.state = "offline";
+            g.sim = 0.0;
+            g.overlayShown = 0;
+            GateCloseLocked(absentia::gate::Phase::Unlocked, absentia::gate::Reason::AppExit);
+            LeaveCriticalSection(&g.cs);
+            reply = "OK";
+            Log("BYE: app 主动退出，状态置 offline，立即结束锁屏 episode");
+            WakeWatchThread();
         }
         else if (parts[0] == "SHOWN" && parts.size() >= 2)
         {
@@ -1474,9 +1521,11 @@ static DWORD WINAPI ClientThread(LPVOID param)
             }
 
             EnterCriticalSection(&g.cs);
-            const bool accepted = parts[1] == "present" && g.state == "present" && idle;
+            const ULONGLONG now = GetTickCount64();
+            const bool accepted = parts[1] == "present" && g.state == "present" &&
+                AppAliveLocked(now) && idle;
             if (accepted)
-                g.overlayShown = GetTickCount64();
+                g.overlayShown = now;
             const std::string cur = g.state;
             LeaveCriticalSection(&g.cs);
 
@@ -1519,14 +1568,20 @@ static DWORD WINAPI ClientThread(LPVOID param)
             EnterCriticalSection(&g.cs);
             const ULONGLONG now = GetTickCount64();
             const ULONGLONG age = g.updated == 0 ? 99999 : (now - g.updated);
+            const bool appAlive = AppAliveLocked(now);
+            // App 心跳过期后，即使 g.state 还停在旧 present，也必须对外报 offline；
+            // CP 的 90s present 新鲜期不能在这个窗口里把旧状态当成解锁依据。
+            const char* reportedState = appAlive ? g.state.c_str() : "offline";
             // 第 4 段：本轮 present 里 overlay 确认渲染距今多少毫秒；-1 = 还没有确认。
             // 老版 CP 只读第 1 段，多出来的字段对它们没有任何影响。
             long long shownAge = -1;
-            if (g.overlayShown != 0)
+            if (appAlive && g.overlayShown != 0)
                 shownAge = now >= g.overlayShown ? (long long)(now - g.overlayShown) : 0;
             char tmp[320];
-            sprintf_s(tmp, "%s|%.3f|%llu|%lld", g.state.c_str(), g.sim,
-                (unsigned long long)age, shownAge);
+            // 第 5 段：appAlive（1/0）。用于 CP 区分「人不在」与「主程序没跑」：
+            // 后者甚至不应再把 Absentia 凭据磁贴显示出来。
+            sprintf_s(tmp, "%s|%.3f|%llu|%lld|%d", reportedState, appAlive ? g.sim : 0.0,
+                (unsigned long long)age, shownAge, appAlive ? 1 : 0);
             LeaveCriticalSection(&g.cs);
             reply = tmp;
         }
@@ -1667,7 +1722,12 @@ static void LockEpisodeFromWts(const char* why)
     EnterCriticalSection(&g_overlayCs);
     g_awaitConsoleUnlock = false;   // 显式的锁屏事件优先于注销后的抑制
     if (!g_lockEpisodeActive)
-        BeginOverlayLockEpisodeLocked(why);
+    {
+        if (AppAliveNow())
+            BeginOverlayLockEpisodeLocked(why);
+        else
+            Log("WTS lock: app heartbeat 不新鲜，跳过拉起 overlay（等 App 上线后 WatchThread 再拉）");
+    }
     else
         OverlayWatchdogTickLocked(GetTickCount64());
     LeaveCriticalSection(&g_overlayCs);
@@ -1705,7 +1765,31 @@ static DWORD WINAPI WatchThread(LPVOID)
         EnterCriticalSection(&g_overlayCs);
         if (!locked)
             g_awaitConsoleUnlock = false;   // 看到一次真正的 unlocked，解除注销后的抑制
-        if (locked && g_awaitConsoleUnlock)
+        if (!AppAliveNow())
+        {
+            // 主程序退出 / 被终止：不再保留锁屏 overlay 和 InputGate。
+            // 第一次发现时把粘着的旧状态钉成 offline；随后结束 episode（会 StopOverlay）。
+            bool hadState = false;
+            ULONGLONG lastAge = 0;
+            EnterCriticalSection(&g.cs);
+            if (g.updated != 0 || (g.state != "offline" && g.state != "unknown"))
+            {
+                hadState = true;
+                const ULONGLONG now = GetTickCount64();
+                lastAge = g.updated == 0 ? 0 : (now >= g.updated ? now - g.updated : 0);
+                g.updated = 0;
+                g.state = "offline";
+                g.sim = 0.0;
+                g.overlayShown = 0;
+                GateCloseLocked(absentia::gate::Phase::Unlocked, absentia::gate::Reason::AppExit);
+            }
+            LeaveCriticalSection(&g.cs);
+            if (hadState)
+                Log("app heartbeat lost (last ABS %llums ago) -> offline", (unsigned long long)lastAge);
+            if (g_lockEpisodeActive)
+                EndOverlayLockEpisodeLocked("app heartbeat lost / offline");
+        }
+        else if (locked && g_awaitConsoleUnlock)
         {
             // LOGOFF/TERMINATE/DISCONNECT 刚发生：此时 WTS 查询若仍报 locked（登录界面也可能
             // SessionFlags=0），不能立刻把 overlay 又拉回登录界面。等 unlocked / 显式 LOCK /

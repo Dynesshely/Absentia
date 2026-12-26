@@ -96,8 +96,9 @@ static bool HasSealedPassword()
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// QUERY 的应答（SupervisorSvc 的 Protocol 扩展）：<state>|<sim>|<age>|<shownAge>
-//   age      = service 上一次收到 ABS 上报距今多少毫秒（App 心跳 30s）；过期就不再算 present。
+// QUERY 的应答（SupervisorSvc 的 Protocol 扩展）：<state>|<sim>|<age>|<shownAge>|<appAlive>
+//   age      = service 上一次收到 ABS 上报距今多少毫秒（App 心跳 1s）；过期就不再算 present。
+//   appAlive = 主程序心跳是否新鲜（5s 超时）；0 = 隐藏 Absentia 凭据（主程序退出/未启动）。
 //   shownAge = 「overlay 已经把 present 那一帧真的画到屏幕上」这件事距今多少毫秒；
 //              -1 = 本轮 present 还没有确认（overlay 没在跑 / 还没画完）。
 //   老版 SupervisorSvc 不带第 4 段，那时 hasShownField=false —— 调用方要退化成旧行为。
@@ -115,11 +116,13 @@ struct SupervisorSnapshot
     bool hasAgeField = false;
     long long shownAgeMs = -1;      // 应答里的 shownAge；-1 = 本轮还没确认
     bool hasShownField = false;
+    bool appAlive = false;          // 应答第 5 段：主程序心跳是否新鲜
+    bool hasAppAliveField = false;  // 老版 Supervisor 没有
     ULONGLONG fetchedAt = 0;        // 取得应答那一刻的 GetTickCount64
 };
 
 static const DWORD kSupervisorIoBudgetMs = 120;            // 一次 QUERY 的总预算
-static const ULONGLONG kSupervisorPresentFreshMs = 90000;  // App 心跳 30s → 3 倍容错
+static const ULONGLONG kSupervisorPresentFreshMs = 90000;  // 兼容旧 Supervisor；新版 appAlive=0 会提前短路
 static const ULONGLONG kOverlayShownFreshMs = 30000;       // 渲染确认最多认 30s 内的
 
 static SRWLOCK g_snapshotLock = SRWLOCK_INIT;
@@ -304,6 +307,11 @@ static SupervisorSnapshot QuerySupervisorBounded(DWORD budgetMs = kSupervisorIoB
             out.hasShownField = true;
         }
     }
+    if (parts.size() >= 5 && (parts[4] == "1" || parts[4] == "0"))
+    {
+        out.appAlive = parts[4] == "1";
+        out.hasAppAliveField = true;
+    }
     return out;
 }
 
@@ -382,6 +390,7 @@ static long long EffectiveAgeMs(long long reportedAgeMs, ULONGLONG fetchedAt, UL
 static bool IsFreshPresent(const SupervisorSnapshot& s, ULONGLONG now)
 {
     if (!s.valid || !s.hasAgeField || strcmp(s.state, "present") != 0) return false;
+    if (s.hasAppAliveField && !s.appAlive) return false;
     const long long age = EffectiveAgeMs(s.ageMs, s.fetchedAt, now);
     return age >= 0 && (unsigned long long)age <= kSupervisorPresentFreshMs;
 }
@@ -408,6 +417,8 @@ static bool SnapshotPresentFresh()
 static std::string EffectiveSupervisorState(const SupervisorSnapshot& s, ULONGLONG now)
 {
     if (!s.valid) return "offline";
+    // 主程序已经退出：和「人不在（absent）」严格区分，以便 LogonUI 把我们的凭据磁贴撤掉。
+    if (s.hasAppAliveField && !s.appAlive) return "app-offline";
     if (strcmp(s.state, "present") != 0) return s.state;
     return IsFreshPresent(s, now) ? "present" : "stale";
 }
@@ -424,10 +435,10 @@ static std::string EffectiveSupervisorState(const SupervisorSnapshot& s, ULONGLO
 // 锁着不动是比早解锁更大的故障。所以等不到就最多等 kOverlayShownWaitMs 后照常解锁。
 //
 // 2026-12 加固：循环里只读 watcher 维护的内存快照（不再每次发管道 IO）；
-// 超时兜底只认「仍然 fresh 的 present」（age≤90s），过期的 present 一律不算。
+// 超时兜底只认「仍然 fresh 的 present」（appAlive=1 且 age≤90s），过期的 present 一律不算。
 static const DWORD kOverlayShownWaitMs = 2500;   // 等渲染确认的上限（兜底解冻时间）
 static const DWORD kOverlayShownPollMs = 50;     // 轮询间隔
-static const DWORD kPresenceGraceMs = 800;       // 状态短暂抖动（30s 心跳会周期性报 absent）的宽限
+static const DWORD kPresenceGraceMs = 800;       // 状态短暂抖动（App 心跳/观测抖动）的宽限
 
 // 返回 true = 可以提交凭据；false = 人已经不在（fresh present 断了），不要提交。
 static bool WaitForOverlayShown(SupervisorSnapshot s)
@@ -1737,6 +1748,13 @@ public:
                 reply.shownAgeMs, (int)reply.hasShownField,
                 (int)IsFreshPresent(reply, now));
 
+            if (reply.hasAppAliveField && !reply.appAlive)
+            {
+                LogLine("GetSerialization app not alive -> 不提交凭据");
+                if (ppszOptionalStatusText) DuplicateString(L"Absentia 主程序未运行，请使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+
             std::wstring domain, user;
             if (!SplitAccount(_userSid.c_str(), domain, user))
             {
@@ -1778,6 +1796,19 @@ public:
                 AbortInputQuiescence();
                 barrierPrepared = false;
                 if (ppszOptionalStatusText) DuplicateString(L"无法读取保存的凭据，请使用密码登录", ppszOptionalStatusText);
+                return S_OK;
+            }
+
+            // 解密期间主程序可能已经退出（barrier 关住的是点击，不是 App 生命）。
+            // 提交前再向 Supervisor 复核一次：离线就立刻撤销 barrier，绝不继续自动登录。
+            const SupervisorSnapshot confirm = RefreshSupervisorSnapshot();
+            if (!IsFreshPresent(confirm, GetTickCount64()))
+            {
+                SecureZeroMemory(password.data(), password.size() * sizeof(WCHAR));
+                AbortInputQuiescence();
+                barrierPrepared = false;
+                LogLine("GetSerialization app/present confirm failed -> 撤销 barrier，不提交凭据");
+                if (ppszOptionalStatusText) DuplicateString(L"Absentia 主程序未运行，请使用密码登录", ppszOptionalStatusText);
                 return S_OK;
             }
 
@@ -1882,16 +1913,23 @@ struct WatchCtx
 static const DWORD kWatchPollMs = 500;
 static const DWORD kWatchJoinTimeoutMs = 500;
 
+static bool ShouldRefreshCredentials(const std::string& s)
+{
+    // present：LogonUI 会重新问 GetCredentialCount，自动选中/自动提交；
+    // app-offline：主程序没了，要重新枚举让 Absentia 凭据消失，回退到系统密码。
+    return s == "present" || s == "app-offline";
+}
+
 static void WatchLoop(std::shared_ptr<WatchCtx> ctx)
 {
     try
     {
         std::string last = EffectiveSupervisorState(RefreshSupervisorSnapshot(), GetTickCount64());
 
-        // 锁屏瞬间若状态已经是 present，直接通知一次，别等状态变化
-        if (last == "present" && ctx->events)
+        // 锁屏瞬间若状态已经是 present / app-offline，直接通知一次，别等状态变化
+        if (ShouldRefreshCredentials(last) && ctx->events)
         {
-            LogLine("initial state present, notify CredentialsChanged");
+            LogLine("initial state %s, notify CredentialsChanged", last.c_str());
             ctx->events->CredentialsChanged(ctx->context);
         }
 
@@ -1905,9 +1943,10 @@ static void WatchLoop(std::shared_ptr<WatchCtx> ctx)
             if (now != last)
             {
                 LogLine("supervisor state %s -> %s", last.c_str(), now.c_str());
+                const bool leavingAppOffline = (last == "app-offline" && now != "app-offline");
                 last = now;
                 if (WaitForSingleObject(ctx->stopEvent, 0) == WAIT_OBJECT_0) break;
-                if (now == "present" && ctx->events)
+                if ((ShouldRefreshCredentials(now) || leavingAppOffline) && ctx->events)
                 {
                     LogLine("notify CredentialsChanged");
                     ctx->events->CredentialsChanged(ctx->context);
@@ -2088,6 +2127,16 @@ public:
         try
         {
             LogLine("GetCredentialCount called");
+            const SupervisorSnapshot snap = LoadSupervisorSnapshot();
+
+            // 主程序已退出：从登录界面撤掉 Absentia 凭据（0 条），LogonUI 只剩系统密码/PIN。
+            // 这是 DLL 形态下能做到的「CP 退出」：不再提供任何凭据、也不再自动提交。
+            if (snap.hasAppAliveField && !snap.appAlive)
+            {
+                LogLine("GetCredentialCount app not alive -> 0 credentials");
+                return S_OK;
+            }
+
             *pdwCount = 1;
 
             // 只在「已封装密码 + 主人在场（fresh present，读内存快照 0 IO）」时把自己
@@ -2096,7 +2145,7 @@ public:
             //
             // 这里**不等 overlay 的渲染确认**：渲染确认的等待放在 GetSerialization
             // （真正提交那一刻），否则「谁当默认磁贴」会卡在等确认上。
-            const bool autoLogon = HasSealedPassword() && SnapshotPresentFresh();
+            const bool autoLogon = HasSealedPassword() && IsFreshPresent(snap, GetTickCount64());
             *pbAutoLogonWithDefault = autoLogon ? TRUE : FALSE;
             LogLine("GetCredentialCount autoLogonWithDefault=%d", (int)autoLogon);
             return S_OK;

@@ -52,6 +52,16 @@
 - **present 可撤销。** 锁屏期间主人离开时 App 上报 absent，避免旧 present 在 90s
   新鲜期内继续被 CP 当作解锁依据。
 
+## 主程序生命周期（2026-12-27）
+
+- **主程序不活就没有锁屏 UI。** App 每秒发 ABS 心跳，Supervisor 5 秒收不到就判 offline；
+  `BYE` 在正常退出时立即触发同一路径。WatchThread 不再拉起 Overlay，已有 episode 被结束、
+  Overlay 被停止、InputGate 关闭。
+- **CP 退出 = 撤下凭据。** CP 是 LogonUI 加载的 DLL，不能自行结束进程；收到 `appAlive=0`
+  后 `GetCredentialCount` 返回 0 条凭据（Absentia 磁贴消失），`GetSerialization` 拒绝提交，
+  watcher 仍保留以感知 App 回来。`QUERY` 第 5 段 `appAlive` 是判据，旧的 90s present 新鲜期
+  不再能覆盖 App 已退出的事实。
+
 ## 打包注意（踩过的坑）
 
 - `installer/absentia.nsi` **必须带 UTF-8 BOM**，否则 `makensis` 报 `Bad text encoding` 并中止。

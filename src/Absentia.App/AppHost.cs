@@ -31,6 +31,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
     private PresenceStateMachine _state = null!;
     private double _lastSimilarity;
     private System.Threading.Timer? _reportTimer;
+    private int _exiting;
     private CaptureInference? _capture;
     private TrayHost? _tray;
     private DispatcherTimer? _heartbeatTimer;
@@ -123,11 +124,14 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
         // supervisor 可能先于 Absentia 启动，补报一次当前状态
         SupervisorClient.Report(_state.State, 0);
 
-        // 心跳：状态没变化时也定期刷新，避免 supervisor 认为状态陈旧
+        // 心跳：状态没变化时也每秒刷新。Supervisor 5s 收不到 ABS 就认为主程序退出，
+        // 会立即收掉锁屏 overlay 并让 CP 撤下凭据；30s 的旧周期不足以做这个判断。
         _reportTimer = new System.Threading.Timer(_ =>
         {
+            if (Volatile.Read(ref _exiting) != 0)
+                return;
             SupervisorClient.Report(_state.State, _lastSimilarity);
-        }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         SubscribeSessionEvents();
         SubscribePowerNotifications();
 
@@ -1156,8 +1160,17 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
         }
     }
 
+    private void StopReportingAndNotifyExit()
+    {
+        Interlocked.Exchange(ref _exiting, 1);
+        var timer = Interlocked.Exchange(ref _reportTimer, null);
+        try { timer?.Dispose(); } catch { }
+        try { SupervisorClient.ReportExit(); } catch { }
+    }
+
     private void Exit()
     {
+        StopReportingAndNotifyExit();
         _dispatcher.BeginInvoke(() =>
         {
             _ui.HideOverlay();
@@ -1171,6 +1184,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
         if (_disposed)
             return;
         _disposed = true;
+
+        // 正常退出 / 系统关机路径都尽量立刻告诉 Supervisor；崩溃/强杀由 5s 心跳超时兜底。
+        StopReportingAndNotifyExit();
 
         try
         {

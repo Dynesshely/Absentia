@@ -8,10 +8,10 @@ namespace Absentia.App;
 /// 把在场状态上报给 SupervisorSvc（SYSTEM）。锁屏时 Credential Provider 会读这个状态决定是否提交凭据，
 /// 所以这条管道是「人脸识别 → 自动解锁」的关键一环。服务没装/没运行时静默忽略。
 ///
-/// 节流：OnObservation 在 SafeLocked 且识别到主人时每一帧都会调用本方法。旧实现每次都新建
-/// 一条命名管道并 Connect(300)，在锁屏瞬间既是延迟来源也是管道服务端的连接压力。现在按
-/// 「同一 wire 状态 1s 内只发一次」合并；状态变化（尤其 absent → present）仍立即发出。
-/// </summary>
+/// 节流：OnObservation 在 SafeLocked 且识别到主人时每一帧都会调用本方法。按「同一 wire 状态
+/// 1s 内只发一次」合并；状态变化（尤其 absent → present）仍立即发出。
+/// 正常运行时 AppHost 用 1s 定时器持续刷新心跳；Supervisor 5s 收不到 ABS 就认为主程序已退出。
+///</summary>
 internal static class SupervisorClient
 {
     private const string PipeName = "AbsentiaState";
@@ -19,14 +19,19 @@ internal static class SupervisorClient
     private const int FailedRetryIntervalMs = 500;
 
     private static readonly object Sync = new();
+    private static readonly object SendSync = new();
     private static string _lastSentWire = "";
     private static long _lastSentAt;
     private static string _lastAttemptWire = "";
     private static long _lastAttemptAt;
     private static bool _lastAttemptFailed;
+    private static volatile bool _exitSent;
 
     public static void Report(PresenceState state, double similarity = 0)
     {
+        if (_exitSent)
+            return;
+
         var wire = state switch
         {
             PresenceState.Present => "present",
@@ -50,7 +55,15 @@ internal static class SupervisorClient
             _lastAttemptAt = now;
         }
 
-        var sent = Send(wire, similarity);
+        bool sent;
+        lock (SendSync)
+        {
+            // ReportExit 与正在进行的 Report 串行：要么 ABS 先发完再 BYE，要么 BYE 后不再发 ABS。
+            // 否则退出瞬间的一帧 ABS 会把 supervisor 的 appAlive 又续 5s。
+            if (_exitSent)
+                return;
+            sent = SendLine($"ABS|{wire}|{similarity:F3}");
+        }
 
         lock (Sync)
         {
@@ -67,14 +80,29 @@ internal static class SupervisorClient
         }
     }
 
-    private static bool Send(string wire, double similarity)
+    /// <summary>
+    /// 主程序正常退出前调用：停止后续 ABS，并发送 BYE 让 Supervisor 立即结束锁屏 episode、
+    /// 关闭 InputGate、撤掉 CP 凭据。发送失败也没关系：心跳 5s 后同样会过期。
+    /// </summary>
+    public static void ReportExit()
+    {
+        lock (SendSync)
+        {
+            if (_exitSent)
+                return;
+            _exitSent = true;
+            SendLine("BYE");
+        }
+    }
+
+    private static bool SendLine(string line)
     {
         try
         {
             using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.None);
             pipe.Connect(300);
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
-            writer.WriteLine($"ABS|{wire}|{similarity:F3}");
+            writer.WriteLine(line);
             return true;
         }
         catch

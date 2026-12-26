@@ -69,6 +69,7 @@ enum class Reason : uint32_t
     UnlockPrepare = 7,
     UnlockAbort = 8,
     OverlayWatchdog = 9,
+    AppExit = 10,
 };
 
 // 一次点击的静默窗口：lease 置 0 后至少等这么久，确保最后一条 HID 报告

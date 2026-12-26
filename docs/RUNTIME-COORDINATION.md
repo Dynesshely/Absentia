@@ -74,6 +74,12 @@ CP 读到 present + Overlay SHOWN 后提交 TPM 凭据
 
 ### 2.3 不变量
 
+**I0：主程序不活，就没有锁屏 UI。**
+App 每秒发一次 `ABS`；Supervisor 连续 5 秒收不到就认为主程序退出，把对外状态钉成
+`offline`（`appAlive=0`）、结束 episode、停 Overlay、关闸门。正常退出前 App 还会发
+`BYE` 立即触发同一路径；崩溃/强杀由 5 秒超时兜底。CP 看到 `appAlive=0` 时
+`GetCredentialCount` 返回 0 条凭据，LogonUI 只剩系统密码/PIN；App 从未启动时同样如此。
+
 **I1：没有 lease 就不会创建 HID 设备。**
 Overlay 点击前读 `lease`；HidPoke 在启动时和按下左键前各校验一次 `--lease`。lease 为 0 或与参数不一致时，HidPoke 直接退出（退出码 3）。
 
@@ -142,7 +148,8 @@ t4  LSA 验证通过，桌面切换
 | :--- | :--- | :--- | :--- |
 | `ABS\|<state>\|<sim>` | App → Supervisor | `OK` | 同旧协议；present 会立即关闸 |
 | `SHOWN\|present` | Overlay → Supervisor | `OK` / `OK\|ignored` | 现在还要满足 `inFlightLease==0` |
-| `QUERY` | CP/Overlay → Supervisor | `<state>\|<sim>\|<age>\|<shownAge>` | 字段不变 |
+| `QUERY` | CP/Overlay → Supervisor | `<state>\|<sim>\|<age>\|<shownAge>\|<appAlive>` | 第 5 段新增 1/0；appAlive=0 时 state 强制为 offline、shownAge=-1 |
+| `BYE` | App → Supervisor | `OK` | 新增；正常退出时立即 offline / 结束 episode |
 | `UNLOCK_PREPARE` | CP → Supervisor | `READY\|...` / `DENY\|...` | 新增；提交凭据前的屏障 |
 | `UNLOCK_ABORT` | CP → Supervisor | `OK` | 新增；凭据构造/登录失败时撤销屏障 |
 
@@ -158,6 +165,9 @@ t4  LSA 验证通过，桌面切换
 | 共享页打不开 | Overlay 默认拒绝点击（安全优先）；开发自检可显式 `ABSENTIA_ALLOW_UNMANAGED_POKE=1` |
 | 主人离开锁屏 | App 连续 3 帧未识别到主人后上报 absent，撤销 present |
 | CP 登录失败 | `ReportResult` 非 0 或构造失败 → `UNLOCK_ABORT`，锁屏恢复可点击 |
+| 主程序正常退出（托盘退出 / Dispose） | App 停心跳并发 `BYE`；Supervisor 立即收 Overlay、关闸、state=offline；CP 隐藏凭据 |
+| 主程序崩溃 / 被强杀 | ABS 停止 1s 节拍；5 秒后 Supervisor 判 offline 并结束 episode；CP 5 秒内撤下磁贴 |
+| 主程序从未启动 | 不拉起 Overlay；CP 返回 0 条凭据，系统密码登录 |
 
 ## 6. 涉及文件
 
@@ -169,8 +179,8 @@ t4  LSA 验证通过，桌面切换
 | `cp/cp-test/HidPoke/InputGateProtocol.cs` | HidPoke 只读共享页 |
 | `cp/cp-test/HidPoke/Program.cs` | `--lease` 参数；启动/按下前双重校验 |
 | `cp/AbsentiaCredentialProvider/Provider.cpp` | `UNLOCK_PREPARE` / `UNLOCK_ABORT`；提交前静默等待 |
-| `src/Absentia.App/SupervisorClient.cs` | 同状态 1s 合并；失败 500ms 重试 |
-| `src/Absentia.App/AppHost.cs` | 锁屏期间 present 的撤销 |
+| `src/Absentia.App/SupervisorClient.cs` | 同状态 1s 合并；失败 500ms 重试；退出串行与 `BYE` |
+| `src/Absentia.App/AppHost.cs` | 锁屏期间 present 的撤销；1s 心跳；退出/Dispose 停心跳并上报退出 |
 
 ## 7. 验证
 
@@ -178,7 +188,8 @@ t4  LSA 验证通过，桌面切换
 - C#：`Absentia.App` Release 编译通过。
 - HidPoke：NativeAOT 发布成功；`HidPoke help` 运行正常。
 - 闸门拒绝路径：无共享页 + `--lease`、共享页 lease=0 两种情况下均返回退出码 3，不创建 HID 设备。
-- 服务独立模式：`QUERY` 返回 `unknown|0.000|99999|-1`；`UNLOCK_PREPARE` 在无 episode 时返回 `READY|no-episode|0|0`；共享页 magic/version/lease/phase 可读。
+- 服务独立模式：`QUERY` 初始返回 `offline|0.000|99999|-1|0`；`ABS|present` 后返回 `present|...|1`；5.6s 无 ABS 后回 `offline|...|0`；`BYE` 立即 offline；再次 ABS 可恢复。
+- `UNLOCK_PREPARE` 在 app 已离线时返回 `DENY|not-present`（不再按 no-episode 放行）。
 - 心跳：服务运行 1.2s 内 `updatedTick` 持续推进；停止后 3.5s 读取仍停在最后值（配合 3s 过期阈值，旧 lease 自动失效）。
 
 > 端到端仍需在真机上锁屏一次验证「抬头瞬间」的时序；本仓库不能代替真实 Winlogon 桌面测试。
