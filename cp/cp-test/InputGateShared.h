@@ -5,15 +5,15 @@
 //     并生成一个只在本轮锁屏 episode 内有效的 lease。
 //   * Overlay.exe 每次点击前必须读到非 0 lease，并把 lease 原样传给 HidPoke；
 //     同时把「正在点 / 上次点完的时刻」写回本页，供服务判断输入是否已经静默。
-//   * HidPoke.exe 只读本页：lease 为 0 或与命令行传入的 lease 不一致时，
-//     连 HID 设备都不创建，直接退出。
+//   * HidPoke.exe serve 只读本页：每个 episode 只创建一次虚拟鼠标；每次 CLICK
+//     都核对 lease，为 0 或不匹配时拒绝注入（不再为每次点击重建设备）。
 //
 // 关键不变量：
 //   1) present / 解锁 barrier / episode 结束时，服务先把 lease 原子置 0，
 //      再等待 Overlay 的 inFlightLease 归零且 lastClickEndTick 静默；
 //   2) Overlay 在写 inFlightLease 之后会重新读一次 lease，若已变化则立刻撤销，
 //      因此不会出现「服务已判定静默、Overlay 却刚开始点击」的窗口；
-//   3) lease 每次开闸都换成新的非 0 token，旧 HidPoke 子进程即使还活着也点不动。
+//   3) lease 每次开闸都换成新的非 0 token，旧 HidPoke 会话即使还活着也点不动。
 //
 // 读写所有权（避免误写）：
 //   SupervisorSvc: magic/version/lease/episode/phase/reason/ownerPid/updatedTick/

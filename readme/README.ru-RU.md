@@ -230,7 +230,7 @@ dotnet test  src/Absentia.Core.Tests/Absentia.Core.Tests.csproj
 | SFace `face_recognition_sface_2021dec.onnx` | Модель распознавания лиц | Apache-2.0 | выводится при сборке в `models/` |
 | [libvlc](https://www.videolan.org/vlc/libvlc.html) (VideoLAN.LibVLC.Windows 3.0.24) | Декодирование видеообоев | LGPL-2.1-or-later | отдельные файлы в `libvlc/win-x64/`, пользователь может заменить |
 | LibVLCSharp / LibVLCSharp.WPF 3.10.2 | .NET-обвязка для libvlc | LGPL-2.1-or-later | NuGet, управляемые DLL |
-| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.2 | виртуальная мышь уровня драйвера (клик на безопасном рабочем столе) | MIT (внутри usbip-win2 BSD-2-Clause, DsHidMini BSD-3-Clause) | `cp/third_party/hidmaestro/` |
+| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.5 | виртуальная мышь уровня драйвера (клик на безопасном рабочем столе) | MIT (внутри usbip-win2 BSD-2-Clause, DsHidMini BSD-3-Clause) | `cp/third_party/hidmaestro/` |
 | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | разбор JSON на стороне CP (header-only) | MIT | `cp/third_party/nlohmann/` |
 | System.Security.Cryptography.ProtectedData 9.0.0 | обвязка Data Protection API | MIT | NuGet |
 | .NET 10 Runtime / WindowsDesktop / Windows SDK | self-contained runtime | MIT + .NET Library License + Windows SDK License | поставляется вместе с `publish` |

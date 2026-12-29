@@ -59,7 +59,7 @@ Notes on third-party licenses:
 | .NET Windows Desktop Runtime（WPF / WinForms）| 10.0.15 | MIT + .NET Library License + Windows SDK License + 第三方声明 | `Presentation*.dll` 等 | `dotnet/LICENSE-WindowsDesktop.TXT`、`dotnet/THIRD-PARTY-NOTICES-WPF.TXT`、`dotnet/THIRD-PARTY-NOTICES-WinForms.TXT`、`dotnet/NET-Library-License.txt`、`dotnet/Windows-SDK-License.txt` | NuGet runtimepack 10.0.15；dotnet/wpf、dotnet/winforms v10.0.15 | 已附（tag 对应关系见 UNCONFIRMED §4）|
 | Microsoft.Windows.SDK.NET.Ref（`Microsoft.Windows.SDK.NET.dll`、`WinRT.Runtime.dll`）| 10.0.26100.87 | Windows SDK License | 应用目录 | `dotnet/Windows-SDK-License.txt` | NuGet nuspec `licenseUrl` → <https://aka.ms/WinSDKLicenseURL> | 已附（Distributable Code 清单见 UNCONFIRMED §5）|
 | System.Security.Cryptography.ProtectedData | 9.0.0 | MIT | `System.Security.Cryptography.ProtectedData.dll` | `ProtectedData-LICENSE.TXT`、`MIT.txt` | <https://github.com/dotnet/runtime> | 已附 |
-| HIDMaestro | 2.4.2 | MIT | `cp\HIDMaestro.Core.dll` | `hidmaestro/LICENSE`、`MIT.txt` | <https://github.com/hifihedgehog/HIDMaestro> | 已附 |
+| HIDMaestro | 2.4.5 | MIT | `cp\HIDMaestro.Core.dll` | `hidmaestro/LICENSE`、`MIT.txt` | <https://github.com/hifihedgehog/HIDMaestro> | 已附 |
 | usbip-win2（HIDMaestro 内嵌驱动 payload）| 0.9.8.1 | BSD-2-Clause | HIDMaestro.Core.dll 内嵌 | `BSD-2-Clause.txt`、`hidmaestro/THIRD-PARTY-NOTICES.txt` | <https://github.com/vadimgrn/usbip-win2> | 已附 |
 | DsHidMini（HIDMaestro 内嵌）| — | BSD-3-Clause | HIDMaestro.Core.dll 内嵌 | `BSD-3-Clause.txt`、`hidmaestro/THIRD-PARTY-NOTICES.txt` | <https://github.com/nefarius/DsHidMini> | 已附 |
 | nlohmann/json | 3.11.3 | MIT | 编进 C++ 二进制 | `nlohmann-json-LICENSE.txt`、`MIT.txt` | <https://github.com/nlohmann/json> | 已附 |
@@ -1006,7 +1006,7 @@ notice of the respective component is the one shown with it.
 Components distributed under the MIT License
 --------------------------------------------
 
-1. HIDMaestro 2.4.2 (HIDMaestro.Core.dll, and HIDMaestro's driver payload)
+1. HIDMaestro 2.4.5 (HIDMaestro.Core.dll, and HIDMaestro's driver payload)
    Copyright (c) 2026 HIDMaestro Contributors
    Upstream: https://github.com/hifihedgehog/HIDMaestro
    The complete upstream license file (which also contains a non-legal

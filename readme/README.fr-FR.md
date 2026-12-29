@@ -230,7 +230,7 @@ Liste des dépendances tierces, mentions de droits d’auteur et textes complets
 | SFace `face_recognition_sface_2021dec.onnx` | Modèle de reconnaissance faciale | Apache-2.0 | Produit à la compilation dans `models/` |
 | [libvlc](https://www.videolan.org/vlc/libvlc.html) (VideoLAN.LibVLC.Windows 3.0.24) | Décodage des fonds vidéo | LGPL-2.1-or-later | Fichiers séparés dans `libvlc/win-x64/`, remplaçables par l’utilisateur |
 | LibVLCSharp / LibVLCSharp.WPF 3.10.2 | Liaisons .NET pour libvlc | LGPL-2.1-or-later | NuGet, DLL managées |
-| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.2 | Souris virtuelle au niveau du pilote (clic sur le bureau sécurisé) | MIT (comprend usbip-win2 BSD-2-Clause, DsHidMini BSD-3-Clause) | `cp/third_party/hidmaestro/` |
+| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.5 | Souris virtuelle au niveau du pilote (clic sur le bureau sécurisé) | MIT (comprend usbip-win2 BSD-2-Clause, DsHidMini BSD-3-Clause) | `cp/third_party/hidmaestro/` |
 | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | Analyse JSON côté CP (header-only) | MIT | `cp/third_party/nlohmann/` |
 | System.Security.Cryptography.ProtectedData 9.0.0 | Liaisons de l’API de protection des données | MIT | NuGet |
 | .NET 10 Runtime / WindowsDesktop / Windows SDK | Runtime autonome | MIT + .NET Library License + Windows SDK License | Distribué avec publish |

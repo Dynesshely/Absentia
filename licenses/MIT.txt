@@ -9,7 +9,7 @@ notice of the respective component is the one shown with it.
 Components distributed under the MIT License
 --------------------------------------------
 
-1. HIDMaestro 2.4.2 (HIDMaestro.Core.dll, and HIDMaestro's driver payload)
+1. HIDMaestro 2.4.5 (HIDMaestro.Core.dll, and HIDMaestro's driver payload)
    Copyright (c) 2026 HIDMaestro Contributors
    Upstream: https://github.com/hifihedgehog/HIDMaestro
    The complete upstream license file (which also contains a non-legal

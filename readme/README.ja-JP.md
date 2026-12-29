@@ -230,7 +230,7 @@ Absentia の公開ソースは [Apache License 2.0](.././LICENSE) で公開し�
 | SFace `face_recognition_sface_2021dec.onnx` | 顔認識モデル | Apache-2.0 | ビルド出力として `models/` に配置 |
 | [libvlc](https://www.videolan.org/vlc/libvlc.html)（VideoLAN.LibVLC.Windows 3.0.24） | 動画壁紙のデコード | LGPL-2.1-or-later | `libvlc/win-x64/` の独立したファイル、ユーザーが差し替え可能 |
 | LibVLCSharp / LibVLCSharp.WPF 3.10.2 | libvlc の .NET バインディング | LGPL-2.1-or-later | NuGet、マネージド DLL |
-| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.2 | ドライバー レベルの仮想マウス（セキュア デスクトップでのクリック） | MIT（usbip-win2 BSD-2-Clause、DsHidMini BSD-3-Clause を含む） | `cp/third_party/hidmaestro/` |
+| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.5 | ドライバー レベルの仮想マウス（セキュア デスクトップでのクリック） | MIT（usbip-win2 BSD-2-Clause、DsHidMini BSD-3-Clause を含む） | `cp/third_party/hidmaestro/` |
 | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | CP 側の JSON 解析（header-only） | MIT | `cp/third_party/nlohmann/` |
 | System.Security.Cryptography.ProtectedData 9.0.0 | データ保護 API のバインディング | MIT | NuGet |
 | .NET 10 Runtime / WindowsDesktop / Windows SDK | 自己完結型ランタイム | MIT + .NET Library License + Windows SDK License | publish とともに配布 |

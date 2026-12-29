@@ -230,7 +230,7 @@ Absentia의 공개 소스는 [Apache License 2.0](.././LICENSE)으로 공개되�
 | SFace `face_recognition_sface_2021dec.onnx` | 얼굴 인식 모델 | Apache-2.0 | 빌드 출력으로 `models/`에 배치 |
 | [libvlc](https://www.videolan.org/vlc/libvlc.html)(VideoLAN.LibVLC.Windows 3.0.24) | 동영상 배경 화면 디코딩 | LGPL-2.1-or-later | `libvlc/win-x64/`에 별도 파일, 사용자가 교체 가능 |
 | LibVLCSharp / LibVLCSharp.WPF 3.10.2 | libvlc의 .NET 바인딩 | LGPL-2.1-or-later | NuGet, 관리 DLL |
-| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.2 | 드라이버 수준 가상 마우스(보안 데스크톱 클릭) | MIT(usbip-win2 BSD-2-Clause, DsHidMini BSD-3-Clause 포함) | `cp/third_party/hidmaestro/` |
+| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.5 | 드라이버 수준 가상 마우스(보안 데스크톱 클릭) | MIT(usbip-win2 BSD-2-Clause, DsHidMini BSD-3-Clause 포함) | `cp/third_party/hidmaestro/` |
 | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | CP 측 JSON 파싱(header-only) | MIT | `cp/third_party/nlohmann/` |
 | System.Security.Cryptography.ProtectedData 9.0.0 | 데이터 보호 API 바인딩 | MIT | NuGet |
 | .NET 10 Runtime / WindowsDesktop / Windows SDK | 자체 포함 런타임 | MIT + .NET Library License + Windows SDK License | publish와 함께 배포 |

@@ -8,9 +8,9 @@
 
 | 项 | 值 |
 |---|---|
-| 来源 | https://github.com/hifihedgehog/HIDMaestro ，Release `v2.4.2`（`HIDMaestro-v2.4.2.zip`，2026-12-11 取） |
+| 来源 | https://github.com/hifihedgehog/HIDMaestro ，Release `v2.4.5`（`HIDMaestro-v2.4.5.zip`，2026-12-30 取） |
 | 许可证 | MIT（见 `LICENSE`，随包附 `THIRD-PARTY-NOTICES.txt`） |
-| `HIDMaestro.Core.dll` SHA256 | `AD4CA788F37A29CC4EF23E4D43E71F7352712CF7593AFEEE69580C2EAD6072B0`（4,846,080 字节） |
+| `HIDMaestro.Core.dll` SHA256 | `C6D26CDD10A7B5D282EE5EDCE79E9B20DD6820F236C52DAF6A9CD95CC6A01CC1`（5,231,104 字节） |
 | 运行时依赖 | .NET 10（`Microsoft.NETCore.App 10.0.x`）；本机已装 10.0.13 / 10.0.15 |
 
 文件说明：
@@ -19,7 +19,7 @@
 - `VENDOR-README.md` —— 上游 README 原件（命中文档很多，按需查）。
 - `LICENSE` / `THIRD-PARTY-NOTICES.txt` —— 上游许可与第三方声明。
 
-驱动落地情况（本机实测）：
+驱动落地情况（2.4.2 时本机实测；2.4.5 的驱动 payload 随 DLL 更新，需安装/升级后生效）：
 
 - 发布名 `oem79.inf`（`hidmaestro.inf`，HIDClass）+ `oem80.inf`（`hidmaestro_xusb.inf`，System）
 - 签名者 `CN=HIDMaestroTestCert`，证书自动装进 `LocalMachine\Root` 与 `LocalMachine\TrustedPublisher`（有效期 10 年）
@@ -30,7 +30,8 @@
 
 ```text
 HidPoke.exe install         # 首次：创建证书、签名并安装驱动（管理员）
-HidPoke.exe click           # 光标移到屏幕中心并左键单击（Overlay 调用的就是这条）
+HidPoke.exe serve --pipe=<name>  # 常驻点击服务（Overlay 每个锁屏 episode 启动一次）
+HidPoke.exe click           # 手动：光标移到屏幕中心并左键单击
 HidPoke.exe verify          # 普通桌面自检
 HidPoke.exe waitlock 120    # 等锁屏出现后，在安全桌面上点一下
 ```

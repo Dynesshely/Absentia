@@ -234,7 +234,7 @@ Absentia 的公开源码以 [Apache License 2.0](./LICENSE) 发布，个人与�
 | SFace `face_recognition_sface_2021dec.onnx` | 人脸识别模型 | Apache-2.0 | 随构建输出到 `models/` |
 | [libvlc](https://www.videolan.org/vlc/libvlc.html)（VideoLAN.LibVLC.Windows 3.0.24） | 视频壁纸解码 | LGPL-2.1-or-later | 独立文件 `libvlc/win-x64/`，用户可替换 |
 | LibVLCSharp / LibVLCSharp.WPF 3.10.2 | libvlc 的 .NET 绑定 | LGPL-2.1-or-later | NuGet，托管 DLL |
-| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.2 | 驱动级虚拟鼠标（安全桌面点击） | MIT（内含 usbip-win2 BSD-2-Clause、DsHidMini BSD-3-Clause） | `cp/third_party/hidmaestro/` |
+| [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) 2.4.5 | 驱动级虚拟鼠标（安全桌面点击） | MIT（内含 usbip-win2 BSD-2-Clause、DsHidMini BSD-3-Clause） | `cp/third_party/hidmaestro/` |
 | [nlohmann/json](https://github.com/nlohmann/json) 3.11.3 | CP 侧 JSON 解析（header-only） | MIT | `cp/third_party/nlohmann/` |
 | System.Security.Cryptography.ProtectedData 9.0.0 | 数据保护 API 绑定 | MIT | NuGet |
 | .NET 10 Runtime / WindowsDesktop / Windows SDK | 自包含运行时 | MIT + .NET Library License + Windows SDK License | 随 publish 分发 |

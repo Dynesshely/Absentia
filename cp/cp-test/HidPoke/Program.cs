@@ -17,9 +17,11 @@
 // 退出码：0 成功 / 1 失败 / 2 权限不足或用法错误 / 3 跳过（有保护条件未满足）
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Runtime.Versioning;
+using System.Text;
 using HIDMaestro;
 
 // HIDMaestro.Core 的 API 标注为 Windows 10.0.26100.0+，在程序集级声明后 CA1416 不再刷屏
@@ -138,6 +140,7 @@ internal static class Program
             Say("HidPoke: HIDMaestro 虚拟鼠标点击器");
             Say("  install            安装/确认 UMDF2 虚拟设备驱动（需管理员）");
             Say("  click [x] [y]      光标移到 (x,y) 后左键单击，缺省屏幕中心");
+            Say("  serve --pipe=<name> 常驻点击服务：创建一次虚拟鼠标，通过命名管道接受 CLICK / EXIT");
             Say("  verify             普通桌面自检（移动 + 受保护的点击）");
             Say("  waitlock [秒]      等待进入锁屏，然后在安全桌面上点一下（需锁屏一次来验证）");
             Say("  loadcheck          解析并加载 profile，打印结果（不创建设备、不注入输入）");
@@ -165,6 +168,8 @@ internal static class Program
                 case "click":
                 case "poke":
                     return DoClick(args);
+                case "serve":
+                    return DoServe(args);
                 case "verify":
                     return DoVerify();
                 case "waitlock":
@@ -295,6 +300,116 @@ internal static class Program
         }
         Say("[act] 左键 down+up 已提交");
         return _exit;
+    }
+
+    // 常驻点击服务：锁屏 episode 内只 CreateController 一次，之后的 repoke 复用同一个虚拟鼠标。
+    // 之前的实现每次点击都启动新进程 -> CreateController / Dispose 一次，频繁写 PnP 设备属性；
+    // 在 Windows 内核 0x139 事故后改为常驻。Overlay 负责创建/持有进程与 Job；这里只负责协议。
+    private static int DoServe(string[] args)
+    {
+        string? pipeName = null;
+        foreach (var arg in args)
+        {
+            if (arg.StartsWith("--pipe=", StringComparison.Ordinal))
+                pipeName = arg["--pipe=".Length..];
+        }
+        if (string.IsNullOrWhiteSpace(pipeName))
+        {
+            Say("[err] serve 需要 --pipe=<name>");
+            return 2;
+        }
+
+        var (profileId, origin) = ProfileLoader.ResolveProfileId(args);
+        Say($"[serve] pipe={pipeName} profileId={profileId} (来源: {origin})");
+
+        using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly);
+        Say("[serve] waiting for overlay");
+        pipe.WaitForConnection();
+        Say("[serve] overlay connected");
+
+        using var reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false,
+            bufferSize: 4096, leaveOpen: true);
+        using var writer = new StreamWriter(pipe, new UTF8Encoding(false), bufferSize: 4096, leaveOpen: true)
+        {
+            AutoFlush = true,
+        };
+
+        try
+        {
+            using var ctx = new HMContext();
+            // 2.4.5 的 DLL 内嵌新版驱动；首次创建时替换旧驱动。驱动已是新版时这里保持/复用。
+            ctx.InstallDriver();
+            Say("[serve] InstallDriver done");
+            var load = ProfileLoader.Load(ctx, profileId);
+            Say($"[serve] profile ready id={load.Profile.Id} source={load.Source} {load.ElapsedMs:F1}ms");
+
+            // 一次 episode 只创建一次设备；后续所有 CLICK 都复用这个 mouse。
+            using var mouse = ctx.CreateController(load.Profile, "hidpoke");
+            Say("[serve] controller ready");
+            writer.WriteLine("READY");
+
+            while (true)
+            {
+                var line = reader.ReadLine();
+                if (line is null)
+                    break;
+                line = line.Trim();
+                if (line == "EXIT")
+                {
+                    try { writer.WriteLine("BYE"); } catch { }
+                    break;
+                }
+
+                if (!line.StartsWith("CLICK", StringComparison.Ordinal))
+                {
+                    writer.WriteLine("ERR bad-command");
+                    continue;
+                }
+
+                var cmd = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var leaseArgs = cmd.Length >= 2
+                    ? new[] { "serve", "--lease=" + cmd[1] }
+                    : new[] { "serve" };
+                if (!TryGetLease(leaseArgs, out var lease, out var leaseError))
+                {
+                    writer.WriteLine("ERR bad-lease");
+                    Say("[gate] serve 拒绝点击：" + leaseError);
+                    continue;
+                }
+
+                // 与一次性 click 完全相同的双重校验：进入前一次、ClickGated 按下前一次。
+                var gate = InputGate.Read();
+                if (!InputGate.Allows(gate, lease))
+                {
+                    writer.WriteLine("DENY");
+                    Say($"[gate] serve 拒绝点击：available={gate.Available} lease=0x{gate.Lease:X16} " +
+                        $"requested={(lease is { } l ? $"0x{l:X16}" : "<none>")} phase={gate.Phase} " +
+                        $"updated={gate.UpdatedTick} now={(ulong)Environment.TickCount64}");
+                    continue;
+                }
+
+                // 光标位置：和一次性 click 一样用屏幕中心；锁屏第一屏任意位置都能进凭据界面。
+                SetCursorPos(GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2);
+                if (!ClickGated(mouse, lease))
+                {
+                    writer.WriteLine("DENY");
+                    continue;
+                }
+
+                writer.WriteLine("OK");
+                Say($"[serve] click ok lease={(lease is { } ok ? $"0x{ok:X16}" : "<none>")}");
+            }
+        }
+        catch (Exception e)
+        {
+            Say("[err] serve: " + e.GetType().Name + ": " + e.Message);
+            try { writer.WriteLine("ERR " + e.GetType().Name); } catch { }
+            return 1;
+        }
+
+        Say("[serve] exit");
+        return 0;
     }
 
     // 解析 --lease=<hex>。没有参数返回 null（手工模式）；参数存在但非法返回 false。

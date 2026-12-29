@@ -157,7 +157,8 @@ static ULONGLONG g_overlayStartTick = 0;        // wWinMain 入口赋值，快�
 // ---- HidPoke（HIDMaestro 虚拟鼠标）-------------------------------------------------
 // 安全桌面上，用户真实交互之前的 SendInput 会被系统丢弃（UIPI + 安全桌面门控）。
 // HIDMaestro 的虚拟鼠标是真正的 HID 设备，注入走的是硬件输入栈，不受这条门控约束。
-// HidPoke.exe 是同目录下的独立小工具：HidPoke.exe click -> 移光标到屏幕中心并左键单击。
+// HidPoke.exe 是同目录下的独立小工具：手动 `click` 是一次性点击；Overlay 用
+// `serve --pipe=<name>` 常驻会话，每个 episode 只 CreateController 一次。
 static bool FindHidPoke(std::wstring& outPath)
 {
     wchar_t self[MAX_PATH] = {};
@@ -304,6 +305,271 @@ static HANDLE CreatePokeJob()
     return job;
 }
 
+// PipeWrite / PipeRead 定义在后面（状态管道用）；常驻 HidPoke 会话也复用它们。
+static bool PipeWrite(HANDLE pipe, HANDLE evt, const void* data, DWORD bytes, DWORD timeoutMs);
+static bool PipeRead(HANDLE pipe, HANDLE evt, void* data, DWORD bytes, DWORD* got, DWORD timeoutMs);
+
+// 常驻 HidPoke：一个锁屏 episode 只 CreateController 一次，repoke 复用同一个虚拟鼠标。
+// 以前每次点击都起一个新进程，2 小时里做了 174 次 CreateController/Dispose，并曾在
+// 强杀后的下一次 CreateController 触发内核 0x139。常驻会话大幅减少 PnP 设备属性写入。
+static HANDLE g_hidPokeJob = nullptr;
+static HANDLE g_hidPokeProc = nullptr;
+static HANDLE g_hidPokePipe = INVALID_HANDLE_VALUE;
+static HANDLE g_hidPokeEvt = nullptr;
+static std::string g_hidPokeReadBuf;
+static unsigned long long g_hidPokeSessionSeq = 0;
+
+// 结束时先发 EXIT，让 HidPoke 正常 Dispose 虚拟设备；只有超时才 TerminateJobObject。
+static void ShutdownHidPokeSession(bool graceful)
+{
+    if (g_hidPokePipe != INVALID_HANDLE_VALUE)
+    {
+        if (graceful && g_hidPokeEvt)
+        {
+            const char* exitCmd = "EXIT\n";
+            PipeWrite(g_hidPokePipe, g_hidPokeEvt, exitCmd, (DWORD)strlen(exitCmd), 200);
+        }
+        CancelIoEx(g_hidPokePipe, nullptr);
+        CloseHandle(g_hidPokePipe);
+        g_hidPokePipe = INVALID_HANDLE_VALUE;
+    }
+
+    if (g_hidPokeProc)
+    {
+        if (graceful)
+        {
+            const DWORD w = WaitForSingleObject(g_hidPokeProc, 800);
+            if (w == WAIT_TIMEOUT)
+            {
+                Log("HidPoke: serve 退出超时，终止子进程");
+                if (g_hidPokeJob) TerminateJobObject(g_hidPokeJob, 0);
+                TerminateProcess(g_hidPokeProc, 0);
+                WaitForSingleObject(g_hidPokeProc, 200);
+            }
+        }
+        else
+        {
+            if (g_hidPokeJob) TerminateJobObject(g_hidPokeJob, 0);
+            TerminateProcess(g_hidPokeProc, 0);
+            WaitForSingleObject(g_hidPokeProc, 200);
+        }
+        CloseHandle(g_hidPokeProc);
+        g_hidPokeProc = nullptr;
+    }
+    if (g_hidPokeJob) { CloseHandle(g_hidPokeJob); g_hidPokeJob = nullptr; }
+    if (g_hidPokeEvt) { CloseHandle(g_hidPokeEvt); g_hidPokeEvt = nullptr; }
+    g_hidPokeReadBuf.clear();
+}
+
+// 从常驻 HidPoke 的命名管道读一行；超时/对端退出返回 false。只在有字节可读时发起
+// overlapped ReadFile，主循环不会卡在无数据的同步读上。
+static bool WaitHidPokeLine(std::string& line, ULONGLONG deadline)
+{
+    for (;;)
+    {
+        const size_t nl = g_hidPokeReadBuf.find('\n');
+        if (nl != std::string::npos)
+        {
+            line = g_hidPokeReadBuf.substr(0, nl);
+            g_hidPokeReadBuf.erase(0, nl + 1);
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+                line.pop_back();
+            return true;
+        }
+
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return false;
+
+        DWORD avail = 0;
+        if (!PeekNamedPipe(g_hidPokePipe, nullptr, 0, nullptr, &avail, nullptr))
+            return false;
+        if (avail == 0)
+        {
+            if (g_hidPokeProc && WaitForSingleObject(g_hidPokeProc, 0) == WAIT_OBJECT_0)
+                return false;
+            Sleep(10);
+            continue;
+        }
+
+        char buf[512];
+        const DWORD want = avail < sizeof(buf) ? avail : (DWORD)sizeof(buf);
+        DWORD got = 0;
+        const ULONGLONG remain = deadline - now;
+        const DWORD readBudget = remain > 200 ? 200 : (DWORD)remain;
+        if (!PipeRead(g_hidPokePipe, g_hidPokeEvt, buf, want, &got, readBudget) || got == 0)
+            return false;
+        g_hidPokeReadBuf.append(buf, got);
+    }
+}
+
+// 确保常驻 HidPoke 已连接且已创建好虚拟鼠标（READY）。deadline 含首次 CreateController 时间。
+static bool EnsureHidPokeSession(ULONGLONG deadline)
+{
+    if (g_hidPokeProc && g_hidPokePipe != INVALID_HANDLE_VALUE)
+    {
+        if (WaitForSingleObject(g_hidPokeProc, 0) == WAIT_TIMEOUT)
+            return true;
+        Log("HidPoke: serve 已退出，重新创建");
+        ShutdownHidPokeSession(false);
+    }
+    else if (g_hidPokeProc || g_hidPokePipe != INVALID_HANDLE_VALUE)
+    {
+        ShutdownHidPokeSession(false);
+    }
+
+    if (GetTickCount64() >= deadline) return false;
+
+    std::wstring exe;
+    if (!FindHidPoke(exe))
+    {
+        Log("HidPoke: not found, fallback to SendInput");
+        return false;
+    }
+
+    wchar_t pipeName[96] = {};
+    swprintf_s(pipeName, L"AbsentiaHidPoke.%lu.%llu",
+        (unsigned long)GetCurrentProcessId(), ++g_hidPokeSessionSeq);
+    const std::wstring pipePath = L"\\\\.\\pipe\\" + std::wstring(pipeName);
+    std::wstring cmd = L"\"" + exe + L"\" serve --pipe=" + pipeName;
+
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    HANDLE job = CreatePokeJob();
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi))
+    {
+        Log("HidPoke: serve CreateProcess failed %lu", GetLastError());
+        if (job) CloseHandle(job);
+        return false;
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess))
+    {
+        Log("HidPoke: serve AssignProcessToJobObject 失败 err=%lu", (unsigned long)GetLastError());
+    }
+    if (ResumeThread(pi.hThread) == (DWORD)-1)
+    {
+        Log("HidPoke: serve ResumeThread failed %lu", GetLastError());
+        if (job) TerminateJobObject(job, 1);
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (job) CloseHandle(job);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+
+    g_hidPokeProc = pi.hProcess;
+    g_hidPokeJob = job;
+    g_hidPokeEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_hidPokeEvt)
+    {
+        Log("HidPoke: serve CreateEvent failed %lu", GetLastError());
+        ShutdownHidPokeSession(false);
+        return false;
+    }
+    g_hidPokeReadBuf.clear();
+
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    while (GetTickCount64() < deadline)
+    {
+        pipe = CreateFileW(pipePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE)
+            break;
+
+        const DWORD err = GetLastError();
+        if (WaitForSingleObject(g_hidPokeProc, 0) == WAIT_OBJECT_0)
+        {
+            DWORD code = (DWORD)-1;
+            GetExitCodeProcess(g_hidPokeProc, &code);
+            Log("HidPoke: serve 启动即退出 code=%lu", (unsigned long)code);
+            ShutdownHidPokeSession(false);
+            return false;
+        }
+        if (err == ERROR_PIPE_BUSY)
+        {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            WaitNamedPipeW(pipePath.c_str(), (DWORD)((deadline - now) < 200 ? deadline - now : 200));
+        }
+        else
+        {
+            Sleep(10);
+        }
+    }
+    if (pipe == INVALID_HANDLE_VALUE)
+    {
+        Log("HidPoke: serve pipe 连接超时");
+        ShutdownHidPokeSession(false);
+        return false;
+    }
+    g_hidPokePipe = pipe;
+
+    std::string ready;
+    if (!WaitHidPokeLine(ready, deadline) || ready != "READY")
+    {
+        Log("HidPoke: serve READY 等待失败 (%s)", ready.c_str());
+        ShutdownHidPokeSession(false);
+        return false;
+    }
+    Log("HidPoke: serve ready pid=%lu pipe=%ls",
+        (unsigned long)GetProcessId(g_hidPokeProc), pipeName);
+    return true;
+}
+
+static bool SendHidPokeCommand(uint64_t lease, int timeoutMs)
+{
+    const ULONGLONG start = GetTickCount64();
+    const ULONGLONG deadline = start + (ULONGLONG)(timeoutMs > 0 ? timeoutMs : 0);
+
+    if (!EnsureHidPokeSession(deadline))
+    {
+        Log("HidPoke: serve unavailable");
+        return false;
+    }
+
+    char cmd[96] = {};
+    if (lease != 0)
+        sprintf_s(cmd, "CLICK 0x%016llX\n", (unsigned long long)lease);
+    else
+        strcpy_s(cmd, "CLICK\n");
+
+    const ULONGLONG now = GetTickCount64();
+    if (now >= deadline)
+    {
+        Log("HidPoke: serve 无剩余时间发送点击");
+        return false;
+    }
+    const ULONGLONG remain = deadline - now;
+    const DWORD writeBudget = remain < 500 ? (DWORD)remain : 500;
+    if (!PipeWrite(g_hidPokePipe, g_hidPokeEvt, cmd, (DWORD)strlen(cmd), writeBudget))
+    {
+        Log("HidPoke: serve write failed err=%lu", GetLastError());
+        ShutdownHidPokeSession(false);
+        return false;
+    }
+
+    std::string line;
+    if (!WaitHidPokeLine(line, deadline))
+    {
+        Log("HidPoke: serve reply timeout/exit lease=0x%016llX elapsed=%llums",
+            (unsigned long long)lease, (unsigned long long)(GetTickCount64() - start));
+        ShutdownHidPokeSession(false);
+        return false;
+    }
+    if (line == "OK")
+    {
+        Log("HidPoke: serve click ok lease=0x%016llX elapsed=%llums",
+            (unsigned long long)lease, (unsigned long long)(GetTickCount64() - start));
+        return true;
+    }
+    Log("HidPoke: serve reply=%s lease=0x%016llX elapsed=%llums", line.c_str(),
+        (unsigned long long)lease, (unsigned long long)(GetTickCount64() - start));
+    return false;
+}
+
 static bool PokeWithHidPoke(uint64_t lease, int timeoutMs)
 {
     std::wstring exe;
@@ -312,87 +578,8 @@ static bool PokeWithHidPoke(uint64_t lease, int timeoutMs)
         Log("HidPoke: not found, fallback to SendInput");
         return false;
     }
-
-    std::wstring cmd = L"\"" + exe + L"\" click";
-    if (lease != 0)
-    {
-        wchar_t leaseArg[64] = {};
-        swprintf_s(leaseArg, L" --lease=0x%016llX", (unsigned long long)lease);
-        cmd += leaseArg;
-    }
-    STARTUPINFOW si = { sizeof(si) };
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi = {};
-
-    // 先挂起创建，assign 到 job 后再放行：避免子进程在 assign 之前就点了。
-    HANDLE job = CreatePokeJob();
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi))
-    {
-        Log("HidPoke: CreateProcess failed %lu", GetLastError());
-        if (job) CloseHandle(job);
-        return false;
-    }
-
-    if (job && !AssignProcessToJobObject(job, pi.hProcess))
-    {
-        Log("HidPoke: AssignProcessToJobObject 失败 err=%lu（仍用 TerminateProcess 兜底）",
-            (unsigned long)GetLastError());
-    }
-    if (ResumeThread(pi.hThread) == (DWORD)-1)
-    {
-        Log("HidPoke: ResumeThread failed %lu", GetLastError());
-        if (job) TerminateJobObject(job, 1);
-        TerminateProcess(pi.hProcess, 1);
-    }
-
-    const ULONGLONG start = GetTickCount64();
-    bool canceled = false;
-    bool timedOut = false;
-    DWORD wait = WAIT_TIMEOUT;
-    while (true)
-    {
-        wait = WaitForSingleObject(pi.hProcess, 10);
-        if (wait == WAIT_OBJECT_0)
-            break;
-
-        if (lease != 0 && absentia::gate::ReadLease(g_gatePage) != lease)
-        {
-            canceled = true;
-            break;
-        }
-        if (GetTickCount64() - start >= (ULONGLONG)timeoutMs)
-        {
-            timedOut = true;
-            break;
-        }
-    }
-
-    if (canceled || timedOut)
-    {
-        // 关键：绝不能只关句柄把子进程丢在后台。job 里 KILL_ON_JOB_CLOSE 也会在
-        // 本进程退出时杀掉它，但这里显式杀一次，保证不留下“迟到的点击”。
-        if (job)
-            TerminateJobObject(job, canceled ? 2 : 3);
-        TerminateProcess(pi.hProcess, canceled ? 2 : 3);
-        WaitForSingleObject(pi.hProcess, 500);
-        Log("HidPoke: %s lease=0x%016llX；已终止子进程",
-            canceled ? "授权撤销，取消点击" : "超时，取消点击",
-            (unsigned long long)lease);
-    }
-
-    DWORD code = (DWORD)-1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (job) CloseHandle(job);
-
-    Log("HidPoke: exe=%ls wait=%lu exit=%lu lease=0x%016llX canceled=%d timeout=%d",
-        exe.c_str(), wait, code, (unsigned long long)lease, canceled ? 1 : 0, timedOut ? 1 : 0);
-    return wait == WAIT_OBJECT_0 && code == 0 && !canceled && !timedOut;
+    return SendHidPokeCommand(lease, timeoutMs);
 }
-
 // 送出一次点击：优先走 HidPoke（虚拟 HID 鼠标，内核输入栈级别），不可用时回退 SendInput。
 // 首次点击与「进入 overlay 的点击循环」共用这一条路径，两者只差 HidPoke 的超时。
 // 返回值 = 至少有一条路径把点击交出去了（不一定保证它真的落在目标窗口上）。
@@ -2097,6 +2284,7 @@ static bool MaybeReloadLayout()
 // 该做的收尾（RestoreLogonUI / 摘钩子 / 停播）在调用它之前都已经显式做完。
 static void ExitOverlayNow(int code)
 {
+    ShutdownHidPokeSession(true);
     Log("exit: 立即结束进程 code=%d（跳过退出期 DLL 卸载与 CRT 析构）", code);
     TerminateProcess(GetCurrentProcess(), (UINT)code);
     ExitProcess((UINT)code);   // TerminateProcess 正常不返回，留个兜底
@@ -7271,6 +7459,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
         Sleep(subSecond ? 8 : 15);
     }
 
+    ShutdownHidPokeSession(true);
     Log("overlay demo exit");
     DestroyWindow(hwnd);
     return 0;
