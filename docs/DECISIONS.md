@@ -64,6 +64,15 @@
   watcher 仍保留以感知 App 回来。`QUERY` 第 5 段 `appAlive` 是判据，旧的 90s present 新鲜期
   不再能覆盖 App 已退出的事实。
 
+## 心跳 wire 状态（2026-12-30）
+
+- **1s 心跳重发的是 Supervisor 持有的 wire 状态，不是状态机状态。** 锁屏期间状态机停在
+  `SafeLocked`，识别到主人时 App 单独上报 `present`；原来的 1s 心跳发
+  `SafeLocked→absent`，每秒覆盖 present，导致 CP 一直 `DENY|not-present` 并反复
+  `CredentialsChanged`（PIN 输入框被刷新掉）。现在用
+  `SupervisorReportState.Resolve`：SafeLocked + 主人上报且 4s 内新鲜 → 心跳发 present；
+  主人观测过期则回落 SafeLocked。回归测试在 `SupervisorReportStateTests`。
+
 ## HIDMaestro 2.4.5 / 常驻 HidPoke（2026-12-30）
 
 - **事故**：HidPoke 在 HIDMaestro 2.4.2 下通过设备属性 IOCTL 触发 Windows 内核 0x139

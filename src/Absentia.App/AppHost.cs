@@ -130,7 +130,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
         {
             if (Volatile.Read(ref _exiting) != 0)
                 return;
-            SupervisorClient.Report(_state.State, _lastSimilarity);
+            SupervisorClient.Report(SupervisorStateForHeartbeat(), _lastSimilarity);
         }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         SubscribeSessionEvents();
         SubscribePowerNotifications();
@@ -213,8 +213,9 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
 
     private bool _lastHasFace;
     private DateTime _lastHeartbeatLogUtc = DateTime.UtcNow;
-    private bool _safeLockedOwnerReported;
+    private volatile bool _safeLockedOwnerReported;
     private int _safeLockedOwnerMisses;
+    private long _lastSafeLockedOwnerTick;
 
     private void OnObservation(PresenceObservation obs)
     {
@@ -268,6 +269,7 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
             if (obs.HasFace && obs.IsOwner)
             {
                 _safeLockedOwnerMisses = 0;
+                Interlocked.Exchange(ref _lastSafeLockedOwnerTick, Environment.TickCount64);
                 _safeLockedOwnerReported = true;
                 SupervisorClient.Report(PresenceState.Present, obs.Similarity);
             }
@@ -285,6 +287,20 @@ public sealed class AppHost : IDisposable, ISettingsApplier, ILockScreenPreviewH
             _safeLockedOwnerMisses = 0;
         }
         _state.Update(new FaceObservation(obs.HasFace, obs.IsOwner, obs.Similarity, obs.FaceCount), idle, now);
+    }
+
+    // 1s 心跳必须重发 Supervisor 真正持有的 wire 状态，不能直接重发 _state.State：
+    // SafeLocked 期间 OnObservation 会把「已识别到主人」映射为 present（状态机仍停在
+    // SafeLocked）。若心跳同时上报 SafeLocked→absent，两边会每秒交替覆盖，CP 的 present
+    // 永远撑不过一次心跳（0.8.2 引入 1s 心跳后的回归）。主人观测超过 4s 没有更新时，
+    // 心跳改回 SafeLocked→absent，避免抓帧线程停摆后把 present 无限续命。
+    private PresenceState SupervisorStateForHeartbeat()
+    {
+        return SupervisorReportState.Resolve(
+            _state.State,
+            _safeLockedOwnerReported,
+            Volatile.Read(ref _lastSafeLockedOwnerTick),
+            Environment.TickCount64);
     }
 
     /// <summary>没收到电源 resume 通知时的兜底：只归一化状态机时间基准（抓帧线程还在跑，不需要重建）。</summary>

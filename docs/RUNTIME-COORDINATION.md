@@ -80,6 +80,12 @@ App 每秒发一次 `ABS`；Supervisor 连续 5 秒收不到就认为主程序�
 `BYE` 立即触发同一路径；崩溃/强杀由 5 秒超时兜底。CP 看到 `appAlive=0` 时
 `GetCredentialCount` 返回 0 条凭据，LogonUI 只剩系统密码/PIN；App 从未启动时同样如此。
 
+App 状态机在锁屏期间停在 `SafeLocked`；`OnObservation` 识别到主人时单独向 Supervisor
+上报 `present`。**1s 心跳必须重发这个 wire 状态**（`SupervisorReportState.Resolve`），
+不能直接重发 `_state.State` 的 `SafeLocked`→`absent`：否则 0.8.2 的 1s 心跳会把
+present 每秒覆盖一次，CP 一直 `DENY|not-present`，且反复 `CredentialsChanged` 会把
+LogonUI 的 PIN 输入框打断。主人观测超过 4s 未更新时心跳自动回落 absent。
+
 **I1：没有有效 lease 就不会注入点击。**
 Overlay 点击前读 `lease`；一次性 `HidPoke click` 在启动时和按下左键前各校验一次
 `--lease`；常驻 `serve` 在每个 `CLICK <lease>` 的进入前和按下左键前各校验一次，
